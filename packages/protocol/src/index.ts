@@ -617,6 +617,8 @@ export interface CreateIssueTaskInput {
 }
 
 export interface TaskDTO {
+	/** Paired host URL for this task’s shared browser. */
+	browserHost?: string | null;
 	/** Canonical source issue URL; absent on older engines. */
 	issueUrl?: string | null;
 	id: string;
@@ -1199,6 +1201,8 @@ export interface CleanupReport {
 export interface SystemInfo {
 	/** Identifies this engine database across routes and restarts (v42). */
 	installationId?: string | null;
+	/** This connection serves the shared browser routes. */
+	supportsSharedBrowser?: true;
 	protocolVersion: number;
 	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
 	supportsLeadRole?: true;
@@ -1214,6 +1218,8 @@ export interface SystemInfo {
 	/** How this connection may use the box (v29; absent from an older engine,
 	 *  which is always open). */
 	pairing?: PairingState;
+	/** Only for a paired box link, so it can discard stale browser selections on reconnect. */
+	browserAccess?: BrowserAccess | null;
 	/** The address the box's network port listens on (`<host>:<port>`), or null
 	 *  when it has none (v30; absent before). What other boxes link to. */
 	wsAddr?: string | null;
@@ -1248,7 +1254,10 @@ export const NO_GIT_IDENTITY =
 	"This box has no name and email for commits yet. Connect GitHub on it, which sets them from your account, or set them in its terminal: git config --global user.name and user.email.";
 
 /** One device paired with a box. */
+export type BrowserAccess = "browser" | "computer";
+
 export interface PairedDeviceDTO {
+	browserAccess?: BrowserAccess;
 	id: string;
 	/** What the user called it ("iPhone", "MacBook Pro"). */
 	label: string;
@@ -1280,6 +1289,8 @@ export interface PairingGrantDTO {
 
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
+	/** Default browser host for new tasks on this worker. */
+	browserAccess?: BrowserAccess;
 	/** Identifies this stored link across reconnects, including unpaired links (v42). */
 	id?: string;
 	/** What the Mac calls the other box (its alias). */

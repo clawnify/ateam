@@ -214,6 +214,7 @@ export const tasks = sqliteTable(
 		/** When the task's agent first drove the box's browser (a TaskWindow tool
 		 *  call, see the BrowserUse hook); null while it never has. */
 		browserUsedAt: integer("browser_used_at"),
+		browserHost: text("browser_host"),
 		/**
 		 * Off the board: hidden from every task list (the board, the phone, the
 		 * agents' get_board and list_peers) but kept whole, worktree and branch

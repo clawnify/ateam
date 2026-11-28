@@ -6,6 +6,7 @@
 import type {
 	BoxLinkDTO,
 	BoxWake,
+	BrowserAccess,
 	ConnectionDTO,
 	ConnectStep,
 	DotfilesConfig,
@@ -57,6 +58,8 @@ export const HOST_CH = {
 	pairingLock: "host:pairingLock",
 	/** Every held box in one QR for Ateam Go (Settings → Boxes → Pair your iPhone). */
 	phonePairing: "host:phonePairing",
+	sharedBrowserSet: "host:sharedBrowserSet",
+	sharedBrowserRevoke: "host:sharedBrowserRevoke",
 	crossBoxStatus: "host:crossBoxStatus",
 	crossBoxSet: "host:crossBoxSet",
 	macLinkStatus: "host:macLinkStatus",
@@ -253,6 +256,7 @@ export interface HostStatus {
  */
 /** Cross-box as Settings → Boxes shows it: the switch, and each held box's links. */
 export interface CrossBoxStatusDTO {
+	pendingBrowserHosts?: string[];
 	pending: number;
 	waiting: string[];
 	on: boolean;
@@ -260,6 +264,7 @@ export interface CrossBoxStatusDTO {
 		alias: string;
 		/** Why it is left out, or why other boxes can't reach it. */
 		problem?: string;
+		sharedBrowser?: boolean;
 		links: BoxLinkDTO[];
 	}[];
 }
@@ -328,6 +333,12 @@ export interface AteamHost {
 	phonePairing(): Promise<PhonePairing>;
 	/** Whether the boxes reach each other (cross-box, v30), and how each one's
 	 *  links are doing. */
+	sharedBrowserSet(
+		worker: string,
+		owner: string,
+		access: BrowserAccess | null,
+	): Promise<CrossBoxStatusDTO>;
+	sharedBrowserRevoke(owner: string, device: string): Promise<PairingStatusDTO>;
 	crossBoxStatus(): Promise<CrossBoxStatusDTO>;
 	/** Turn cross-box on or off: links are set up, or taken down, on every box. */
 	crossBoxSet(on: boolean): Promise<CrossBoxStatusDTO>;

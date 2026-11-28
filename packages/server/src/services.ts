@@ -12,11 +12,14 @@ import type { HookServer } from "./hooks/hook-server";
 import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
 import type { PtyClient } from "./pty/pty-client";
+import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import { triageTask } from "./task-triage";
 import type { WaitTimers } from "./waits";
 import type { WorktreeGuard } from "./worktree-guard";
 
 export interface Services {
+	browserRoute?: BrowserRoute;
+	sharedBrowser?: SharedBrowserHost;
 	db: AteamDb;
 	pty: PtyClient;
 	hooks: HookServer;
@@ -150,6 +153,7 @@ export function toTaskDTO(
 		waitingReason: t.waitingReason ?? null,
 		waitingUntil: t.waitingUntil ?? null,
 		waitingFiredAt: t.waitingFiredAt ?? null,
+		browserHost: t.browserHost ?? null,
 		browserUsedAt: t.browserUsedAt ?? null,
 		archivedAt: t.archivedAt ?? null,
 		question: t.question ?? null,

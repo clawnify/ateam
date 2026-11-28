@@ -9,7 +9,7 @@
 import type { AteamApi } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { loadBrowserView } from "./load-browser-view";
 import { C } from "./theme";
@@ -17,11 +17,13 @@ import { C } from "./theme";
 export function BoxBrowser({
 	api,
 	taskId,
+	host,
 	expanded,
 	onExpanded,
 }: {
 	api: AteamApi;
 	taskId: string;
+	host?: string;
 	/** Above the terminal (true) or a miniature over its top right (false). */
 	expanded: boolean;
 	onExpanded: (expanded: boolean) => void;
@@ -35,6 +37,9 @@ export function BoxBrowser({
 	return (
 		<View style={expanded ? styles.slotOpen : styles.slotMini}>
 			<View style={expanded ? styles.frameOpen : styles.frameMini}>
+				{expanded && host ? (
+					<Text style={{ color: C.ink }}>Shared browser on {host.replace(/^wss?:\/\//, "")}</Text>
+				) : null}
 				<WebView
 					source={{ uri: url }}
 					style={styles.web}

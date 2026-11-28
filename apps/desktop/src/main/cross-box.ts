@@ -14,6 +14,8 @@
 import type { AteamDb } from "@ateam/db";
 import {
 	type BoxLinkDTO,
+	type BrowserAccess,
+	CH,
 	boxSupports,
 	linksClient,
 	pairingClient,
@@ -21,6 +23,7 @@ import {
 } from "@ateam/protocol";
 import { crossBoxChoice, readSettings, updateSettings } from "@ateam/server";
 import type { CrossBoxStatusDTO } from "../shared/host";
+import { BrowserGrants } from "./browser-grants";
 import { type BoardLinkRemoval, CrossBoxCleanup, linkKey } from "./cross-box-cleanup";
 import { type CrossBoxBox, linkUrlOf, planLinks } from "./cross-box-plan";
 import type { BoxLink, Host } from "./host";
@@ -34,8 +37,14 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type HeldBox = CrossBoxBox & { link: BoxLink };
 
-export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => void = () => {}) {
+export function startCrossBox(
+	host: Host,
+	db: AteamDb,
+	dataDir: string,
+	log: (line: string) => void = () => {},
+) {
 	const cleanup = new CrossBoxCleanup(db);
+	const grants = new BrowserGrants(dataDir);
 	const held = (): HeldBox[] => {
 		const boxes: HeldBox[] = [];
 		const seen = new Set<string>();
@@ -166,12 +175,46 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 		cleanup.prune();
 	}
 
+	// A replacement can reuse an address or alias. Match the issuer from hello,
+	// or positively identify an older grant by its unique paired device ID.
+	async function flushGrants(boxes: HeldBox[]): Promise<void> {
+		const pending = grants.list().filter((g) => g.revoking);
+		if (!pending.length) return;
+		for (const { link, alias } of boxes) {
+			const candidates = pending.filter((g) => !g.issuer || g.issuer === link.identity);
+			if (!candidates.length) continue;
+			try {
+				const pairing = await boxReply(pairingClient(link.rpc).status());
+				if (pairing.locked && !pairing.devices.length) continue;
+				const devices = new Set(pairing.devices.filter((d) => d.kind === "box").map((d) => d.id));
+				for (const grant of candidates) {
+					if (devices.has(grant.device)) {
+						if (!link.supportsSharedBrowser) continue;
+						await boxReply(
+							link.rpc.call(CH.sharedBrowserGrant, [{ id: grant.device, access: null }]),
+						);
+					} else if (!grant.issuer || grant.issuer !== link.identity) continue;
+					grants.set(grant, null);
+				}
+			} catch (err) {
+				log(`[cross-box] revoking browser access on ${alias}: ${message(err)}`);
+			}
+		}
+	}
+
 	async function reconcile(legacy = new Map<BoxLink, Set<string>>()): Promise<void> {
 		const choice = crossBoxChoice();
-		if (choice === false) cleanup.disable();
+		const boxes = held();
+		if (choice === false) {
+			cleanup.disable();
+			grants.disable();
+		} else if (grants.list().length) {
+			const remembered = await known();
+			grants.disable((g) => !remembered.has(g.host) || (!!g.worker && !remembered.has(g.worker)));
+		}
+		await flushGrants(boxes);
 		const pending = cleanup.pending();
 		if (choice !== true && !pending.length && !legacy.size) return;
-		const boxes = held();
 		const current = await currentLinks(boxes);
 		if (pending.length || legacy.size) await removePending(boxes, current, pending, legacy);
 		if (choice !== true) return;
@@ -269,12 +312,21 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 			on,
 			pending: pending.length,
 			waiting: [...waiting],
+			pendingBrowserHosts: [
+				...new Set(
+					grants
+						.list()
+						.filter((g) => g.revoking)
+						.map((g) => g.host),
+				),
+			],
 			boxes: boxes.map((b) => {
 				const problem =
 					problems.get(b.alias) ??
 					(!current.has(b.alias) ? "Couldn’t read links from this box." : undefined);
 				return {
 					alias: b.alias,
+					sharedBrowser: b.link.supportsSharedBrowser === true,
 					...(problem ? { problem } : {}),
 					links: current.get(b.alias) ?? [],
 				};
@@ -287,7 +339,10 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 			const pair = readSettings().settings.client.leadPair;
 			if (!on && pair && !pair.mac)
 				throw new Error("Remove the Lead fallback before disconnecting the two Lead boxes.");
-			if (on && crossBoxChoice() === false) cleanup.disable();
+			if (on && crossBoxChoice() === false) {
+				cleanup.disable();
+				grants.disable();
+			}
 			const boxes = held();
 			const current = on ? null : await currentLinks(boxes);
 			const legacy = new Map<BoxLink, Set<string>>();
@@ -310,8 +365,78 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 		});
 		return applied.then(status);
 	}
+	function setBrowser(worker: string, owner: string, access: BrowserAccess | null) {
+		return enqueue(async () => {
+			if (access && crossBoxChoice() !== true) throw new Error("Turn on box links before sharing.");
+			const source = host.boxLink(worker);
+			const target = host.boxLink(owner);
+			if (!source) throw new Error(`Connect ${worker} first.`);
+			if (access !== "computer" && access !== "browser" && access !== null)
+				throw new Error("Unknown browser access.");
+			const links = await boxReply(linksClient(source.rpc).list());
+			const link = links.find((l) => l.name === owner);
+			if (!link?.device) throw new Error("Pair the boxes before sharing.");
+			const id = link.device;
+			if (!access) {
+				grants.set({ host: owner, worker, device: id }, "revoking");
+				await flushGrants(held());
+				if (source.supportsSharedBrowser)
+					await boxReply(source.rpc.call(CH.sharedBrowserSelect, [link.url, null]));
+				return status();
+			}
+			if (!target) throw new Error("Connect the browser host first.");
+			if (!source.supportsSharedBrowser || !target.supportsSharedBrowser)
+				throw new Error("Update both boxes before sharing a browser.");
+			const at = linkUrlOf({ alias: owner, wsAddr: target.wsAddr });
+			if (!("url" in at) || at.url !== link.url)
+				throw new Error("The browser host address changed. Refresh the box links.");
+			const paired = await boxReply(pairingClient(target.rpc).status());
+			if (
+				!paired.locked ||
+				!paired.devices.some((d) => d.id === id && d.kind === "box" && d.label === worker)
+			)
+				throw new Error(`Make ${owner} private and pair it with ${worker} before sharing.`);
+			if (!(await boxReply(pairingClient(source.rpc).status())).locked)
+				throw new Error(`Make ${worker} private before sharing signed-in accounts with it.`);
+			if (links.some((l) => l.browserAccess && l.url !== at.url))
+				throw new Error("Disconnect the previous shared browser first.");
+			await boxReply(target.rpc.call(CH.sharedBrowserView));
+			// Record cleanup before either remote write. If the Mac quits midway, its
+			// next connection revokes the incomplete grant. The host is authoritative.
+			const grant = { host: owner, worker, device: id, issuer: target.identity };
+			grants.set(grant, "revoking");
+			try {
+				await boxReply(target.rpc.call(CH.sharedBrowserGrant, [{ id, access }]));
+				await boxReply(source.rpc.call(CH.sharedBrowserSelect, [at.url, access]));
+				grants.set(grant, "active");
+			} catch (err) {
+				await flushGrants(held());
+				throw err;
+			}
+			return status();
+		});
+	}
+
+	function revokeBrowser(owner: string, id: string) {
+		return enqueue(async () => {
+			const grant = { host: owner, device: id };
+			// The UI may have read the device just before its host disconnected.
+			grants.set(grant, "revoking");
+			await flushGrants(held());
+			const target = host.boxLink(owner);
+			if (!target || grants.list().some((g) => g.device === id))
+				throw new Error(`Browser access revocation is pending. Reconnect ${owner} to finish.`);
+			return boxReply(pairingClient(target.rpc).status());
+		});
+	}
+
 	// A box joined or was forgotten: its links, and the others' links to it.
-	const stopBoxes = host.onBoxChange((_alias, change) => {
+	const stopBoxes = host.onBoxChange((alias, change) => {
+		if (change === "forgotten")
+			return enqueue(async () => {
+				grants.disable((g) => g.host === alias || g.worker === alias);
+				await reconcile();
+			});
 		if (change !== "released") return kick();
 	});
 	// This Mac locked a box: the links to it that weren't paired are refused now.
@@ -320,10 +445,12 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 	});
 	const timer = setInterval(kick, RECHECK_MS);
 	timer.unref?.();
-	if (host.heldBoxes().length) void kick();
+	if (host.heldBoxes().length || grants.list().length) void kick();
 
 	return {
 		set,
+		setBrowser,
+		revokeBrowser,
 		status,
 		dispose() {
 			stopBoxes();

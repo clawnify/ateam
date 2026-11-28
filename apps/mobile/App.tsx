@@ -92,7 +92,13 @@ import { Composer, type ComposerSubmit, type RunOn } from "./src/Composer";
 import { ConsentScreen } from "./src/ConsentScreen";
 import { CreateBoxScreen } from "./src/CreateBoxScreen";
 import { connLog } from "./src/conn-log";
-import { connect, mobileNative, RPC_CLOSED, redeemPairing } from "./src/connection";
+import {
+	type Connection,
+	connect,
+	mobileNative,
+	RPC_CLOSED,
+	redeemPairing,
+} from "./src/connection";
 import { DotfilesScreen } from "./src/DotfilesScreen";
 import { demoConnection } from "./src/demo";
 import { FinishSetupScreen } from "./src/FinishSetupScreen";
@@ -577,7 +583,7 @@ function ConnectionScreen({
 								{
 									on: false,
 									title: "Sleeps when idle",
-									hint: `Sleeps when nobody uses it and wakes when you do, with your ${def.label} ${keyLabel}.`,
+									hint: `Sleeps when idle unless sharing its browser. Wake it with your ${def.label} ${keyLabel}.`,
 								},
 							].map((o, i) => (
 								<Pressable
@@ -1514,6 +1520,18 @@ export default function App() {
 				connect(box, {
 					onClose,
 					token: box.ssh ? undefined : await loadBoxToken(boxKey(box)),
+					browserHost: async (url): Promise<Connection | undefined> => {
+						const owner = boxesRef.current.find((b) => {
+							const live = link.conn(boxKey(b));
+							return (
+								(!b.ssh && `ws://${boxKey(b)}` === url) ||
+								(live?.info.wsAddr && `ws://${live.info.wsAddr}` === url)
+							);
+						});
+						if (!owner) return undefined;
+						if (!link.conn(boxKey(owner))) await link.connect(owner, { wake: true });
+						return link.conn(boxKey(owner)) ?? undefined;
+					},
 					log: (event) => connLog.add(boxTitle(box), event),
 				}),
 			boxes: () => boxesRef.current,

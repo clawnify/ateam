@@ -3927,6 +3927,7 @@ export function TaskPanel({
 		},
 		[task.id],
 	);
+	const browserHostName = task.browserHost?.replace(/^wss?:\/\//, "");
 	const loadBrowser = useCallback(
 		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
 			run(async () => {
@@ -3938,7 +3939,12 @@ export function TaskPanel({
 					} catch (e) {
 						if (signal.aborted) return;
 						// Only clicking the globe can prompt for an install.
-						if (!offerInstall || !String(e).includes(BROWSER_NOT_INSTALLED_ERROR)) throw e;
+						if (
+							task.browserHost ||
+							!offerInstall ||
+							!String(e).includes(BROWSER_NOT_INSTALLED_ERROR)
+						)
+							throw e;
 						const ok = await offerInstall();
 						if (signal.aborted) return;
 						if (!ok) {
@@ -3965,7 +3971,7 @@ export function TaskPanel({
 					if (!signal.aborted) setBrowserBusy(null);
 				}
 			}),
-		[alias, run, setBrowserOpen, task.id],
+		[alias, run, setBrowserOpen, task.id, task.browserHost],
 	);
 	useLayoutEffect(() => {
 		const visit = new AbortController();
@@ -4635,7 +4641,9 @@ export function TaskPanel({
 					<IconButton
 						icon={Globe}
 						active={browserOpen}
-						label={browserOpen ? "Back to terminal" : `Open the browser on "${alias}"`}
+						label={
+							browserOpen ? "Back to terminal" : `Open the browser on "${browserHostName ?? alias}"`
+						}
 						onClick={() => {
 							if (browserOpen) {
 								setBrowserOpen(false);
@@ -4804,7 +4812,8 @@ export function TaskPanel({
 				)}
 
 				{(browserSrc || browserBusy) && (
-					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none" }}>
+					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none", flexDirection: "column" }}>
+						{browserHostName && <div className="muted">Shared browser on {browserHostName}</div>}
 						{/* The box's Chrome, on its virtual desktop, in noVNC. */}
 						{browserSrc ? (
 							<iframe className="editor-frame" src={browserSrc} title="Browser" />

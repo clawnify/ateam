@@ -858,8 +858,14 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		// The box's browser view (noVNC). Nothing to start: install-browser.sh runs
 		// it as services. taskId only routes the call to the task's engine.
-		[CH.browserView]: async (taskId: string) => {
-			requireTask(services, taskId);
+		[CH.sharedBrowserView]: async () => openBrowserView(services.userDataDir),
+		[CH.browserView]: async (taskId: string, resolveHost?: boolean) => {
+			const task = requireTask(services, taskId);
+			if (task.browserHost && resolveHost === true) return { host: task.browserHost };
+			if (task.browserHost)
+				throw new Error(
+					"This task uses a shared browser. Open its host in an updated Ateam client.",
+				);
 			return openBrowserView(services.userDataDir);
 		},
 		// Consent-gated like editor:install: clients call this only after the user

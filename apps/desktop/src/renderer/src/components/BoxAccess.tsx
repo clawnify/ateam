@@ -145,6 +145,20 @@ export function BoxAccess({
 							{d.id === status.you ? <span className="box-card-tag">This Mac</span> : null}
 						</span>
 						<span className="gh-access-muted">{d.kind}</span>
+						{d.browserAccess && (
+							<Button
+								size="xs"
+								variant="outline"
+								disabled={busy}
+								onClick={() =>
+									void run(async () =>
+										setStatus(await window.ateamHost.sharedBrowserRevoke(alias, d.id)),
+									)
+								}
+							>
+								Revoke {d.browserAccess} access
+							</Button>
+						)}
 						{d.id !== status.you && (
 							<Button
 								size="xs"

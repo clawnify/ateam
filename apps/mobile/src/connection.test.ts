@@ -14,7 +14,7 @@ import { PROTOCOL_VERSION } from "@ateam/protocol";
 import { boxHost, connect } from "./connection";
 
 /** A box that answers the handshake with whatever version the test asks for. */
-function fakeBox(protocolVersion: number) {
+function fakeBox(protocolVersion: number, sharedHost?: string) {
 	return Bun.serve({
 		port: 0,
 		fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("no")),
@@ -27,9 +27,11 @@ function fakeBox(protocolVersion: number) {
 						? { protocolVersion, agents: ["claude"] }
 						: frame.method === "system:update"
 							? { started: true, logPath: "/home/ateam/.ateam/update.log" }
-							: frame.method === "browser:view"
-								? { port: 6080, password: "pw123456" }
-								: null;
+							: frame.method === "browser:view" && sharedHost
+								? { host: sharedHost }
+								: frame.method === "browser:view" || frame.method === "browser:hostView"
+									? { port: 6080, password: "pw123456" }
+									: null;
 				ws.send(JSON.stringify({ t: "res", id: frame.id, ok: true, result }));
 			},
 		},
@@ -91,6 +93,22 @@ describe("browser view", () => {
 			expect(url).toContain("password=pw123456");
 		} finally {
 			c.close();
+		}
+	});
+
+	test("opens a shared host through the phone’s own authenticated connection", async () => {
+		const ownerUrl = `ws://127.0.0.1:${level.port}`;
+		const worker = fakeBox(PROTOCOL_VERSION, ownerUrl);
+		const owner = await connect(ownerUrl);
+		const c = await connect(`ws://127.0.0.1:${worker.port}`, {
+			browserHost: async (url) => (url === ownerUrl ? owner : undefined),
+		});
+		try {
+			expect((await c.api.browser.view("task")).url).toContain("password=pw123456");
+		} finally {
+			c.close();
+			owner.close();
+			worker.stop(true);
 		}
 	});
 

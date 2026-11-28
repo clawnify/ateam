@@ -484,8 +484,26 @@ async function launchAgent(
 	// would kill a moment later.
 	services.worktreeGuard.assertWritable(task.id);
 
-	const desktop = desktopMcpConfig(services.userDataDir);
-	const taskwindow = taskwindowMcpConfig(services.userDataDir);
+	const terminalId = randomUUID();
+	// Pin a new task before its first launch. An older task with existing tabs
+	// keeps its local profile across upgrades and resumes.
+	const browserHost =
+		repo.getTask(services.db, task.id)?.browserHost ??
+		(services.browserRoute &&
+		!repo.listSessionsByTask(services.db, task.id).some((s) => s.agentId !== "shell")
+			? services.browserRoute.defaultHost()
+			: null);
+	const token = peerToken(services.peerSecret, terminalId);
+	const relay = (service: "desktop" | "taskwindow") => ({
+		url: `http://127.0.0.1:${services.hookPort}/shared-browser/${terminalId}/${service}`,
+		token,
+	});
+	const desktop = browserHost
+		? services.browserRoute?.access(browserHost) === "computer"
+			? relay("desktop")
+			: undefined
+		: desktopMcpConfig(services.userDataDir);
+	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
 	if (agent.id === "antigravity") {
 		await ensureAntigravityConfig(task.worktreePath, [
 			"ateam_board",
@@ -493,7 +511,7 @@ async function launchAgent(
 			...(taskwindow ? ["taskwindow"] : []),
 		]);
 	}
-	const terminalId = randomUUID();
+	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
 	// by name later. A restore carries the id it was handed: the PTY is new, the
@@ -552,7 +570,6 @@ async function launchAgent(
 		notifyTaskUpdated(task.id);
 	}
 
-	const token = peerToken(services.peerSecret, terminalId);
 	const env = buildAgentEnv({
 		desktop,
 		taskwindow,

@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 // The actual links, pairing gate, and RPC transport on two private loopback boxes.
-async function box(dir: string, version = 42) {
+async function box(dir: string, version = 42, browser = true) {
 	const identity = randomUUID();
 	const links = new BoxLinks({ dataDir: dir });
 	const store = new Pairings(dir);
@@ -52,6 +52,7 @@ async function box(dir: string, version = 42) {
 		async handle(method: string, args: unknown[]) {
 			if (method === CH.systemHello)
 				return { protocolVersion: version, ...(version >= 42 && { installationId: identity }) };
+			if (browser && method === CH.sharedBrowserView) return { port: 6080 };
 			if (method === CH.linksList) return wire(links.status());
 			if (method === CH.linksRemove && version >= 42) return links.remove(args[0]);
 			if (method === CH.linksSet) return wire(await links.set(args[0]));
@@ -61,10 +62,18 @@ async function box(dir: string, version = 42) {
 	} as Dispatcher;
 	server.on("connection", (socket) => {
 		serveRpc(
-			{ on: () => () => {} } as unknown as Engine,
+			{ services: browser ? { sharedBrowser: {} } : {}, on: () => () => {} } as unknown as Engine,
 			dispatcher,
 			wsServerTransport(socket),
-			[],
+			browser
+				? [
+						{
+							methods: [CH.sharedBrowserSelect],
+							handle: async (_method, args) => links.selectBrowser(args[0], args[1]),
+							subscribe: () => () => {},
+						},
+					]
+				: [],
 			{ pairing },
 		);
 	});
@@ -79,6 +88,7 @@ async function box(dir: string, version = 42) {
 			rpc,
 			identity: info.installationId ?? undefined,
 			version,
+			supportsSharedBrowser: info.supportsSharedBrowser,
 			wsAddr: alias,
 		} as BoxLink,
 		store,
@@ -86,7 +96,7 @@ async function box(dir: string, version = 42) {
 	};
 }
 
-async function fixture(version = 42) {
+async function fixture(version = 42, browser = true) {
 	const dir = mkdtempSync(join(tmpdir(), "cross-box-"));
 	const previous = process.env.ATEAM_CONFIG;
 	process.env.ATEAM_CONFIG = join(dir, "settings.json");
@@ -96,7 +106,7 @@ async function fixture(version = 42) {
 		rmSync(dir, { recursive: true, force: true });
 	});
 	const a = await box(join(dir, "a"), version);
-	const b = await box(join(dir, "b"), version);
+	const b = await box(join(dir, "b"), version, browser);
 	const held = new Map([a, b].map((b) => [b.alias, b.link]));
 	let changed: (alias: string, change: BoxChange) => void = () => {};
 	const forBox = (alias: string) => {
@@ -104,8 +114,9 @@ async function fixture(version = 42) {
 		if (!link) throw new Error(`Box ${alias} is offline`);
 		return pairingClient(link.rpc);
 	};
+	const known = new Set([a.alias, b.alias]);
 	const host = {
-		list: async () => [a, b].map(({ alias }) => ({ alias, known: true })),
+		list: async () => [...known].map((alias) => ({ alias, known: true })),
 		heldBoxes: () => [...held.keys()],
 		boxLink: (alias: string) => held.get(alias) ?? null,
 		pairingInvite: (alias: string) => forBox(alias).invite(),
@@ -119,22 +130,30 @@ async function fixture(version = 42) {
 	} as Host;
 	const dbPath = join(dir, "desktop.sqlite");
 	const db = createTestDb(dbPath);
-	let desktop = startCrossBox(host, db);
+	let desktop = startCrossBox(host, db, dir);
 	dispose.push(() => desktop.dispose());
 	return {
 		a,
 		b,
 		dir,
 		status: () => desktop.status(),
+		share: (access: "browser" | null) => desktop.setBrowser(a.alias, b.alias, access),
+		forget(alias: string) {
+			known.delete(alias);
+			held.delete(alias);
+			return changed(alias, "forgotten");
+		},
 		set: (on: boolean) => desktop.set(on),
 		hold(box: typeof a, on: boolean, alias = box.alias) {
-			if (on) held.set(alias, box.link);
-			else held.delete(alias);
+			if (on) {
+				known.add(alias);
+				held.set(alias, box.link);
+			} else held.delete(alias);
 			return changed(alias, on ? "held" : "released");
 		},
 		restart() {
 			desktop.dispose();
-			desktop = startCrossBox(host, createTestDb(dbPath));
+			desktop = startCrossBox(host, createTestDb(dbPath), dir);
 		},
 	};
 }
@@ -318,4 +337,48 @@ it("finishes a v30 paired link without touching a replacement on its old route",
 	expect(b.links.status()).toEqual([]);
 	expect(b.store.status(null).devices.some((d) => d.id === original)).toBe(false);
 	expect((await status()).pending).toBe(0);
+});
+
+it("gates browser sharing on the advertised routes even at the same protocol version", async () => {
+	const { a, b, status, set, share } = await fixture(42, false);
+	await set(true);
+	const boxes = (await status()).boxes;
+	expect(boxes.find((box) => box.alias === a.alias)?.sharedBrowser).toBe(true);
+	expect(boxes.find((box) => box.alias === b.alias)?.sharedBrowser).toBe(false);
+	await expect(share("browser")).rejects.toThrow("Update both boxes");
+	expect(b.store.sharesBrowser()).toBe(false);
+});
+
+it("keeps an offline revoke pending across restart and alias reuse, preserving board messaging", async () => {
+	const { a, b, dir, set, share, status, hold, restart } = await fixture();
+	await set(true);
+	await share("browser");
+	const id = a.links.status()[0].device!;
+	expect(b.store.browserAccess(id)).toBe("browser");
+	await hold(b, false);
+	await share(null);
+	expect((await status()).pendingBrowserHosts).toEqual([b.alias]);
+	const replacement = await box(join(dir, "replacement"));
+	await hold(replacement, true, b.alias);
+	restart();
+	await hold(replacement, true, b.alias);
+	expect((await status()).pendingBrowserHosts).toEqual([b.alias]);
+	expect(b.store.browserAccess(id)).toBe("browser");
+	await hold(b, true);
+	expect((await status()).pendingBrowserHosts).toEqual([]);
+	expect(b.store.browserAccess(id)).toBeUndefined();
+	expect(a.links.status()[0].device).toBe(id);
+	expect(b.store.status(null).devices.some((d) => d.id === id)).toBe(true);
+});
+
+it("retains the browser revoke when its host is forgotten and completes it over another route", async () => {
+	const { a, b, set, share, status, forget, hold } = await fixture();
+	await set(true);
+	await share("browser");
+	await forget(b.alias);
+	expect((await status()).pendingBrowserHosts).toEqual([b.alias]);
+	await hold(b, true, "new-route");
+	expect((await status()).pendingBrowserHosts).toEqual([]);
+	expect(b.store.sharesBrowser()).toBe(false);
+	expect(a.links.status().some((link) => link.browserAccess)).toBe(false);
 });

@@ -202,6 +202,10 @@ const host: AteamHost = {
 	pairingRevoke: (alias, id) => ipcRenderer.invoke(HOST_CH.pairingRevoke, alias, id),
 	pairingLock: (alias) => ipcRenderer.invoke(HOST_CH.pairingLock, alias),
 	phonePairing: () => ipcRenderer.invoke(HOST_CH.phonePairing),
+	sharedBrowserSet: (worker, owner, access) =>
+		ipcRenderer.invoke(HOST_CH.sharedBrowserSet, worker, owner, access),
+	sharedBrowserRevoke: (owner, device) =>
+		ipcRenderer.invoke(HOST_CH.sharedBrowserRevoke, owner, device),
 	crossBoxStatus: () => ipcRenderer.invoke(HOST_CH.crossBoxStatus),
 	crossBoxSet: (on) => ipcRenderer.invoke(HOST_CH.crossBoxSet, on),
 	macLinkStatus: () => ipcRenderer.invoke(HOST_CH.macLinkStatus),

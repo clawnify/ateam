@@ -1,4 +1,4 @@
-import type { BoxLinkDTO } from "@ateam/protocol";
+import type { BoxLinkDTO, BrowserAccess } from "@ateam/protocol";
 import { useCallback, useEffect, useState } from "react";
 import type { CrossBoxStatusDTO } from "../../../shared/host";
 import { Button } from "./ui/button";
@@ -36,8 +36,9 @@ export function CrossBox({
 	confirm: (title: string, body: string) => Promise<boolean>;
 }) {
 	const [status, setStatus] = useState<CrossBoxStatusDTO | null>(null);
-	const [busy, setBusy] = useState<"linking" | "removing" | null>(null);
+	const [busy, setBusy] = useState<"linking" | "removing" | "sharing" | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const pending = status?.pendingBrowserHosts?.join(", ");
 
 	const load = useCallback(async () => {
 		try {
@@ -54,16 +55,16 @@ export function CrossBox({
 
 	const hasLinks = status?.boxes.some((b) => b.links.length > 0);
 	useEffect(() => {
-		if (!status?.on && !hasLinks && !status?.pending) return;
+		if (!status?.on && !hasLinks && !status?.pending && !pending) return;
 		const timer = setInterval(() => void load(), REFRESH_MS);
 		return () => clearInterval(timer);
-	}, [load, status?.on, status?.pending, hasLinks]);
+	}, [load, status?.on, status?.pending, hasLinks, pending]);
 
 	const turn = async (on: boolean) => {
 		if (on) {
 			const ok = await confirm(
 				"Let your boxes reach each other?",
-				"Each box this Mac holds gets a link to the others, paired on each one like a device. An agent on any of them can then list the tasks on the others and message them, and a Lead that runs on a box sees them all. A link can only read the board and send messages: it can't use terminals or git. Turn this off to take the links down.",
+				"Each box this Mac holds gets a link to the others, paired on each one like a device. An agent on any of them can then list the tasks on the others and message them, and a Lead that runs on a box sees them all. Browser and desktop access require a separate grant. Turn this off to take the links down.",
 			);
 			if (!ok) return;
 		}
@@ -78,7 +79,30 @@ export function CrossBox({
 		}
 	};
 
-	if (!canEnable && !status?.on && !hasLinks && !status?.pending) return null;
+	const share = async (worker: string, owner: string, access: BrowserAccess | null) => {
+		if (
+			access &&
+			!(await confirm(
+				`Share ${owner} with ${worker}?`,
+				(access === "computer"
+					? `Agents on ${worker} can use the signed-in browser and control the whole desktop on ${owner}. A person can take over the desktop.`
+					: `Agents on ${worker} can use the accounts signed in to Chrome on ${owner}. New tasks use this browser.`) +
+					` While sharing, ${owner} stays awake and may incur charges around the clock.`,
+			))
+		)
+			return;
+		setBusy("sharing");
+		setError(null);
+		try {
+			setStatus(await window.ateamHost.sharedBrowserSet(worker, owner, access));
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setBusy(null);
+		}
+	};
+
+	if (!canEnable && !status?.on && !hasLinks && !status?.pending && !pending) return null;
 	return (
 		<section className="box-card" aria-label="Boxes reach each other">
 			<div className="box-card-head">
@@ -86,13 +110,17 @@ export function CrossBox({
 					<div className="box-card-title">Boxes reach each other</div>
 					<div className="gh-access-muted">
 						Agents on one box see and message the tasks on the others, and a Lead on a box sees them
-						all. A link only reads the board and sends messages.
+						all. Browser and desktop access can be granted to individual boxes.
 					</div>
 				</div>
 				<div className="box-card-actions">
 					{busy ? (
 						<span className="gh-access-muted">
-							{busy === "removing" ? "Taking links down…" : "Linking…"}
+							{busy === "removing"
+								? "Taking links down…"
+								: busy === "sharing"
+									? "Updating browser access…"
+									: "Linking…"}
 						</span>
 					) : status ? (
 						<>
@@ -120,6 +148,12 @@ export function CrossBox({
 				</div>
 			) : null}
 			{error ? <div className="gh-access-problem">{error}</div> : null}
+			{pending && (
+				<div className="gh-access-problem">
+					Browser access can remain active on {pending} until this Mac reconnects and confirms
+					revocation.
+				</div>
+			)}
 			{status && (status.on || hasLinks) ? (
 				<div className="box-card-section">
 					<div className="box-card-label">Links</div>
@@ -138,6 +172,60 @@ export function CrossBox({
 							</li>
 						))}
 					</ul>
+					{status.on && (
+						<>
+							<div className="box-card-label">Shared browser</div>
+							<div className="gh-access-muted">
+								Choose where new tasks use Chrome. The browser host stays awake while sharing.
+								Computer access also lets agents control its desktop.
+							</div>
+							{status.boxes
+								.filter((box) => box.sharedBrowser)
+								.map((box) => {
+									const selected = box.links.find((link) => link.browserAccess);
+									const hosts = selected
+										? [selected]
+										: box.links.filter(
+												(link) =>
+													link.device &&
+													status.boxes.some(
+														(host) => host.alias === link.name && host.sharedBrowser,
+													),
+											);
+									if (!hosts.length) return null;
+									const choices = hosts.flatMap((host) =>
+										(["browser", "computer"] as const).map((access) => ({
+											host,
+											access,
+											value: `${access}:${host.url}`,
+										})),
+									);
+									return (
+										<div className="box-lead-row" key={box.alias}>
+											<label htmlFor={`browser-${box.alias}`}>Browser for {box.alias}</label>
+											<select
+												id={`browser-${box.alias}`}
+												disabled={!!busy}
+												value={selected ? `${selected.browserAccess}:${selected.url}` : ""}
+												onChange={(e) => {
+													const choice = choices.find((c) => c.value === e.target.value);
+													if (choice) void share(box.alias, choice.host.name, choice.access);
+													else if (selected) void share(box.alias, selected.name, null);
+												}}
+											>
+												<option value="">Use own browser</option>
+												{choices.map(({ host, access, value }) => (
+													<option key={value} value={value}>
+														{host.name} ·{" "}
+														{access === "browser" ? "Browser" : "Browser and computer"}
+													</option>
+												))}
+											</select>
+										</div>
+									);
+								})}
+						</>
+					)}
 				</div>
 			) : null}
 		</section>
