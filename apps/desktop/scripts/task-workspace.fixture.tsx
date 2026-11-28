@@ -8,6 +8,7 @@ import {
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { TaskPanel } from "../src/renderer/src/App";
+import { checkProjectSwitching } from "./project-switch.fixture";
 import "../src/renderer/src/index.css";
 import "@xterm/xterm/css/xterm.css";
 
@@ -121,7 +122,8 @@ function Harness() {
 	);
 }
 
-createRoot(document.getElementById("root")!).render(<Harness />);
+const root = createRoot(document.getElementById("root")!);
+root.render(<Harness />);
 const tab = (title: string) =>
 	[...document.querySelectorAll<HTMLButtonElement>(".sess-tab-name")].find(
 		(b) => b.textContent === title,
@@ -302,6 +304,7 @@ Object.assign(window, {
 		await pause();
 		check(browser()?.src === "about:blank#task", "a failed restore keeps the next visit's choice");
 		check(errors.length === 0, `no handler errors: ${errors.map(String).join(", ")}`);
+		checks.push(...(await checkProjectSwitching(root)));
 		return `${checks.length} task workspace checks passed\n${checks.join("\n")}`;
 	},
 });

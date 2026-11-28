@@ -73,6 +73,7 @@ function Harness() {
 	const [generation, setGeneration] = useState(0);
 	const [layout, chooseLayout] = useState<"auto" | "grid">("auto");
 	const [shown, setShown] = useState({});
+	const [page, setPage] = useState(0);
 	const [highlight, setHighlight] = useState<string | null>(null);
 	updateTasks = setTasks;
 	setLayout = chooseLayout;
@@ -93,6 +94,9 @@ function Harness() {
 	return (
 		<MissionControl
 			key={generation}
+			page={page}
+			setPage={setPage}
+			tasksReady
 			mode="tasks"
 			shownByTask={shown}
 			setShownByTask={setShown}
