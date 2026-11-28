@@ -562,13 +562,10 @@ input {
 	color: var(--text-dim);
 }
 .row-commits {
-	display: grid;
-	justify-items: center;
-	font: 700 11px/8px ui-monospace, monospace;
 	color: var(--green);
 }
 .row-commits > :last-child {
-	color: var(--red);
+	stroke: var(--red);
 }
 .tasknode > .pill {
 	grid-column: 4;
