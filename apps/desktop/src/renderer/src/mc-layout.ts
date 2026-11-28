@@ -4,7 +4,6 @@ export {
 	fixedMcShape,
 	MC_PAGE_SIZE,
 	MC_RESIZE_SETTLE_MS,
-	MC_REORDER_DELAY_MS,
 	mcCapacity,
 	mcShapeGrid,
 	placeArrivals,

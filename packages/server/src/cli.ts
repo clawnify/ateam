@@ -244,8 +244,9 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	});
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
-		methods: [CH.linksList, CH.linksSet, CH.sharedBrowserSelect],
+		methods: [CH.linksList, CH.linksSet, CH.linksRemove, CH.sharedBrowserSelect],
 		handle: async (method, args) => {
+			if (method === CH.linksRemove) return links.remove(args[0]);
 			if (method === CH.sharedBrowserSelect) links.selectBrowser(args[0], args[1]);
 			return method === CH.linksSet ? links.set(args[0]) : links.status();
 		},

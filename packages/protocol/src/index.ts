@@ -194,7 +194,7 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // (FEATURE_MIN_VERSION.macLink). Settings gained `client.macLink`, read by the
 // desktop alone.
 // v41: model effort discovery and per-launch overrides for tasks and loops.
-// v42: an explicitly granted box may use another box’s browser or desktop.
+// v42: installation and stored link IDs, and conditional links:remove.
 export const PROTOCOL_VERSION = 42;
 
 /**
@@ -455,6 +455,7 @@ export const FEATURE_MIN_VERSION = {
 	/** v30 added links between boxes (links:*, peers:list, peers:sendFromBox). An
 	 *  older box is left out of them until it is updated. */
 	crossBox: 30,
+	removeBoardLinks: 42,
 	/** v25 added githubAccess:*. An older box answers "Unknown method", so clients
 	 *  point at its terminal (gh auth login) and at Update box instead. */
 	githubAccess: 25,
@@ -464,7 +465,6 @@ export const FEATURE_MIN_VERSION = {
 	/** v40 added links:offer and the session a box opens back to the Mac that
 	 *  holds it. An older box is left out of both directions until it is updated:
 	 *  a Mac task that reached it would get no answer back. */
-	sharedBrowser: 42,
 	macLink: 40,
 	agentEffort: 41,
 } as const;
@@ -1198,6 +1198,10 @@ export interface CleanupReport {
  * version for the compatibility check, and which agents its box actually has.
  */
 export interface SystemInfo {
+	/** Identifies this engine database across routes and restarts (v42). */
+	installationId?: string | null;
+	/** This connection serves the shared browser routes. */
+	supportsSharedBrowser?: true;
 	protocolVersion: number;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
@@ -1284,6 +1288,8 @@ export interface PairingGrantDTO {
 export interface BoxLinkDTO {
 	/** Default browser host for new tasks on this worker. */
 	browserAccess?: BrowserAccess;
+	/** Identifies this stored link across reconnects, including unpaired links (v42). */
+	id?: string;
 	/** What the Mac calls the other box (its alias). */
 	name: string;
 	/** Where it is reached: `ws://<host>:<port>`. */

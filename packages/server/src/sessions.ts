@@ -18,6 +18,7 @@ import {
 	peerToken,
 	removeAteamCodexHooks,
 } from "./agent-setup";
+import { ensureAntigravityConfig } from "./agent-setup/antigravity";
 import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
 import { codexThreadIsConversation, latestCodexThreadInDir } from "./codex-threads";
 import { shell } from "./headless";
@@ -430,6 +431,13 @@ async function launchAgent(
 	// worktree has no conversation yet, so a fresh launch is the honest answer.
 	let resumeSessionId = input.resumeSessionId;
 	let resumeNewest = Boolean(input.resume);
+	if (agent.id === "antigravity" && resumeNewest && !resumeSessionId) {
+		const prior = repo
+			.listSessionsByTask(services.db, task.id)
+			.find((s) => s.agentId === agent.id && s.agentSessionId);
+		resumeSessionId = prior?.agentSessionId ?? undefined;
+		resumeNewest = false;
+	}
 	const scopesResume = Boolean(agent.sessionListArgs) || agent.id === "codex";
 	if (resumeNewest && !resumeSessionId && scopesResume) {
 		const scan = services.latestSession
@@ -485,6 +493,24 @@ async function launchAgent(
 		!repo.listSessionsByTask(services.db, task.id).some((s) => s.agentId !== "shell")
 			? services.browserRoute.defaultHost()
 			: null);
+	const token = peerToken(services.peerSecret, terminalId);
+	const relay = (service: "desktop" | "taskwindow") => ({
+		url: `http://127.0.0.1:${services.hookPort}/shared-browser/${terminalId}/${service}`,
+		token,
+	});
+	const desktop = browserHost
+		? services.browserRoute?.access(browserHost) === "computer"
+			? relay("desktop")
+			: undefined
+		: desktopMcpConfig(services.userDataDir);
+	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
+	if (agent.id === "antigravity") {
+		await ensureAntigravityConfig(task.worktreePath, [
+			"ateam_board",
+			...(desktop ? ["desktop"] : []),
+			...(taskwindow ? ["taskwindow"] : []),
+		]);
+	}
 	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
@@ -544,17 +570,6 @@ async function launchAgent(
 		notifyTaskUpdated(task.id);
 	}
 
-	const token = peerToken(services.peerSecret, terminalId);
-	const relay = (service: "desktop" | "taskwindow") => ({
-		url: `http://127.0.0.1:${services.hookPort}/shared-browser/${terminalId}/${service}`,
-		token,
-	});
-	const desktop = browserHost
-		? services.browserRoute?.access(browserHost) === "computer"
-			? relay("desktop")
-			: undefined
-		: desktopMcpConfig(services.userDataDir);
-	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
 	const env = buildAgentEnv({
 		desktop,
 		taskwindow,
@@ -564,6 +579,7 @@ async function launchAgent(
 		hooksDir: services.hooksDir,
 		token,
 	});
+	if (agent.id === "antigravity") env.ATEAM_WORKTREE = task.worktreePath;
 	// Run the agent in a login shell, then drop to an interactive shell so
 	// the pane stays usable after the agent exits. Auto appends the agent's
 	// automatic-mode flag; resume relaunches its most recent conversation here.

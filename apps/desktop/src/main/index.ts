@@ -339,7 +339,11 @@ app
 		});
 		registerHostIpc(host);
 		// The boxes reaching each other, when the user turns it on (cross-box.ts).
-		startCrossBox(host, engine.services.userDataDir, (line) => console.log(line));
+		const crossBox = startCrossBox(host, engine.services.db, engine.services.userDataDir, (line) => console.log(line));
+		ipcMain.handle(HOST_CH.crossBoxStatus, () => crossBox.status());
+		ipcMain.handle(HOST_CH.sharedBrowserSet, (_e, worker, owner, access) => crossBox.setBrowser(worker, owner, access));
+		ipcMain.handle(HOST_CH.sharedBrowserRevoke, (_e, owner, id) => crossBox.revokeBrowser(owner, id));
+		ipcMain.handle(HOST_CH.crossBoxSet, (_e, on: unknown) => crossBox.set(on === true));
 		// This Mac's tasks and its boxes' reaching each other, when turned on (mac-link.ts).
 		const macLink = startMacLink(host, engine, macLinks, macLabel(), (line) => console.log(line));
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());

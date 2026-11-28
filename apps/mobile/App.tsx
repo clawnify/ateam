@@ -35,6 +35,7 @@ import {
 	NEEDS_PAIRING,
 	PROTOCOL_VERSION,
 	providerById,
+	sidebarTileOrder,
 	unifyProjects,
 	WAKE_PROVIDERS,
 	type WakeAdapter,
@@ -104,7 +105,7 @@ import { FinishSetupScreen } from "./src/FinishSetupScreen";
 import { type Board, createFleet, type Fleet, pickProject } from "./src/fleet";
 import { GetStartedScreen } from "./src/GetStartedScreen";
 import { GithubAccessScreen } from "./src/GithubAccessScreen";
-import { HomeScreen, type ProjectRow, placeText, type TaskPlace } from "./src/HomeScreen";
+import { HomeScreen, type ProjectRow, placeText, type TaskPlace, useSidebarTasks } from "./src/HomeScreen";
 import { LeadScreen } from "./src/LeadScreen";
 import { type LoopDraft, LoopForm, LoopsScreen } from "./src/LoopsScreen";
 import {
@@ -165,7 +166,6 @@ import { type Tab, TabStrip } from "./src/TabStrip";
 import { TerminalScreen } from "./src/TerminalScreen";
 import { STATUS_BAR, TopFade } from "./src/TopFade";
 import { taskSwipeActions } from "./src/task-actions";
-import { sortTasks } from "./src/task-order";
 import { type TaskPreferences, taskAgentOnBox } from "./src/task-preferences";
 import { useBoxCreation } from "./src/useBoxCreation";
 import { useLeadBadge } from "./src/useLeadBadge";
@@ -258,7 +258,8 @@ function Badge({ children, tint }: { children: string; tint: string }) {
 }
 
 function AgentTag({ agent }: { agent: string }) {
-	const known = agent === "claude" || agent === "codex" || agent === "opencode";
+	const known =
+		agent === "claude" || agent === "codex" || agent === "opencode" || agent === "antigravity";
 	return (
 		<View style={styles.agentTag}>
 			{known ? (
@@ -996,7 +997,6 @@ function Shell({
 		leaveDetail();
 		onSelectProject(key);
 	};
-	const [sidebarOrder, setSidebarOrder] = useState<string[]>([]);
 	// The Board card swiped open, if any: one at a time.
 	const [swipedCard, setSwipedCard] = useState<string | null>(null);
 	const [missionSession, setMissionSession] = useState<SessionDTO | undefined>();
@@ -1012,22 +1012,31 @@ function Shell({
 		missionViews.current.set(missionScope, missionMemory);
 	}
 	const [missionJump, setMissionJump] = useState<{ id: string; seq: number } | null>(null);
-	const loopTaskIds = new Set(loops.flatMap((loop) => (loop.taskId ? [loop.taskId] : [])));
-	const missionTasks = sortTasks(
-		// Like desktop, membership comes from live sessions, even for a merged task.
-		shown.filter((t) => loopTaskIds.has(t.id) === (missionMode === "loops")),
-		"status",
-	);
-	const sidebarRank = new Map(sidebarOrder.map((id, i) => [id, i]));
-	missionTasks.sort(
-		(a, b) => (sidebarRank.get(a.id) ?? Infinity) - (sidebarRank.get(b.id) ?? Infinity),
-	);
 	// A full terminal (a task's, or a box's) covers the tab's content. The Lead
 	// covers it too, under a task opened from one of its chips: closing the task
 	// comes back to the chat.
 	const covered = openTask !== null || boxTerminal !== null;
 	const showLead = leadOpen && !covered;
 	const showTab = !covered && !leadOpen;
+	const sidebarList = useSidebarTasks(
+		api,
+		projects,
+		selectedKey,
+		shown,
+		loops,
+		wide || (showTab && contentTab === "home"),
+	);
+	const missionTasks = useMemo(() => {
+		const byId = new Map(shown.map((t) => [t.id, t]));
+		const ids =
+			missionMode === "loops"
+				? [...sidebarList.loopTaskIds]
+				: sidebarTileOrder(sidebarList.groups, sidebarList.ordered);
+		return ids.flatMap((id) => {
+			const task = byId.get(id);
+			return task ? [task] : [];
+		});
+	}, [shown, sidebarList.loopTaskIds, missionMode, sidebarList.groups, sidebarList.ordered]);
 	// On a call with the Lead, its button says so from every screen.
 	const onCall = useLeadCall().state !== "off";
 	// The composer's Task | Lead switch floats over these lists: it fades while
@@ -1075,7 +1084,7 @@ function Shell({
 						<HomeScreen
 							key={selectedKey ?? "none"}
 							api={api}
-							onOrder={setSidebarOrder}
+							list={sidebarList}
 							sidebar
 							rail={sidebarCollapsed}
 							projects={projects}
@@ -1091,7 +1100,7 @@ function Shell({
 							}
 							onOpenTask={(task) => {
 								if (contentTab === "mission" && showTab) {
-									setMissionMode(loopTaskIds.has(task.id) ? "loops" : "tasks");
+									setMissionMode(sidebarList.loopTaskIds.has(task.id) ? "loops" : "tasks");
 									setMissionJump((j) => ({ id: task.id, seq: (j?.seq ?? 0) + 1 }));
 								} else {
 									leaveDetail();
@@ -1326,7 +1335,7 @@ function Shell({
 						<HomeScreen
 							key={selectedKey ?? "none"}
 							api={api}
-							onOrder={setSidebarOrder}
+							list={sidebarList}
 							projects={projects}
 							selectedKey={selectedKey}
 							onSelectProject={onSelectProject}

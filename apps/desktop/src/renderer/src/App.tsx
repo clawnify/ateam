@@ -133,7 +133,6 @@ import {
 	bestMcShape,
 	fixedMcShape,
 	MC_RESIZE_SETTLE_MS,
-	MC_REORDER_DELAY_MS,
 	MC_PAGE_SIZE,
 	type McArea,
 	type McChoice,
@@ -143,14 +142,12 @@ import {
 	placeArrivals,
 } from "./mc-layout";
 import {
-	byMcPriority,
 	holdMcTile,
 	type McPins,
 	orderMcTiles,
 	pinMcArrival,
 	pinMcSwap,
 	readMcPins,
-	stabilizeMcPages,
 	undoMcPins,
 } from "./mc-order";
 import { bumpProject, orderProjects, readProjectOrder, saveProjectOrder } from "./project-order";
@@ -169,6 +166,7 @@ import {
 	type SidebarView,
 	STATUS_RANK,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	type TaskSortMode,
 	toggled,
@@ -426,14 +424,14 @@ export function App() {
 	// layout. Mission Control's 3x2 grid used to tuck it away for wider tiles;
 	// the sidebar vanishing on its own cost more than the extra columns gave.
 	const [rail, setRail] = useState(() => localStorage.getItem("ateam.sidebarRail") === "1");
-	const [sidebarNow, setSidebarNow] = useState(Date.now);
+	const [activityNow, setActivityNow] = useState(Date.now);
 	useEffect(() => {
-		if (allProjects || rail || tasksCollapsed) return;
-		const tick = () => setSidebarNow(Date.now());
+		if (allProjects || (view !== "board" && (rail || tasksCollapsed))) return;
+		const tick = () => setActivityNow(Date.now());
 		tick();
 		const timer = window.setInterval(tick, 60_000);
 		return () => window.clearInterval(timer);
-	}, [allProjects, rail, tasksCollapsed]);
+	}, [allProjects, rail, tasksCollapsed, view]);
 	const toggleRail = () => {
 		setRail((r) => {
 			localStorage.setItem("ateam.sidebarRail", r ? "0" : "1");
@@ -1269,19 +1267,12 @@ export function App() {
 			),
 		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf],
 	);
-	// The order Mission Control's Sync takes: the list as displayed, group by
-	// group, then what the filters hide. Archived tasks never have a tile.
-	// Stable identity, so the Mission Control order memoized on it doesn't
-	// recompute on every App render.
-	const sidebarOrderIds = useMemo(() => {
-		const shown = sidebarGroups.flatMap((g) => g.tasks);
-		const seen = new Set(shown.map((t) => t.id));
-		return [...shown, ...orderedSidebarTasks.filter((t) => !seen.has(t.id))]
-			.filter((t) => t.archivedAt == null)
-			.map((t) => t.id);
-	}, [sidebarGroups, orderedSidebarTasks]);
+	const sidebarOrderIds = useMemo(
+		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
+		[sidebarGroups, orderedSidebarTasks],
+	);
 	// Mission Control's own tile order, per project, independent of the
-	// sidebar's. Fixed layouts hold still; Auto derives its live order below.
+	// sidebar's. Fixed layouts hold still; Auto follows the sidebar.
 	// It records the tiles as Mission Control last laid them out; the first
 	// visit seeds it from the sidebar, new tiles join the end, a tile drag swaps two, and only
 	// Sync re-applies the sidebar's order. Read during render (like mcLayout) so
@@ -2186,7 +2177,7 @@ export function App() {
 													<TaskRow
 														task={t}
 														machine={machineOf(t)}
-														now={sidebarNow}
+														now={activityNow}
 														project={allProjects ? cardByProject.get(t.projectId) : undefined}
 														offline={offlineAliasOf(t) !== null}
 														selected={t.id === sidebarSelectedId}
@@ -2439,7 +2430,7 @@ export function App() {
 							<button
 								type="button"
 								className={`navbtn icon ${view === "mission" && mcChoice === "auto" ? "active" : ""}`}
-								title="Mission Control: Auto layout (brings Needs You and recent activity into view after a 5-second pause; drag a tile to pin its position)"
+								title="Auto layout follows the sidebar order. Drag a tile to pin its position."
 								aria-label="Mission Control: Auto layout"
 								aria-pressed={view === "mission" && mcChoice === "auto"}
 								onClick={chooseAutoLayout}
@@ -2465,11 +2456,7 @@ export function App() {
 							<button
 								type="button"
 								className="navbtn icon"
-								title={
-									mcChoice === "auto"
-										? "Refresh Mission Control: clear pinned positions and sort by Needs You, then recent activity"
-										: "Refresh Mission Control: clear pinned positions and sync with the sidebar"
-								}
+								title="Clear pinned positions and sync with the sidebar"
 								aria-label="Refresh Mission Control order"
 								disabled={!scopeKey}
 								onClick={syncMission}
@@ -2630,20 +2617,16 @@ export function App() {
 									setSelectedTaskId(null);
 									setSelectedIssue(null);
 								}}
-								// Badge a card only when it runs on a box — Local is the default, so
-								// tagging it would be noise. Under All every card names its project
-								// first. `null` = no badge.
-								originLabel={(t) => {
-									const a = originOf(t.projectId);
-									const project = allProjects ? cardByProject.get(t.projectId)?.name : undefined;
-									if (!a) return project ?? null;
-									const box = offlineAliasOf(t)
-										? `${boxNameOf(a)} · ${connections.find((c) => c.alias === a)?.asleep ? "asleep" : "offline"}`
-										: boxNameOf(a);
-									return project ? `${project} · ${box}` : box;
-								}}
+								projects={allProjects ? cardByProject : undefined}
+								now={activityNow}
 								machineOf={machineOf}
-								isOffline={(t) => offlineAliasOf(t) !== null}
+								offlineState={(t) => {
+									const alias = offlineAliasOf(t);
+									if (!alias) return null;
+									return connections.some((c) => c.alias === alias && c.asleep)
+										? "asleep"
+										: "out of reach";
+								}}
 							/>
 							{visibleIssue && (
 								<GithubIssuePanel
@@ -2702,6 +2685,7 @@ export function App() {
 							tasks={missionTasks}
 							agents={agents}
 							order={missionOrderIds}
+							sidebarOrder={missionBaseIds}
 							pins={mcPins}
 							onPinsChange={saveMcPins}
 							layout={mcChoice}
@@ -3240,6 +3224,41 @@ function TaskMark({ task }: { task: TaskDTO }) {
 	return <Icon className="ticon" size={14} strokeWidth={1.75} />;
 }
 
+function TaskMachineIcon({ machine }: { machine: Alias }) {
+	const name = useBoxName()(machine);
+	const Icon = machine === null ? Monitor : Server;
+	return <Icon size={12} strokeWidth={1.75} role="img" aria-label={name} />;
+}
+
+function TaskSubtitle({
+	task,
+	project,
+	now,
+}: {
+	task: TaskDTO;
+	project?: UnifiedProject;
+	now: number;
+}) {
+	if (project) {
+		const repo =
+			project.githubOwner && project.githubName
+				? `${project.githubOwner}/${project.githubName}`
+				: project.name;
+		return (
+			<span className="task-subtitle" title={repo}>
+				{repo}
+			</span>
+		);
+	}
+	if (task.lastEventAt == null) return null;
+	const age = relativeAge(task.lastEventAt, now);
+	return (
+		<span className="task-subtitle" title={new Date(task.lastEventAt).toLocaleString()}>
+			{age === "just now" ? age : `${age} ago`}
+		</span>
+	);
+}
+
 function TaskRow({
 	task: t,
 	machine,
@@ -3265,14 +3284,6 @@ function TaskRow({
 	onClick: () => void;
 	onDelete: () => void;
 }) {
-	const box = useBoxName()(machine);
-	const MachineIcon = machine === null ? Monitor : Server;
-	const repo =
-		project?.githubOwner && project.githubName
-			? `${project.githubOwner}/${project.githubName}`
-			: project?.name;
-	const age = project ? null : relativeAge(t.lastEventAt, now);
-	const subtitle = repo ?? (age && age !== "just now" ? `${age} ago` : age);
 	return (
 		<div className="tasknode-row">
 			<TaskPeek
@@ -3287,18 +3298,9 @@ function TaskRow({
 				>
 					<span className={`tname ${t.isUnread ? "unread-row" : ""}`}>{t.name}</span>
 					<TaskMark task={t} />
-					{subtitle && (
-						<span
-							className="row-subtitle"
-							title={
-								repo ?? (t.lastEventAt != null ? new Date(t.lastEventAt).toLocaleString() : undefined)
-							}
-						>
-							{subtitle}
-						</span>
-					)}
+					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
-						<MachineIcon size={12} strokeWidth={1.75} role="img" aria-label={box} />
+						<TaskMachineIcon machine={machine} />
 						{t.gitStatus?.hasBranchCommits && (
 							<span
 								className="row-commits"
@@ -3421,9 +3423,10 @@ function Board({
 	pulseId,
 	onSelect,
 	onDeselect,
-	originLabel,
+	projects,
+	now,
 	machineOf,
-	isOffline,
+	offlineState,
 }: {
 	tasks: TaskDTO[];
 	issues: GithubIssueDTO[];
@@ -3436,12 +3439,12 @@ function Board({
 	pulseId: string | null;
 	onSelect: (id: string) => void;
 	onDeselect: () => void;
-	/** Engine badge for a task (e.g. a box alias), or null to show none (Local). */
-	originLabel: (t: TaskDTO) => string | null;
+	projects?: ReadonlyMap<string, UnifiedProject>;
+	now: number;
 	/** The machine a task runs on (null: this Mac), for its peek. */
 	machineOf: (t: TaskDTO) => Alias;
 	/** Its box isn't held: the card is its last-seen state, not a live one. */
-	isOffline: (t: TaskDTO) => boolean;
+	offlineState: (t: TaskDTO) => "asleep" | "out of reach" | null;
 }) {
 	// The side panel is sticky over the right edge of the board (the board keeps
 	// its full width rather than reflowing), so a selected card in a right-hand
@@ -3498,10 +3501,16 @@ function Board({
 								</>
 							)}
 							{items.map((t) => {
-								const glyphs = taskGlyphs(t);
+								const machine = machineOf(t);
+								const offline = offlineState(t);
 								const isSelected = t.id === selectedId;
 								return (
-									<TaskPeek task={t} machine={machineOf(t)} key={t.id}>
+									<TaskPeek
+										task={t}
+										machine={machine}
+										key={t.id}
+										note={offline ? `Its box is ${offline}. Open it to wake the box.` : undefined}
+									>
 										<motion.div
 											layout
 											transition={springy}
@@ -3510,34 +3519,20 @@ function Board({
 											// carrying the card to another column, or cards above it coming
 											// and going. Re-check from the card's final resting box.
 											onLayoutAnimationComplete={isSelected ? revealSelected : undefined}
-											className={`card ${isSelected ? "selected" : ""} ${isOffline(t) ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
+											className={`card ${isSelected ? "selected" : ""} ${offline ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
 											onClick={(e) => {
 												e.stopPropagation();
 												onSelect(t.id);
 											}}
 										>
-											{/* A stalled agent must not wear the live "running" ring — the card
-								    would contradict its own caption. */}
-											{t.agentStatus && (
-												<span
-													className={`ring ${t.triage.bucket === "stalled" ? "stalled" : t.agentStatus}`}
-												/>
-											)}
-											{/* No branch line: the branch is the name as a slug, so the card
-								    carries state instead and the branch lives in the open task. */}
-											<div className="name">
-												<span className="name-text">
-													{t.isUnread && (
-														<span className="unread" title="New since you last looked" />
-													)}
-													{t.name}
-												</span>
+											<div className={`name card-title ${t.isUnread ? "unread-row" : ""}`}>
+												{t.name}
 											</div>
-											{originLabel(t) && (
-												<span className="card-env muted" style={{ fontSize: 10 }}>
-													{originLabel(t)}
-												</span>
-											)}
+											<div className="card-context">
+												<TaskMark task={t} />
+												<TaskSubtitle task={t} project={projects?.get(t.projectId)} now={now} />
+												<TaskMachineIcon machine={machine} />
+											</div>
 											{/* Why this card is where it is — the triage verdict that until now
 								    was computed on every refresh and shown only to the MCP tool. */}
 											{/* Parked on an outside party: the wait IS why the card is where it
@@ -3552,6 +3547,10 @@ function Board({
 											</div>
 											<div className="meta">
 												<WorkSize task={t} files />
+												<span className="card-git">
+													<TriageGlyph triage={t.triage} />
+													{t.prNumber && <span>PR #{t.prNumber}</span>}
+												</span>
 												{t.issueUrl && (
 													<a
 														className="issue-link"
@@ -3563,24 +3562,11 @@ function Board({
 														Issue #{t.issueUrl.split("/").pop()}
 													</a>
 												)}
-												{t.prNumber && <span>PR #{t.prNumber}</span>}
 												{t.mergeStatus && (
 													<span className={`merge-status ${t.mergeStatus}`}>
 														{t.mergeStatus === "conflict" ? "merge conflict" : t.mergeStatus}
 													</span>
 												)}
-												{/* Age and agent icon share one right-aligned group: the icon used to
-									    be absolutely positioned and sat on top of the age label. */}
-												<span className="meta-end">
-													{relativeAge(t.lastEventAt, Date.now()) && (
-														<span className="age">{relativeAge(t.lastEventAt, Date.now())}</span>
-													)}
-													{glyphs.length > 0 && (
-														<span className="glyphs">
-															<SessionGlyphs ids={glyphs} size={15} />
-														</span>
-													)}
-												</span>
 											</div>
 										</motion.div>
 									</TaskPeek>
@@ -4824,6 +4810,7 @@ export function MissionControl({
 	tasks,
 	agents,
 	order,
+	sidebarOrder,
 	pins,
 	onPinsChange,
 	layout,
@@ -4849,6 +4836,8 @@ export function MissionControl({
 	agents: AgentDTO[];
 	/** The rank tiles take on mount and on Sync; read at no other time. */
 	order: string[];
+	/** Current Tasks or Loops sidebar order for Auto. */
+	sidebarOrder: string[];
 	/** Manually placed slots, retained across visits until Refresh. */
 	pins: McPins;
 	onPinsChange: Dispatch<SetStateAction<McPins>>;
@@ -4888,70 +4877,6 @@ export function MissionControl({
 			return task ? [task === tile.task ? tile : { ...tile, task }] : [];
 		});
 	}, [placedTiles, tasks]);
-	// Debounce changes in priority ranking. Background metadata
-	// and session refreshes must not keep restarting the quiet period.
-	const priorityOrder = useMemo(
-		() =>
-			[...freshTiles]
-				.sort((a, b) => byMcPriority(a.task, b.task))
-				.map((t) => t.task.id)
-				.join(" "),
-		[freshTiles],
-	);
-	// The requested priority can differ from the displayed order: ordering
-	// terminals already on the same page gives no extra visibility.
-	const [settled, setSettled] = useState({ requested: priorityOrder, order: priorityOrder });
-	const priorityOrderRef = useRef(priorityOrder);
-	priorityOrderRef.current = priorityOrder;
-	const pinsRef = useRef(pins);
-	pinsRef.current = pins;
-	const highlightRef = useRef(highlightId);
-	highlightRef.current = highlightId;
-	// Explicit Refresh and layout selection always use the latest priority.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh/layout requests flush the pending order, independently of activity changes.
-	useLayoutEffect(() => {
-		const order = priorityOrderRef.current;
-		setSettled({ requested: order, order });
-	}, [syncSeq, layout]);
-	useEffect(() => {
-		if (layout !== "auto" || settled.requested === priorityOrder) return;
-		if (!settled.order || !priorityOrder) {
-			setSettled({ requested: priorityOrder, order: priorityOrder });
-			return;
-		}
-		const timer = window.setTimeout(() => {
-			const current = tilesRef.current;
-			const ids = current.map((t) => t.task.id);
-			const priority = new Map(priorityOrder.split(" ").map((id, i) => [id, i]));
-			// The selected tile on the page in view keeps its slot, like a pin.
-			const held = holdMcTile(
-				pinsRef.current,
-				ids,
-				highlightRef.current,
-				pageRef.current,
-				pageSizeRef.current,
-			);
-			const next = orderMcTiles(current, held, priority).map((t) => t.task.id);
-			const stable = stabilizeMcPages(next, ids, pageSizeRef.current);
-			setSettled({ requested: priorityOrder, order: stable.join(" ") });
-		}, MC_REORDER_DELAY_MS);
-		return () => window.clearTimeout(timer);
-	}, [priorityOrder, settled, layout]);
-	const priorityRank = useMemo(
-		() => new Map((settled.order || priorityOrder).split(" ").map((id, i) => [id, i])),
-		[settled.order, priorityOrder],
-	);
-	const tiles = useMemo(() => {
-		if (layout !== "auto") return freshTiles;
-		if (dragOrder) {
-			// Keep drop targets steady while the pointer is holding a tile.
-			const rank = new Map(dragOrder.map((id, i) => [id, i]));
-			return [...freshTiles].sort(
-				(a, b) => (rank.get(a.task.id) ?? Infinity) - (rank.get(b.task.id) ?? Infinity),
-			);
-		}
-		return orderMcTiles(freshTiles, pins, priorityRank);
-	}, [freshTiles, layout, pins, dragOrder, priorityRank]);
 	const onPinsChangeRef = useRef(onPinsChange);
 	onPinsChangeRef.current = onPinsChange;
 	const pendingFocusRef = useRef<string | null>(null);
@@ -4966,8 +4891,6 @@ export function MissionControl({
 	);
 	const tasksRef = useRef(tasks);
 	tasksRef.current = tasks;
-	const tilesRef = useRef(tiles);
-	tilesRef.current = tiles;
 
 	// Auto shapes each page to the grid's size, so the grid measures itself:
 	// once before the first paint, so no terminal mounts at a size Auto is
@@ -5003,18 +4926,44 @@ export function MissionControl({
 	}, []);
 
 	// Pages instead of a scroll area: each layout shows a fixed number of tiles
-	// at once (Auto, as many as its grid fits), and the rest live on further
-	// pages. "In view" is then a crisp set — exactly what the reorder-skip
-	// below needs.
+	// at once (Auto, as many as its grid fits), and the rest live on further pages.
 	const [page, setPage] = useState(0);
 	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
-	const pageCount = Math.max(1, Math.ceil(tiles.length / pageSize));
+	const pageCount = Math.max(1, Math.ceil(freshTiles.length / pageSize));
 	// Clamp in-render (sessions can die, the layout can change page size) so a
 	// stale page never shows an empty grid, then sync the state.
 	const clampedPage = Math.min(page, pageCount - 1);
 	useEffect(() => {
 		if (page !== clampedPage) setPage(clampedPage);
 	}, [page, clampedPage]);
+	// Capture the committed slots so a sidebar change can hold the terminal
+	// selected on this page. Refresh and switching layouts start a fresh order.
+	const previousGrid = useRef({ ids: [] as string[], layout, syncSeq });
+	const tiles = useMemo(() => {
+		if (layout !== "auto") return freshTiles;
+		if (dragOrder) return orderMcTiles(freshTiles, {}, dragOrder);
+		const prev = previousGrid.current;
+		const held =
+			prev.layout === layout && prev.syncSeq === syncSeq
+				? holdMcTile(pins, prev.ids, highlightId, clampedPage, pageSize)
+				: pins;
+		return orderMcTiles(freshTiles, held, sidebarOrder);
+	}, [
+		freshTiles,
+		layout,
+		dragOrder,
+		syncSeq,
+		pins,
+		highlightId,
+		clampedPage,
+		pageSize,
+		sidebarOrder,
+	]);
+	useLayoutEffect(() => {
+		previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq };
+	}, [tiles, layout, syncSeq]);
+	const tilesRef = useRef(tiles);
+	tilesRef.current = tiles;
 	const pageRef = useRef(clampedPage);
 	pageRef.current = clampedPage;
 	const pageSizeRef = useRef(pageSize);
@@ -5047,9 +4996,7 @@ export function MissionControl({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [flip]);
 
-	// The base order for fixed layouts. Auto derives priority from live tasks
-	// above instead. `order` is read only when we land here
-	// and when Sync is pressed; between those, tiles hold their slots however
+	// The base order for fixed layouts. Read on mount and when Sync is pressed; between those, tiles hold their slots however
 	// the sidebar shuffles (agents finishing, statuses changing), so the tile
 	// you are reaching for is the one you get. Tasks not in the rank sort last.
 	const [rank, setRank] = useState(() => new Map(order.map((id, i) => [id, i])));
@@ -5133,7 +5080,10 @@ export function MissionControl({
 	// first. It could only cost: listForTask is routed per task, so for box-owned
 	// tasks every pass was one SSH round-trip PER TASK, and the old 2.5s tick issued
 	// them in a serial await chain that could outlast its own interval.
-	const taskIds = tasks.map((t) => t.id).join(" ");
+	const taskIds = tasks
+		.map((t) => t.id)
+		.sort()
+		.join(" ");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: membership changes must refetch sessions, independently of the event subscription's stable refs.
 	useEffect(() => {
 		let cancelled = false;

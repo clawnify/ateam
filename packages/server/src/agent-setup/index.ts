@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DesktopMcpConfig, TaskWindowMcpConfig } from "../browser";
 import { BOARD_INSTRUCTIONS } from "../hooks/board-mcp";
+import { writeAntigravityHelpers } from "./antigravity";
 
 /**
  * Per-PTY status hooks. We keep this NON-INVASIVE: instead of editing the
@@ -424,6 +425,7 @@ export async function ensureNotifyScript(userDataDir: string): Promise<string> {
 	const codexPath = join(hooksDir, "codex-notify.sh");
 	await writeFile(codexPath, CODEX_NOTIFY_SCRIPT, "utf8");
 	await chmod(codexPath, 0o755);
+	await writeAntigravityHelpers(hooksDir);
 	const inboxPath = join(hooksDir, "inbox.sh");
 	await writeFile(inboxPath, INBOX_SCRIPT, "utf8");
 	await chmod(inboxPath, 0o755);
@@ -705,7 +707,7 @@ export async function removeAteamCodexHooks(worktreePath: string): Promise<void>
  * organizer, which is bound to no single task. Returns the file path to hand to
  * `claude --mcp-config`.
  */
-export async function ensureBoardMcpConfig(opts: {
+interface BoardMcpOptions {
 	desktop?: DesktopMcpConfig;
 	taskwindow?: TaskWindowMcpConfig;
 	hooksDir: string;
@@ -713,11 +715,19 @@ export async function ensureBoardMcpConfig(opts: {
 	terminalId: string;
 	/** The terminal's peer token (see peerToken); omitted for the organizer. */
 	token?: string;
-}): Promise<string> {
+}
+
+export async function ensureBoardMcpConfig(opts: BoardMcpOptions): Promise<string> {
 	const dir = join(opts.hooksDir, "mcp");
 	await mkdir(dir, { recursive: true });
 	const file = join(dir, `board-${opts.terminalId || "organizer"}.json`);
-	const config = {
+	await writeFile(file, JSON.stringify(boardConfig(opts), null, 2) + "\n", { mode: 0o600 });
+	await chmod(file, 0o600);
+	return file;
+}
+
+function boardConfig(opts: BoardMcpOptions) {
+	return {
 		mcpServers: {
 			...(opts.desktop
 				? {
@@ -747,10 +757,6 @@ export async function ensureBoardMcpConfig(opts: {
 			},
 		},
 	};
-	// 0600: the file carries the terminal's token.
-	await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-	await chmod(file, 0o600);
-	return file;
 }
 
 /** The board tools, named for `claude --allowedTools`. */
@@ -875,6 +881,12 @@ export function buildAgentEnv(opts: {
 		...(opts.desktop ? { ATEAM_DESKTOP_AUTH: `Bearer ${opts.desktop.token}` } : {}),
 		...(opts.taskwindow ? { ATEAM_TASKWINDOW_AUTH: `Bearer ${opts.taskwindow.token}` } : {}),
 		ATEAM_AGENT_ID: opts.agentId,
+		...(opts.agentId === "antigravity"
+			? {
+					ATEAM_RUNTIME: process.execPath,
+					ATEAM_MCP_CONFIG: JSON.stringify(boardConfig(opts).mcpServers),
+				}
+			: {}),
 		ATEAM_HOOK_PORT: String(opts.hookPort),
 		...(opts.token ? { ATEAM_TERMINAL_TOKEN: opts.token } : {}),
 		...(opts.agentId === "opencode"

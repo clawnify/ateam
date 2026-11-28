@@ -7,6 +7,7 @@ import {
 	parseView,
 	passesFilters,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	toggled,
 	unscopedView,
@@ -117,6 +118,17 @@ test("status groups follow the sidebar's status order, skip empty ones and keep 
 		"status:todo",
 	]);
 	expect(ids(groups[2].tasks)).toEqual(["t1", "t2"]);
+});
+
+test("tile order follows sidebar groups, then filtered tasks, skipping archives", () => {
+	const list = [
+		task("hidden", { column: "merged" }),
+		task("a"),
+		task("archived", { archivedAt: NOW }),
+		task("b", { column: "review" }),
+	];
+	const groups = groupTasks(list.filter((t) => t.column !== "merged"), "status", ctx);
+	expect(sidebarTileOrder(groups, list)).toEqual(["b", "a", "hidden"]);
 });
 
 test("machine groups put this Mac first, then boxes by name", () => {

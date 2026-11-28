@@ -611,10 +611,12 @@ input {
 	align-items: center;
 	gap: 4px;
 }
-.tasknode > .glyphs {
+.tasknode > .glyphs,
+.card-context > .glyphs {
 	gap: 0;
 }
-.tasknode > .glyphs > svg + svg {
+.tasknode > .glyphs > svg + svg,
+.card-context > .glyphs > svg + svg {
 	margin-inline-start: -4px;
 	border-radius: 3px;
 	background: var(--row-bg, var(--bg-elev));
@@ -979,11 +981,37 @@ input {
 	font-weight: 500;
 	margin-bottom: 4px;
 }
-.card .name .name-text {
-	min-width: 0;
+.card .card-title {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
+}
+.card-context {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text-dim);
+}
+.card-context > svg {
+	flex: none;
+}
+.card-context > :last-child {
+	margin-left: auto;
+}
+.card-git {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+.card .work-size {
+	flex-shrink: 1;
+	white-space: normal;
+}
+.card-git:empty,
+.card .meta:has(> .card-git:only-child:empty) {
+	display: none;
 }
 /* The one pill: a short name in a border, filled with a faint tint of that
    same border colour. Neutral by default (task tags, "archived", a Backlog or
@@ -1016,6 +1044,7 @@ input {
 }
 .card .meta {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	margin-top: 8px;
@@ -1044,33 +1073,16 @@ input {
 	color: var(--text);
 	opacity: 1;
 }
-/* Age + agent icon, right-aligned as one group so the icon never lands on top
-   of the age label. */
-.card .meta .meta-end {
-	margin-left: auto;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	opacity: 0.9;
-}
-/* "Something happened here while you were away." White, not the purple accent,
-   to match the selected-card border. */
-.unread {
-	display: inline-block;
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--text);
-	margin-right: 6px;
-	vertical-align: middle;
-}
+.card .card-title.unread-row,
 .tname.unread-row {
 	color: var(--text);
 	font-weight: 600;
 }
-.tasknode .row-subtitle {
+.tasknode > .task-subtitle {
 	grid-column: 2;
 	grid-row: 2;
+}
+.task-subtitle {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -1078,51 +1090,6 @@ input {
 	font-size: 11px;
 	line-height: 18px;
 	color: var(--text-dim);
-}
-
-.ring {
-	position: absolute;
-	top: 10px;
-	right: 10px;
-	width: 9px;
-	height: 9px;
-	border-radius: 50%;
-}
-.ring.running {
-	background: var(--blue);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 25%, transparent);
-}
-.ring.awaiting_input {
-	background: var(--amber);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 30%, transparent);
-	animation: pulse 1.4s infinite;
-}
-.ring.idle {
-	background: var(--green);
-}
-/* Claims to be running but stopped advancing: hollow, not pulsing, so it reads
-   as "no longer live" rather than "working". */
-.ring.stalled {
-	background: transparent;
-	border: 1.5px solid var(--text-dim);
-}
-@keyframes pulse {
-	0%,
-	100% {
-		opacity: 1;
-	}
-	50% {
-		opacity: 0.4;
-	}
-}
-/* Respect the OS "reduce motion" setting. The pulsing status ring is decoration —
-   the state it signals is already carried by its colour — so it stops dead.
-   Spinners deliberately keep spinning: they are the only signal that work is in
-   flight, and freezing them would read as a hung app. */
-@media (prefers-reduced-motion: reduce) {
-	.ring.awaiting_input {
-		animation: none;
-	}
 }
 
 /* ---- task panel ---- */
@@ -3042,8 +3009,7 @@ input {
 .card.offline {
 	opacity: 0.5;
 }
-.tasknode.offline .tstatus,
-.card.offline .ring {
+.tasknode.offline .tstatus {
 	animation: none;
 }
 .panel .empty .navbtn {

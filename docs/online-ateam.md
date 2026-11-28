@@ -301,7 +301,7 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
 - [TaskWindow](https://github.com/clawnify/TaskWindow) in that Chrome, its
   extension force-installed by policy and paired with its daemon automatically,
   registered as the `taskwindow` MCP server when Ateam launches Claude Code, Codex,
-  or OpenCode, including agents installed later. Resume or relaunch an existing
+  OpenCode, or Antigravity, including agents installed later. Resume or relaunch an existing
   session to pick up newly installed browser tools. These are the same tools as
   the TaskWindow extension on a laptop.
 - noVNC on port 6080, so you can watch the desktop and take over for a login, a
@@ -313,18 +313,22 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
   it back. The clients provide its VNC password and separate viewer credential
   automatically.
 
-To use one signed-in Chrome from several boxes, install the browser on the Lead
-box. Make the Lead box and each box running tasks private and enable **Settings
-→ Boxes → Boxes reach each other**. Under **Shared browser**, choose **Use shared
-browser** for each box you trust with the Lead box’s signed-in accounts. Choose
-**Use shared browser and computer** if its agents should also control the Lead
-box’s whole desktop. One agent at a time can control the desktop.
+To use one signed-in Chrome from several boxes, install the browser on the box
+that will host it. This can be a different machine from the Lead. Make the host
+and the box running tasks private, then enable **Settings → Boxes → Boxes reach
+each other**. Under **Shared browser**, choose the host and **Browser** for each
+box you trust with that Chrome profile’s signed-in accounts. **Browser and
+computer** also grants whole-desktop control. One agent at a time can control
+the desktop. Choose **Use own browser** to stop sharing with that box. If the
+host is offline, Settings shows its pending revocation until this Mac reconnects
+to the original host and confirms it.
 
-On providers where Ateam manages idle sleep, Ateam keeps the Lead box awake as
-long as any paired box has browser or computer access, even with your Mac closed.
-If you manage sleep separately, configure the Lead box to stay on. This can incur
-provider charges around the clock. If you stop the host manually, start it before
-using the shared browser again. The other boxes need no provider credentials.
+On providers where Ateam manages idle sleep, Ateam keeps the browser host awake
+as long as any paired box has browser or computer access, even with your Mac
+closed. If you manage sleep separately, configure the browser host to stay on.
+This can incur provider charges around the clock. If you stop the host manually,
+start it before using the shared browser again. The other boxes need no provider
+credentials.
 
 New tasks use the selected host. An existing task keeps its original browser when
 you move the Lead chat. Each agent gets its own tabs under TaskWindow’s default
@@ -609,6 +613,16 @@ every box this Mac holds to every other one:
   which, let the boxes reach each other on that port.
 - **Your Mac's own tasks** aren't part of this switch: see the next section.
 
+Turning the switch off removes outgoing links and revokes their pairings as each box
+reconnects to this Mac. Cleanup survives a desktop restart, and the two boxes can
+reconnect at different times. If an earlier desktop left links configured with the
+switch already off, choose **Remove remaining links** in **Settings → Boxes** when
+the box is connected. This also handles links the Mac had never observed and
+unpaired links on older boxes. Updated boxes identify each stored link, so a
+replacement at the same address keeps its own configuration.
+A pairing whose link was already deleted by an earlier desktop can be unpaired
+under **Access** on the box that received it.
+
 The box keeps its links in `~/.ateam/links.json`, readable by you alone.
 
 ### Let this Mac and your boxes reach each other (v40)
@@ -694,6 +708,7 @@ The connection menu surfaces the real error inline. Common ones:
 | **The same repo shows twice** on the board | Two copies of one repo merge into a single card by their GitHub `owner/name`, read from each clone's `origin` URL. A clone with no `origin` has no identity to match on, so it stays its own card: that is what you get when a folder is created with **New project** on the phone and the repo is cloned into it afterwards. Add the remote where it's missing (`git -C <repo> remote add origin <url>`) and the rows merge on the next board load. A box also has to be running a server new enough to repair its own rows, so update the box if its copy still shows separately. |
 | Board is empty after connecting | The box has no registered projects yet — add one from the box's filesystem via **Add project** (or register a repo path on the box). |
 | Agents run but commits fail | The box has no git identity — `git config --global user.name/user.email` (step 0). |
+| Antigravity says the board tools are unavailable on its first turn | Ask it to retry in the same tab. Antigravity CLI 1.5.19 can finish loading the worktree plugin after the first prompt. If the CLI asks for permission to call the tool, approve that call in the terminal. |
 | The agent picker is empty | The agent CLI isn't on the box's **login** PATH: `ssh <box> "bash -lc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |

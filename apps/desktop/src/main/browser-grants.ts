@@ -1,21 +1,23 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-interface Grant {
+export interface BrowserGrant {
 	host: string;
 	device: string;
+	// Older development builds recorded only the host alias and paired device.
+	issuer?: string;
+	worker?: string;
 	revoking?: boolean;
 }
 
-/** Machine-local grants issued or explicitly revoked by this Mac. The pairing ID
- *  ensures a delayed revoke cannot affect a new device paired under the old name. */
+/** A browser-only revoke must preserve the board link that carries it. */
 export class BrowserGrants {
 	private readonly path: string;
 	constructor(dataDir: string) {
 		this.path = join(dataDir, "shared-browser-grants.json");
 	}
 
-	list(): Grant[] {
+	list(): BrowserGrant[] {
 		try {
 			return JSON.parse(readFileSync(this.path, "utf8"));
 		} catch (err) {
@@ -24,30 +26,29 @@ export class BrowserGrants {
 		}
 	}
 
-	private write(grants: Grant[]): void {
+	private write(grants: BrowserGrant[]): void {
 		const tmp = `${this.path}.tmp`;
 		writeFileSync(tmp, JSON.stringify(grants), { mode: 0o600 });
 		renameSync(tmp, this.path);
 	}
 
-	set(host: string, device: string, state: "active" | "revoking" | null): void {
-		const grants = this.list().filter((g) => g.host !== host || g.device !== device);
-		if (state) grants.push({ host, device, ...(state === "revoking" && { revoking: true }) });
+	set(grant: BrowserGrant, state: "active" | "revoking" | null): void {
+		const saved = this.list();
+		const prior = saved.find((g) => g.device === grant.device);
+		const grants = saved.filter((g) => g.device !== grant.device);
+		if (state) grants.push({ ...prior, ...grant, revoking: state === "revoking" || undefined });
 		this.write(grants);
 	}
 
-	disable(): void {
-		const grants = this.list().map((g) => ({ ...g, revoking: true }));
-		this.write(grants);
-	}
-
-	async flush(revoke: (host: string, device: string) => Promise<boolean>): Promise<void> {
-		await Promise.all(
-			this.list()
-				.filter((g) => g.revoking)
-				.map(async (grant) => {
-					if (await revoke(grant.host, grant.device)) this.set(grant.host, grant.device, null);
-				}),
-		);
+	disable(matches: (grant: BrowserGrant) => boolean = () => true): void {
+		const grants = this.list();
+		let changed = false;
+		for (const grant of grants) {
+			if (!grant.revoking && matches(grant)) {
+				grant.revoking = true;
+				changed = true;
+			}
+		}
+		if (changed) this.write(grants);
 	}
 }

@@ -4,22 +4,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserGrants } from "./browser-grants";
 
-test("turning sharing off revokes reachable hosts and retains offline revocations across app restarts", async () => {
+test("pending revocation keeps the issuer across a restart and a route-only update", () => {
 	const dir = mkdtempSync(join(tmpdir(), "ateam-browser-grants-"));
 	try {
 		const grants = new BrowserGrants(dir);
-		grants.set("online", "box-a", "active");
-		grants.set("offline", "box-b", "active");
-		grants.disable();
-		const calls: string[] = [];
-		await grants.flush(async (host, id) => {
-			calls.push(`${host}/${id}`);
-			return host === "online";
-		});
-		expect(calls).toEqual(["online/box-a", "offline/box-b"]);
+		const grant = {
+			host: "lead",
+			worker: "sprite",
+			device: "paired-device",
+			issuer: "original-install",
+		};
+		grants.set(grant, "active");
+		grants.disable((g) => g.worker === "sprite");
 		const again = new BrowserGrants(dir);
-		expect(again.list()).toEqual([{ host: "offline", device: "box-b", revoking: true }]);
-		await again.flush(async (_host, device) => device === "box-b");
+		again.set({ host: "renamed-lead", device: grant.device }, "revoking");
+		expect(again.list()).toEqual([{ ...grant, host: "renamed-lead", revoking: true }]);
+		again.set(grant, null);
 		expect(again.list()).toEqual([]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

@@ -284,6 +284,9 @@ export interface Host {
 
 /** A held box's own wire (Host.boxLink). */
 export interface BoxLink {
+	supportsSharedBrowser?: true;
+	/** A stable witness for this engine, when the handshake supplied one. */
+	identity?: string;
 	rpc: RpcClient;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
@@ -703,6 +706,8 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		links.set(alias, {
 			rpc,
 			version: info.protocolVersion,
+			identity: info.installationId ?? info.pairing?.device,
+			supportsSharedBrowser: info.supportsSharedBrowser,
 			wsAddr: info.wsAddr ?? null,
 			back: client.back,
 		});

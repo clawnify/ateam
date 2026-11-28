@@ -227,6 +227,8 @@ export function serveRpc(
 	// The lock (pairing.ts). An unpaired connection to a locked box is sent no
 	// events and may only say hello (with a token) or redeem a code.
 	const guard = opts.pairing;
+	const supportsSharedBrowser = !!guard && !!engine.services?.sharedBrowser &&
+		extensions.some((ext) => ext.methods.includes(CH.sharedBrowserSelect));
 	const trusted = opts.trusted === true || !guard;
 	let device: string | null = null;
 	let admitted = trusted || !guard?.store.locked();
@@ -351,9 +353,13 @@ export function serveRpc(
 				if (d) admit(d.id);
 				else if (!admitted) failed();
 			}
-			const info = (await dispatcher.handle(method, [], { client })) as SystemInfo;
+			const { installationId, ...info } = (await dispatcher.handle(method, [], {
+				client,
+			})) as SystemInfo;
 			return {
 				...info,
+				...(installationId && admitted && !link ? { installationId } : {}),
+				...(supportsSharedBrowser ? { supportsSharedBrowser: true } : {}),
 				...(guard ? { pairing: state() } : {}),
 				...(guard && link && device
 					? { browserAccess: guard.store.browserAccess(device) ?? null }
