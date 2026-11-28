@@ -97,6 +97,7 @@ export interface EngineOptions {
 	 *  and send_message reach their tasks too. On the desktop's engine, the boxes
 	 *  the Mac holds once it is linked with them (v40, mac-link.ts). */
 	peerRelay?: PeerRelay;
+	leadRole?: () => Promise<import("@ateam/protocol").LeadRole | null>;
 }
 
 /** What an engine's agents reach on linked boxes through (links.ts). */
@@ -412,11 +413,18 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				? peers.searchPeers(callerTerminalId, search)
 				: capPeers(peers.listPeers(callerTerminalId), PEER_SEARCH_LIMIT);
 			const relay = opts.peerRelay;
-			if (!relay?.active()) return here;
+			const role = await opts.leadRole?.();
+			const lead = role ? { lead: role } : {};
+			if (!relay?.active()) return { ...here, ...lead };
 			// The linked machines' tasks too, each with its machine (cross-box).
 			const there = await relay.list(search);
 			const gone = there.unreachable.length > 0 ? { unreachable: there.unreachable } : {};
-			return { peers: [...here.peers, ...there.peers], more: here.more || there.more, ...gone };
+			return {
+				peers: [...here.peers, ...there.peers],
+				more: here.more || there.more,
+				...gone,
+				...lead,
+			};
 		},
 		sendMessage: async (req) => {
 			const relay = opts.peerRelay;

@@ -270,18 +270,20 @@ const lead: AteamLead = {
 	updateSettings: (machine, patch) => ipcRenderer.invoke(LEAD_CH.updateSettings, machine, patch),
 	snapshot: (opts) => ipcRenderer.invoke(LEAD_CH.snapshot, opts),
 	older: (beforeId, limit) => ipcRenderer.invoke(LEAD_CH.older, beforeId, limit),
-	send: (text, files) => ipcRenderer.invoke(LEAD_CH.send, text, files),
-	attach: (paths) => ipcRenderer.invoke(LEAD_CH.attach, paths),
-	attachBytes: (name, data) => ipcRenderer.invoke(LEAD_CH.attachBytes, name, data),
+	send: (text, files, expectedBox) => ipcRenderer.invoke(LEAD_CH.send, text, files, expectedBox),
+	attach: (paths, expected) => ipcRenderer.invoke(LEAD_CH.attach, paths, expected),
+	attachBytes: (name, data, expected) =>
+		ipcRenderer.invoke(LEAD_CH.attachBytes, name, data, expected),
 	thumb: (path) => ipcRenderer.invoke(LEAD_CH.thumb, path),
 	interrupt: () => ipcRenderer.invoke(LEAD_CH.interrupt),
-	reset: () => ipcRenderer.invoke(LEAD_CH.reset),
+	reset: (expected) => ipcRenderer.invoke(LEAD_CH.reset, expected),
 	reply: (taskId, text) => ipcRenderer.invoke(LEAD_CH.reply, taskId, text),
 	react: (id, emoji) => ipcRenderer.invoke(LEAD_CH.react, id, emoji),
 	answer: (input) => ipcRenderer.invoke(LEAD_CH.answer, input),
 	permission: (id, answer) => ipcRenderer.invoke(LEAD_CH.permission, id, answer),
 	setAuto: (on) => ipcRenderer.invoke(LEAD_CH.setAuto, on),
-	proposal: (id, outcome, taskId) => ipcRenderer.invoke(LEAD_CH.proposal, id, outcome, taskId),
+	proposal: (id, outcome, taskId, source) =>
+		ipcRenderer.invoke(LEAD_CH.proposal, id, outcome, taskId, source),
 	onEvent: (cb: (e: LeadEvent) => void) => {
 		const handler = (_: unknown, e: LeadEvent) => cb(e);
 		ipcRenderer.on(LEAD_CH.evtEvent, handler);
@@ -289,6 +291,7 @@ const lead: AteamLead = {
 	},
 	home: () => ipcRenderer.invoke(LEAD_CH.home),
 	setHome: (box) => ipcRenderer.invoke(LEAD_CH.setHome, box),
+	setFallback: (box) => ipcRenderer.invoke(LEAD_CH.setFallback, box),
 	onHome: (cb: (home: LeadHome) => void) => {
 		const handler = (_: unknown, home: LeadHome) => cb(home);
 		ipcRenderer.on(LEAD_CH.evtHome, handler);

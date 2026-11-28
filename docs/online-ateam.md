@@ -507,8 +507,21 @@ the phone and the Mac show one conversation, live. The Mac's own conversation st
 and **Back to this Mac** shows it again. Emoji answers from the desktop need a **v28**
 box, and a voice call with that Lead from the desktop needs a **v32** box: during a call
 the Lead's messages and answers to tasks wait for your tap, and an older box would send
-them unasked, so the call button stays off until the box is updated. With
-more than one box it's the Lead of the box you pick in **Boxes** (swipe the box's
+them unasked, so the call button stays off until the box is updated.
+
+To keep your laptop as the main Lead and use a fallback while it sleeps, open
+**Settings → Boxes** on the Mac. Turn on **This Mac and your boxes reach each other**,
+then choose **Use as fallback** on a connected box that supports shared Lead roles.
+For two box-hosted Leads, turn on **Boxes reach each other**, choose **Run the Lead
+here** on the main box, then choose the fallback on the other box.
+
+Ateam Go names the active laptop while it is awake. When the laptop stops answering,
+the fallback takes new messages in its own chat. When the laptop returns, its original
+chat resumes. A linked box can find the active machine through `list_peers` while
+the laptop sleeps. If it loses contact with the fallback, it reports the role as
+unknown. **Remove fallback** on the box's card turns off automatic switching.
+
+Without a shared fallback, the phone uses the Lead of the box you pick in **Boxes** (swipe the box's
 card, then **Lead**), or the box you used last until you pick one. That box is the
 phone's home, as your Mac is on the desktop: new tasks start there unless you pick
 another box in **Run on**, and its tasks carry no box label in the lists (an open

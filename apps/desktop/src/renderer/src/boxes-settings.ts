@@ -31,6 +31,7 @@ export interface BoxRow {
 	githubReady: boolean;
 	/** Its engine has a Lead of its own (v24), so the desktop's can live there. */
 	leadReady: boolean;
+	supportsLeadRole: boolean;
 	/** Its engine can be locked to paired devices (v29). */
 	pairingReady: boolean;
 	/** Where its network port listens (`<host>:<port>`), which Ateam Go and other
@@ -85,6 +86,7 @@ export function boxRows(
 				engine: engineAgainst(version, release, app),
 				githubReady: version != null && version >= FEATURE_MIN_VERSION.githubAccess,
 				leadReady: version != null && version >= FEATURE_MIN_VERSION.lead,
+				supportsLeadRole: info?.supportsLeadRole === true,
 				pairingReady: version != null && version >= FEATURE_MIN_VERSION.pairing,
 				...(info && info.wsAddr !== undefined ? { networkPort: info.wsAddr } : {}),
 				...(info ? { agents: info.agents } : {}),

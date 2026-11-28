@@ -194,6 +194,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		execPath: process.execPath,
 		peerRelay: links,
 		browserRoute: links,
+		leadRole: () => links.leadStatus(),
 	});
 	if (LOCK_NEW_BOXES && fresh && pairing.store.lockIfNew())
 		console.log("[ateam] new box: private to paired devices (pair one with `ateam pair`)");
@@ -211,6 +212,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	// This box's own Lead chat, for the phone (lead/engine-lead.ts). Only here:
 	// the desktop's in-process engine has the desktop's Lead instead.
 	const lead = engineLead({
+		role: () => links.leadStatus(),
 		preferences: chatPreferences(join(DATA_DIR, "lead")),
 		engine,
 		dispatcher,
@@ -263,7 +265,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				})
 			: null;
 	proxy?.start();
-	extensions = [lead, linkMethods, ...(proxy ? [proxy.extension] : [])];
+	extensions = [lead, links.leadExtension(), linkMethods, ...(proxy ? [proxy.extension] : [])];
 	links.start();
 	wsAddr = resolveWsAddr(process.env, DATA_DIR) ?? null;
 	// A box listening on 127.0.0.1 behind Tailscale Serve (boxd) is reached at the

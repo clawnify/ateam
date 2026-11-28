@@ -6,24 +6,29 @@
 // (deliver-files.ts), and the renderer's IPC, routed to the chat of the window
 // that calls, with the native file picker and image previews.
 //
-// The main window's chat can live on a box instead (`client.leadBox`, set from
-// Settings → Boxes): it is then that box's own Lead, the one the phone talks to
-// (remote.ts), and this Mac's keeps running unseen, its followed tasks still
-// reporting into it, until the chat moves back. Project windows always talk to
-// this Mac's chats.
+// Settings → Boxes chooses the main Lead and an optional fallback. The fallback
+// reports which chat the main window should open. Each machine keeps its own
+// transcript and followed tasks. Project windows always use this Mac's chats.
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type ChatSettings,
+	isLeadPair,
+	isLeadRole,
 	LEAD_CH,
+	LEAD_ROLE,
 	type LeadAttachResult,
 	type LeadCallTurn,
 	type LeadFile,
 	type LeadHome,
 	type LeadItem,
 	type LeadPermissionAnswer,
+	type LeadRole,
 	type LeadSnapshot,
+	linksClient,
 	type TaskDTO,
+	withTimeout,
 } from "@ateam/protocol";
 import {
 	type Lead as CoreLead,
@@ -46,7 +51,7 @@ import {
 } from "electron";
 import type { Router } from "../backend";
 import { deliverFiles } from "../deliver-files";
-import type { Host } from "../host";
+import { type Host, macLabel } from "../host";
 import { type RemoteLead, remoteLead } from "./remote";
 
 export interface LeadDeps {
@@ -66,6 +71,7 @@ export interface LeadDeps {
 }
 
 export interface Lead {
+	role(): Promise<LeadRole | null>;
 	/** Feed every engine's taskUpdated here: followed tasks report back. */
 	onTaskUpdated(task: TaskDTO): void;
 	dispose(): void;
@@ -176,7 +182,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				deliver: (ownerId, paths) => deliverFiles(deps.router, ownerId, paths),
 				// The main chat's events reach the main window only while it shows them.
 				emit: (e) => {
-					if (project || !remote) deps.sendTo(project, LEAD_CH.evtEvent, e);
+					if (project || (!remote && (!pair || active))) deps.sendTo(project, LEAD_CH.evtEvent, e);
 				},
 				...(project
 					? {
@@ -197,9 +203,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		return p;
 	};
 
-	// The main window's chat on a box, while `client.leadBox` names one.
+	// The machine currently serving the main window, when it is a box.
 	let remote: RemoteLead | null = null;
-	const homeOf = (): LeadHome =>
+	const initial = readSettings().settings.client;
+	let pair = isLeadPair(initial.leadPair) ? initial.leadPair : null;
+	let active: LeadRole["active"] = null;
+	let changing = false;
+	const chatHome = (): LeadHome =>
 		remote
 			? {
 					box: remote.box,
@@ -208,6 +218,15 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					canCall: remote.canCall(),
 				}
 			: { box: null, connected: true, canReact: true, canCall: true };
+	const homeOf = (): LeadHome => {
+		const home = chatHome();
+		if (!pair) return home;
+		return {
+			...home,
+			role: { pair, active, self: macLabel() },
+			...(active ? {} : { connected: false, canReact: false, canCall: false }),
+		};
+	};
 	const tellHome = () => deps.sendTo(null, LEAD_CH.evtHome, homeOf());
 	const moveTo = (box: string | null) => {
 		remote?.dispose();
@@ -225,9 +244,44 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		}
 		tellHome();
 	};
+	let pending: Promise<void> | null = null;
+	let disposed = false;
+	const refresh = (): Promise<void> => {
+		if (!pair) return Promise.resolve();
+		if (pending) return pending;
+		const target = pair;
+		const link = deps.boxes.boxLink(target.fallback);
+		const run = async () => {
+			const status =
+				link?.supportsLeadRole === true &&
+				((await withTimeout(link.rpc.call(LEAD_ROLE.authority), 4_000, target.fallback).catch(
+					() => null,
+				)) as LeadRole | null);
+			if (disposed || pair !== target || link !== deps.boxes.boxLink(target.fallback)) return;
+			const next = isLeadRole(status) && status.pair.id === target.id ? status.active : null;
+			const box = next === "fallback" ? target.fallback : target.mac ? null : target.main;
+			const changed = active !== next;
+			active = next;
+			if (box !== (remote?.box ?? null)) moveTo(box);
+			else if (changed) tellHome();
+		};
+		const request = run().finally(() => {
+			if (pending === request) pending = null;
+		});
+		pending = request;
+		return request;
+	};
+	const poll = setInterval(() => void refresh(), 5_000);
+	poll.unref();
 	const offBoxes = deps.boxes.onBoxChange((alias, change) => {
+		if (pair?.fallback === alias) {
+			pending = null;
+			if (change !== "held") active = null;
+			void refresh();
+			tellHome();
+		}
 		if (remote?.box !== alias) return;
-		if (change === "forgotten") {
+		if (!pair && change === "forgotten") {
 			// Gone from the list: the chat comes back to this Mac.
 			updateSettings({ client: { leadBox: null } });
 			moveTo(null);
@@ -238,17 +292,28 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	});
 
 	const main = await chat(null);
-	moveTo(readSettings().settings.client.leadBox ?? null);
+	moveTo(initial.leadBox ?? null);
+	await refresh();
 	// Chats from earlier runs, so their followed tasks report back before their
 	// window is opened again.
 	if (existsSync(projectsDir))
 		for (const id of readdirSync(projectsDir))
 			if (FOLDER_ID.test(id))
 				chat(id).catch((err) => console.error(`[ateam] Lead chat for ${id} failed:`, err));
+	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
 	/** The chat of the window that called. */
-	const lead = async (e: IpcMainInvokeEvent): Promise<Chat> => {
+	const lead = async (e: IpcMainInvokeEvent, expected?: string | null): Promise<Chat> => {
 		const project = deps.projectOf(e.sender);
 		if (project) return localChat(await chat(project));
+		const call = callTargets.get(e.sender.id);
+		const before = expected === undefined ? (call ? call.box : (remote?.box ?? null)) : expected;
+		if (pair) {
+			await refresh();
+			if (!active)
+				throw new Error("Active Lead unknown. Reconnect the fallback in Settings → Boxes.");
+		}
+		if (before !== (remote?.box ?? null))
+			throw new Error("The active Lead changed. Open its chat and send again.");
 		return remote ?? localChat(main);
 	};
 
@@ -282,11 +347,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			typeof limit === "number" && limit > 0 ? Math.min(limit, 500) : 100,
 		),
 	);
-	ipcMain.handle(LEAD_CH.send, async (e, text: string, paths?: string[]) =>
-		(await lead(e)).send(text, paths),
+	ipcMain.handle(
+		LEAD_CH.send,
+		async (e, text: string, paths?: string[], expected?: string | null) =>
+			(await lead(e, expected)).send(text, paths),
 	);
 	// Attach: paths dropped or pasted from Finder, or null for the picker.
-	ipcMain.handle(LEAD_CH.attach, async (e, paths: string[] | null) => {
+	ipcMain.handle(LEAD_CH.attach, async (e, paths: string[] | null, expected?: string | null) => {
 		let list = paths;
 		if (!list) {
 			const res = await dialog.showOpenDialog({
@@ -295,27 +362,58 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			});
 			list = res.canceled ? [] : res.filePaths;
 		}
-		return (await lead(e)).addPaths(list.map(String));
+		return (await lead(e, expected)).addPaths(list.map(String));
 	});
-	ipcMain.handle(LEAD_CH.attachBytes, async (e, name: string, data: Uint8Array) =>
-		(await lead(e)).attachBytes(String(name), data),
+	ipcMain.handle(
+		LEAD_CH.attachBytes,
+		async (e, name: string, data: Uint8Array, expected?: string | null) =>
+			(await lead(e, expected)).attachBytes(String(name), data),
 	);
 	// A preview for an attached image, as a data: URL (the window's CSP allows no files).
 	ipcMain.handle(LEAD_CH.thumb, async (e, path: string) => (await lead(e)).thumb(String(path)));
 	ipcMain.handle(LEAD_CH.interrupt, async (e) => (await lead(e)).interrupt());
-	ipcMain.handle(LEAD_CH.reset, async (e) => (await lead(e)).reset());
+	ipcMain.handle(LEAD_CH.reset, async (e, expected?: string | null) =>
+		(await lead(e, expected)).reset(),
+	);
 	ipcMain.handle(LEAD_CH.permission, async (e, id: string, answer: LeadPermissionAnswer) =>
 		(await lead(e)).permission(String(id), answer),
 	);
 	ipcMain.handle(LEAD_CH.setAuto, async (e, on: boolean) => (await lead(e)).setAuto(on === true));
-	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean) =>
-		(await lead(e)).setCall(on === true),
-	);
+	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean) => {
+		const window = e.sender.id;
+		if (!on) {
+			const call = callTargets.get(window);
+			callTargets.delete(window);
+			return call?.end();
+		}
+		const target = await lead(e);
+		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
+		callTargets.set(window, {
+			box: target === remote ? (remote?.box ?? null) : null,
+			end: rpc ? () => rpc.call(LEAD_CH.callActive, [false]) : () => target.setCall(false),
+		});
+		return target.setCall(true);
+	});
 	// The user created a proposal from its dialog, or dismissed it.
 	ipcMain.handle(
 		LEAD_CH.proposal,
-		async (e, id: string, outcome: "created" | "dismissed", taskId?: string) =>
-			(await lead(e)).proposal(String(id), outcome, taskId),
+		async (
+			e,
+			id: string,
+			outcome: "created" | "dismissed",
+			taskId?: string,
+			source?: string | null,
+		) => {
+			const project = deps.projectOf(e.sender);
+			if (project || source === null)
+				return (await chat(project)).proposal(String(id), outcome, taskId);
+			if (typeof source === "string") {
+				const rpc = deps.boxes.boxLink(source)?.rpc;
+				if (!rpc) throw new Error(`Reconnect ${source} to update its proposal.`);
+				return rpc.call(LEAD_CH.proposal, [id, outcome, taskId]);
+			}
+			return (await lead(e)).proposal(String(id), outcome, taskId);
+		},
 	);
 	ipcMain.handle(LEAD_CH.reply, async (e, taskId: string, text: string) =>
 		(await lead(e)).reply(taskId, text),
@@ -330,23 +428,24 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	);
 	// A voice call runs in the window; only its session is opened here, from
 	// this Mac's OpenAI key, whichever machine the chat itself lives on.
-	ipcMain.handle(LEAD_CH.callStart, (_e, sdp: string, input: LeadCallTurn[]) =>
-		startCall(String(sdp), input),
-	);
+	ipcMain.handle(LEAD_CH.callStart, async (e, sdp: string, input: LeadCallTurn[]) => {
+		await lead(e);
+		return startCall(String(sdp), input);
+	});
 	ipcMain.handle(LEAD_CH.callJudge, (_e, pieces: unknown, context: unknown, opts: unknown) =>
 		judgeCall(pieces, context, opts),
 	);
 	ipcMain.handle(LEAD_CH.callNudge, (_e, task: unknown, reply: unknown) => nudgeFor(task, reply));
-	ipcMain.handle(
-		LEAD_CH.home,
-		(e): LeadHome =>
-			deps.projectOf(e.sender)
-				? { box: null, connected: true, canReact: true, canCall: true }
-				: homeOf(),
-	);
+	ipcMain.handle(LEAD_CH.home, async (e): Promise<LeadHome> => {
+		if (deps.projectOf(e.sender))
+			return { box: null, connected: true, canReact: true, canCall: true };
+		await refresh();
+		return homeOf();
+	});
 	// Settings → Boxes moves the main chat. Only to a box that is held now, so
 	// its engine's version says it has a Lead at all.
 	ipcMain.handle(LEAD_CH.setHome, (_e, box: string | null): LeadHome => {
+		if (pair || changing) throw new Error("Remove the fallback before changing the main Lead.");
 		const next = typeof box === "string" && box ? box : null;
 		if (next) {
 			const link = deps.boxes.boxLink(next);
@@ -359,11 +458,96 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		}
 		return homeOf();
 	});
+	ipcMain.handle(LEAD_CH.setFallback, async (_e, box: string | null): Promise<LeadHome> => {
+		if (changing) throw new Error("The Lead settings are being updated.");
+		if (box && pair) throw new Error("Remove the current fallback before choosing another.");
+		const alias = box ?? pair?.fallback;
+		if (!alias) return homeOf();
+		const link = deps.boxes.boxLink(alias);
+		if (link?.supportsLeadRole !== true)
+			throw new Error(`Connect and update ${alias} first.`);
+		const mainBox = readSettings().settings.client.leadBox ?? null;
+		if (box && mainBox) {
+			const primary = deps.boxes.boxLink(mainBox);
+			if (primary?.supportsLeadRole !== true)
+				throw new Error(`Connect and update ${mainBox} first.`);
+		}
+		const next = box
+			? { id: randomUUID(), fallback: box, main: mainBox ?? macLabel(), mac: !mainBox }
+			: null;
+		if (next && !isLeadPair(next))
+			throw new Error("Choose a fallback with a different name from the main Lead.");
+		changing = true;
+		try {
+			if (box && mainBox) {
+				const primary = deps.boxes.boxLink(mainBox);
+				if (
+					!primary ||
+					!(await withTimeout(linksClient(primary.rpc).list(), 4_000, mainBox)).some(
+						(l) => l.name === box && l.state === "connected",
+					)
+				)
+					throw new Error(`Enable cross-box links so ${mainBox} can reach ${box}.`);
+			}
+			const current = (await withTimeout(
+				link.rpc.call(LEAD_ROLE.authority),
+				4_000,
+				alias,
+			)) as LeadRole | null;
+			if (next && current && current.pair.id !== pair?.id)
+				throw new Error("This box already coordinates another Lead pair.");
+			// Record the intent first. A lost acknowledgement must not leave a remote
+			// fallback enabled while the desktop silently goes back to a private pick.
+			if (next) {
+				updateSettings({ client: { leadPair: next } });
+				pair = next;
+				active = null;
+			}
+			if (next || (current && current.pair.id === pair?.id)) {
+				try {
+					await withTimeout(
+						link.rpc.call(LEAD_ROLE.configure, [next, current?.pair.id ?? null]),
+						5_000,
+						alias,
+					);
+				} catch (error) {
+					const confirmed = (await withTimeout(
+						link.rpc.call(LEAD_ROLE.authority),
+						4_000,
+						alias,
+					)) as LeadRole | null;
+					if (next && !confirmed) {
+						updateSettings({ client: { leadPair: null } });
+						pair = null;
+					}
+					if ((confirmed?.pair.id ?? null) !== (next?.id ?? null)) throw error;
+				}
+			}
+			if (!next) {
+				updateSettings({ client: { leadPair: null } });
+				pair = null;
+				active = null;
+				moveTo(mainBox);
+			}
+			pending = null;
+			await refresh();
+			return homeOf();
+		} finally {
+			changing = false;
+			tellHome();
+		}
+	});
 	return {
+		role: async () => {
+			await refresh();
+			return homeOf().role ?? null;
+		},
 		onTaskUpdated: (task) => {
 			for (const l of ready.values()) l.onTaskUpdated(task);
 		},
 		dispose: () => {
+			disposed = true;
+			clearInterval(poll);
 			offBoxes();
 			remote?.dispose();
 			for (const l of ready.values()) l.dispose();

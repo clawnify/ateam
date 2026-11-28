@@ -169,6 +169,7 @@ import { taskSwipeActions } from "./src/task-actions";
 import { type TaskPreferences, taskAgentOnBox } from "./src/task-preferences";
 import { useBoxCreation } from "./src/useBoxCreation";
 import { useLeadBadge } from "./src/useLeadBadge";
+import { useLeadRole } from "./src/useLeadRole";
 import { onReminderTap, syncReminders } from "./src/wait-notifications";
 import type { ReminderData } from "./src/wait-reminders";
 
@@ -887,6 +888,8 @@ function Shell({
 	runOn,
 	lead,
 	leadLabel,
+	leadNotice,
+	leadChatKey,
 	leadView,
 	boxVersion,
 	leadOpen,
@@ -965,6 +968,8 @@ function Shell({
 	lead: LeadClient | null;
 	/** The Lead box, named when the phone holds more than one; else null. */
 	leadLabel: string | null;
+	leadNotice?: string;
+	leadChatKey: string | null;
 	/** The Lead box while it is being reached; null once it answers. */
 	leadView: (BoxView & { title: string }) | null;
 	/** The Lead box's protocol version, skewed or not. */
@@ -1388,6 +1393,9 @@ function Shell({
 					)}
 					{showLead && !leadView && (
 						<LeadScreen
+							key={leadChatKey ?? "unavailable"}
+							chatKey={leadChatKey ?? ""}
+							notice={leadNotice}
 							lead={lead}
 							boxLabel={leadLabel}
 							supported={boxSupports("lead", boxVersion)}
@@ -1423,6 +1431,8 @@ function Shell({
 							busy={creating}
 							onSubmit={onCreate}
 							lead={composerLead}
+							leadNotice={leadNotice}
+							leadChatKey={leadChatKey}
 							onLeadSent={onLeadSent}
 							switchFaded={faded}
 							snack={snack}
@@ -1459,10 +1469,12 @@ export default function App() {
 	const [loopForm, setLoopForm] = useState<{
 		editing: LoopDTO | null;
 		/** Opened from one of the Lead's proposals: filled in, and marked created on save. */
-		proposal?: { id: string; projectId: string; draft: LoopDraft };
+		proposal?: { id: string; source: string; projectId: string; draft: LoopDraft };
 	} | null>(null);
 	// A task the Lead proposed, open in its New task sheet.
-	const [proposalSheet, setProposalSheet] = useState<ProposalItem | null>(null);
+	const [proposalSheet, setProposalSheet] = useState<(ProposalItem & { source: string }) | null>(
+		null,
+	);
 	// The form: the box being added or edited.
 	const [host, setHost] = useState("");
 	const [port, setPort] = useState("8787");
@@ -1866,7 +1878,9 @@ export default function App() {
 		link.ensure(sshPreview?.key ?? null);
 	}, [sshPreview, link]);
 	const openOwner = openTask ? fleet.ownerOf(openTask.id) : null;
-	const leadKey = demo.current ? DEMO : leadBoxOf(boxes, leadPicked);
+	const defaultBox = demo.current ? DEMO : leadBoxOf(boxes, leadPicked);
+	const shared = useLeadRole(link, links, boxes.map(boxKey), demo.current);
+	const leadKey = shared ? shared.key : defaultBox;
 	waitingOn.current = new Set(
 		[
 			openOwner,
@@ -2561,13 +2575,13 @@ export default function App() {
 				on: multi
 					? leadFirst(
 							c.members.map((m) => m.alias ?? ""),
-							leadKey,
+							defaultBox,
 						)
 							.map(labelOf)
 							.join(" · ")
 					: null,
 			})),
-		[cards, multi, labelOf, leadKey],
+		[cards, multi, labelOf, defaultBox],
 	);
 	const selectedCard = cards.find((c) => c.key === selectedKey) ?? null;
 	const memberIds = useMemo(
@@ -2583,18 +2597,18 @@ export default function App() {
 			const key = fleet.ownerOf(t.id);
 			if (!key) return { box: null, away: null };
 			return {
-				box: multi && key !== leadKey ? labelOf(key) : null,
+				box: multi && key !== defaultBox ? labelOf(key) : null,
 				away: awayOf(links[key]),
 			};
 		},
-		[multi, fleet, labelOf, leadKey, links],
+		[multi, fleet, labelOf, defaultBox, links],
 	);
 	const isLive = (key: string) => links[key]?.state === "live";
 	const runOnKeys = leadFirst(
 		(selectedCard?.members ?? []).map((m) => m.alias).filter((k): k is string => k !== null),
-		leadKey,
+		defaultBox,
 	);
-	const runOnKey = pickRunOn(runOnKeys, runOnPicked, leadKey, isLive);
+	const runOnKey = pickRunOn(runOnKeys, runOnPicked, defaultBox, isLive);
 	const runOnMember = selectedCard?.members.find((m) => m.alias === runOnKey) ?? null;
 	const runOn: RunOn | undefined =
 		runOnKeys.length > 1 && runOnKey
@@ -2909,7 +2923,7 @@ export default function App() {
 	}, [leadOnScreen]);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
-	const callName = multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead";
+	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
 	useEffect(() => setCallTarget(leadKey, leadClient, callName), [leadKey, leadClient, callName]);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
@@ -3111,7 +3125,7 @@ export default function App() {
 						void editBox(box, "Pick the provider this box runs on and enter its name there.")
 					}
 					onRemove={onRemoveBox}
-					onLeadBox={onLeadBox}
+					onLeadBox={shared ? undefined : onLeadBox}
 					onAdd={addBox}
 					onDemo={() => void startDemo()}
 					onPreview={(box) => {
@@ -3335,7 +3349,9 @@ export default function App() {
 				}
 				onCloseBoxTerminal={() => setBoxTerminalKey(null)}
 				lead={leadClient}
-				leadLabel={multi && leadKey ? labelOf(leadKey) : null}
+				leadLabel={shared?.label ?? (multi && leadKey ? labelOf(leadKey) : null)}
+				leadNotice={shared?.notice}
+				leadChatKey={leadKey}
 				leadView={
 					leadOpen && leadKey && !leadConn
 						? {
@@ -3367,12 +3383,14 @@ export default function App() {
 				}
 				onAddCallKey={leadKey && !demo.current ? () => openAiKeys(leadKey) : undefined}
 				onStartProposal={(item) => {
-					if (item.proposal.kind === "task") return setProposalSheet(item);
+					if (!leadKey) return;
+					if (item.proposal.kind === "task") return setProposalSheet({ ...item, source: leadKey });
 					const p = item.proposal;
 					setLoopForm({
 						editing: null,
 						proposal: {
 							id: item.id,
+							source: leadKey,
 							projectId: item.projectId,
 							draft: {
 								name: p.name,
@@ -3387,19 +3405,19 @@ export default function App() {
 					});
 				}}
 			/>
-			{proposalSheet && leadConn && (
+			{proposalSheet && (
 				<ProposalSheet
 					preferences={taskPreferences}
 					item={proposalSheet}
 					api={board}
-					agents={(leadKey ? agentsByBox[leadKey] : undefined) ?? []}
+					agents={agentsByBox[proposalSheet.source] ?? []}
 					onClose={() => setProposalSheet(null)}
 					onStart={async (input) => {
-						const c = leadConn;
-						const agentId =
-							leadKey && agentsByBox[leadKey]?.length
-								? input.agentId
-								: taskAgentOnBox(input.agentId, c.info.agents);
+						const c = link.conn(proposalSheet.source);
+						if (!c) throw new Error("Reconnect the box that proposed this task.");
+						const agentId = agentsByBox[proposalSheet.source]?.length
+							? input.agentId
+							: taskAgentOnBox(input.agentId, c.info.agents);
 						// The proposal is the Lead box's, and so is its project: the board routes there.
 						const task = await board.tasks.create({
 							projectId: input.projectId,
@@ -3435,7 +3453,7 @@ export default function App() {
 					boxProtocol={
 						linkOf(
 							loopForm.proposal
-								? leadKey
+								? loopForm.proposal.source
 								: loopForm.editing
 									? fleet.ownerOf(loopForm.editing.id)
 									: runOnKey,
@@ -3446,7 +3464,11 @@ export default function App() {
 					onClose={() => setLoopForm(null)}
 					onSaved={() => {
 						const from = loopForm.proposal;
-						if (from) void leadConn?.lead.proposalCreated(from.id).catch(() => {});
+						if (from)
+							void link
+								.conn(from.source)
+								?.lead.proposalCreated(from.id)
+								.catch(() => {});
 						setLoopForm(null);
 						void refreshLoops();
 					}}
