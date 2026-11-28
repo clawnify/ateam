@@ -1,7 +1,7 @@
 // Links between boxes (cross-box): a box linking to another through the real
 // gate (serveRpc, with a pairing store) over an in-memory pipe.
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -146,7 +146,9 @@ describe("links to other boxes", () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const links = linksTo({ [BETA]: beta });
 		const status = await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
-		expect(status).toEqual([{ name: "beta", url: BETA, state: "connected", device: null }]);
+		expect(status).toEqual([
+			{ id: expect.any(String), name: "beta", url: BETA, state: "connected", device: null },
+		]);
 		expect(links.active()).toBe(true);
 
 		const listed = await links.list(undefined);
@@ -249,6 +251,34 @@ describe("links to other boxes", () => {
 			}),
 		).toMatchObject({ ok: false });
 		links.dispose();
+	});
+
+	it("migrates unpaired stored links and ignores a delayed removal after the address is reused", async () => {
+		const d = dir();
+		const file = join(d, LINKS_FILE);
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				self: "alpha",
+				links: [{ name: "beta", url: BETA, device: null, token: null }],
+			}),
+		);
+		const first = linksTo({ [BETA]: "down" }, d);
+		const [original] = first.status();
+		if (!original) throw new Error("Missing migrated link");
+		expect(original.id).toEqual(expect.any(String));
+		first.dispose();
+		const next = linksTo({ [BETA]: "down" }, d);
+		expect(next.status()[0]?.id).toBe(original.id);
+		expect(next.remove([{ id: original.id, device: "different-grant" }])).toHaveLength(1);
+		expect(next.remove([original])).toEqual([]);
+		const [fresh] = await next.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+		if (!fresh) throw new Error("Missing replacement link");
+		expect(fresh.id).not.toBe(original.id);
+		expect(next.remove([original])).toEqual([fresh]);
+		expect(JSON.parse(readFileSync(file, "utf8")).links[0].id).toBe(fresh.id);
+		next.dispose();
 	});
 
 	it("drops a link that is no longer wanted", async () => {
