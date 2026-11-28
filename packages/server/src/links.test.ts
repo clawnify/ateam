@@ -1,6 +1,7 @@
 // Links between boxes (cross-box): a box linking to another through the real
 // gate (serveRpc, with a pairing store) over an in-memory pipe.
 import { describe, expect, it } from "bun:test";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +10,16 @@ import {
 	type ClientFrame,
 	type ClientTransport,
 	createRpcClient,
+	LEAD_ROLE,
 	linksClient,
+	PROTOCOL_VERSION,
 	type RpcClient,
 	type ServerFrame,
 	splitClientTransport,
 	splitServerTransport,
+	wsClientTransport,
 } from "@ateam/protocol";
+import { WebSocketServer } from "ws";
 import type { Dispatcher } from "./dispatcher";
 import type { Engine } from "./engine";
 import {
@@ -31,10 +36,12 @@ import {
 	LinkLimiter,
 	LiveConnections,
 	type PairingGuard,
+	type RpcExtension,
 	RedeemLimiter,
 	type ServerTransport,
 	serveRpc,
 } from "./rpc";
+import { wsServerTransport } from "./transport/ws";
 
 const dir = () => mkdtempSync(join(tmpdir(), "links-"));
 const tick = () => new Promise((r) => setTimeout(r, 2));
@@ -88,7 +95,10 @@ function fakeBox(tasks: { taskId: string; name: string; branch: string }[]) {
 }
 
 /** A client and the box's gate, joined in memory. */
-function pipe(box: ReturnType<typeof fakeBox>): ReturnType<LinkConnector> {
+function pipe(
+	box: ReturnType<typeof fakeBox>,
+	extensions: RpcExtension[] = [],
+): ReturnType<LinkConnector> {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
 	const onClose: (() => void)[] = [];
@@ -110,7 +120,7 @@ function pipe(box: ReturnType<typeof fakeBox>): ReturnType<LinkConnector> {
 		},
 		close,
 	};
-	serveRpc(box.engine, box.dispatcher, server, [], { pairing: box.guard });
+	serveRpc(box.engine, box.dispatcher, server, extensions, { pairing: box.guard });
 	const transport: ClientTransport = {
 		send: (f) => {
 			if (!closed) queueMicrotask(() => toServer?.(f));
@@ -644,5 +654,173 @@ describe("a linked machine with a big board", () => {
 		await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
 		expect(await links.list(undefined)).toMatchObject({ more: false, unreachable: [] });
 		links.dispose();
+	});
+});
+
+describe("the active Lead on paired machines", () => {
+	it("discovers the role extension per connection even when engines report the same protocol", async () => {
+		const box = fakeBox([]);
+		const answer = box.dispatcher.handle.bind(box.dispatcher);
+		const methods: string[] = [];
+		box.dispatcher.handle = async (method, args, ctx) => {
+			methods.push(method);
+			return method === CH.systemHello
+				? { protocolVersion: 42, agents: [] }
+				: answer(method, args, ctx);
+		};
+		const main = new BoxLinks({ dataDir: dir() });
+		const fallback = new BoxLinks({ dataDir: dir(), connect: () => pipe(box) });
+		const pair = { id: "pair", mac: false, main: "main", fallback: "fallback" };
+		try {
+			const plain = pipe(box);
+			const supported = pipe(box, [main.leadExtension()]);
+			try {
+				const hello = { protocolVersion: 42, agents: [] };
+				expect(await createRpcClient(plain.transport).call(CH.systemHello)).toMatchObject(hello);
+				expect(await createRpcClient(supported.transport).call(CH.systemHello)).toMatchObject({
+					...hello,
+					supportsLeadRole: true,
+				});
+			} finally {
+				plain.close();
+				supported.close();
+			}
+			await fallback.set({ self: "fallback", links: [{ name: "main", url: BETA }] });
+			expect(methods).not.toContain(LEAD_ROLE.authority);
+			expect(() => fallback.configureLead(pair, null)).toThrow("Connect the main");
+		} finally {
+			fallback.dispose();
+			main.dispose();
+		}
+	});
+	it("probes a box serving as main even when nobody is listing its tasks", async () => {
+		const main = fakeBox([]);
+		const mainLinks = new BoxLinks({ dataDir: dir() });
+		const answer = main.dispatcher.handle.bind(main.dispatcher);
+		let quiet = false;
+		main.dispatcher.handle = (method, args, ctx) =>
+			quiet ? new Promise(() => {}) : answer(method, args, ctx);
+		const fallback = new BoxLinks({
+			dataDir: dir(),
+			connect: () => pipe(main, [mainLinks.leadExtension()]),
+			callTimeoutMs: 50,
+			probeMs: 10,
+			retryMs: [15],
+		});
+		const pair = { id: "box-pair", main: "main", fallback: "fallback", mac: false };
+		try {
+			await fallback.set({ self: "fallback", links: [{ name: "main", url: BETA }] });
+			expect(fallback.configureLead(pair, null)?.active).toBe("main");
+			quiet = true;
+			for (let i = 0; i < 200 && fallback.authority()?.active === "main"; i++) await tick();
+			expect(fallback.authority()?.active).toBe("fallback");
+			quiet = false;
+			for (let i = 0; i < 200 && fallback.authority()?.active === "fallback"; i++) await tick();
+			expect(fallback.authority()?.active).toBe("main");
+		} finally {
+			fallback.dispose();
+			mainLinks.dispose();
+		}
+	});
+	it("reports an open but silent laptop, failback, and loss of the fallback over WebSockets", async () => {
+		const dataDir = dir();
+		const fallback = new BoxLinks({ dataDir, probeMs: 15, callTimeoutMs: 80 });
+		const box = fakeBox([]);
+		const answer = box.dispatcher.handle.bind(box.dispatcher);
+		box.dispatcher.handle = async (m, args, ctx) =>
+			m === CH.systemHello
+				? { protocolVersion: PROTOCOL_VERSION, agents: [] }
+				: answer(m, args, ctx);
+		const desktopGrant = box.guard.store.lock("Laptop", "desktop");
+		const phoneCode = box.guard.store.invite().code;
+		const observerCode = box.guard.store.invite().code;
+		const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		await once(server, "listening");
+		const addr = server.address();
+		if (!addr || typeof addr === "string") throw Error("Missing test port");
+		const url = `ws://127.0.0.1:${addr.port}`;
+		server.on("connection", (socket) => {
+			const t = wsServerTransport(socket);
+			const { main, back } = splitServerTransport(t);
+			const offer = offerExtension(fallback, back);
+			t.onClose?.(() => offer.close());
+			serveRpc(box.engine, box.dispatcher, main, [offer, fallback.leadExtension()], {
+				pairing: box.guard,
+			});
+		});
+		const desktop = wsClientTransport(url);
+		const phone = wsClientTransport(url);
+		const observerDir = dir();
+		const observer = new BoxLinks({
+			dataDir: observerDir,
+			connect: (url) => wsClientTransport(url),
+			retryMs: [60_000],
+		});
+		const client = createRpcClient(phone.transport);
+		const { main, back } = splitClientTransport(desktop.transport);
+		const rpc = createRpcClient(main);
+		const pair = { id: "test-pair", main: "laptop", fallback: "fallback", mac: true };
+		let asleep = false;
+		const mac = fakeBox([]);
+		const dispatch = mac.dispatcher.handle.bind(mac.dispatcher);
+		mac.dispatcher.handle = (m, args, ctx) =>
+			asleep ? new Promise(() => {}) : dispatch(m, args, ctx);
+		serveRpc(mac.engine, mac.dispatcher, back, [], {
+			link: { name: "fallback", limiter: new LinkLimiter() },
+		});
+		try {
+			await rpc.call(CH.systemHello, [{ token: desktopGrant.token }]);
+			await client.call(CH.pairingRedeem, [{ code: phoneCode, label: "phone", kind: "phone" }]);
+			await observer.set({
+				self: "observer",
+				links: [{ name: "fallback", url, code: observerCode }],
+			});
+			await linksClient(rpc).offer("laptop");
+			expect(await observer.leadStatus()).toBeNull();
+			await rpc.call(LEAD_ROLE.configure, [pair, null]);
+			expect(await client.call(LEAD_ROLE.status)).toEqual({
+				pair,
+				self: "fallback",
+				active: "main",
+			});
+			expect(await observer.leadStatus()).toEqual({ pair, self: "observer", active: "main" });
+			expect(() =>
+				observer.configureLead({ ...pair, id: "another", fallback: "observer" }, null),
+			).toThrow("already coordinates");
+			asleep = true;
+			const until = async (active: string) => {
+				for (let i = 0; i < 100; i++) {
+					if ((await observer.leadStatus())?.active === active) return;
+					await new Promise((r) => setTimeout(r, 10));
+				}
+				throw Error(`Did not see ${active}`);
+			};
+			await until("fallback");
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({ active: "fallback" });
+			// A restarted daemon knows the pair even with the Mac still away.
+			const restarted = new BoxLinks({ dataDir });
+			expect(restarted.authority()).toEqual({ pair, self: "fallback", active: "fallback" });
+			restarted.dispose();
+			asleep = false;
+			await until("main");
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({ active: "main" });
+			expect(() => fallback.configureLead(null, "obsolete")).toThrow("changed");
+			for (const socket of server.clients) socket.close();
+			await onceClosed();
+			expect(await observer.leadStatus()).toEqual({ pair, self: "observer", active: null });
+			const offline = new BoxLinks({ dataDir: observerDir });
+			expect(await offline.leadStatus()).toEqual({ pair, self: "observer", active: null });
+			offline.dispose();
+		} finally {
+			desktop.close();
+			phone.close();
+			observer.dispose();
+			fallback.dispose();
+			for (const socket of server.clients) socket.terminate();
+			server.close();
+		}
+		async function onceClosed() {
+			for (let i = 0; i < 100 && observer.status()[0]?.state === "connected"; i++) await tick();
+		}
 	});
 });

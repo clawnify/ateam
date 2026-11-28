@@ -61,13 +61,18 @@ export const leadCall = new LeadCall(() => {
 /** The app's Lead as it changes. A reconnect mid-call is listened on; the
  *  Lead moving to another box ends the call, which was with the first one. */
 export function setCallTarget(box: string | null, lead: CallLead | null, name: string): void {
+	if (leadCall.state !== "off" && box !== linked.box) {
+		// The old connection may have just dropped. Its last client can still
+		// receive the best-effort hangup, and closing the microphone is local.
+		target.lead = linked.lead;
+		leadCall.hangUp("The Lead moved to another machine, so the call ended.");
+	}
 	target = { box, lead, name };
 	if (leadCall.state === "off") {
 		linked = { box, lead };
 		return;
 	}
-	if (box !== linked.box) leadCall.hangUp("The Lead moved to another box, so the call ended.");
-	else if (lead && lead !== linked.lead) {
+	if (lead && lead !== linked.lead) {
 		linked = { box, lead };
 		leadCall.relink();
 	}

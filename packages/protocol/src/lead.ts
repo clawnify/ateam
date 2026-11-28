@@ -54,6 +54,7 @@ export const LEAD_CH = {
 	home: "lead:home",
 	/** Move the desktop's main chat to a box, or with null back to this Mac. */
 	setHome: "lead:setHome",
+	setFallback: "lead:setFallback",
 	/** Open a voice call's session with OpenAI (GPT-Live) from this Mac's key:
 	 *  the window's WebRTC offer in, the answer out. The key never reaches the window. */
 	callStart: "lead:callStart",
@@ -358,6 +359,7 @@ export interface LeadClient {
 /** Where the desktop's main Lead chat lives (`client.leadBox`). A project
  *  window's chat is always this Mac's. */
 export interface LeadHome {
+	role?: import("./lead-role").LeadRole;
 	/** The box whose own Lead is the main chat, or null for this Mac. */
 	box: string | null;
 	/** That box is held right now (always true for this Mac). */
@@ -379,12 +381,12 @@ export interface AteamLead {
 	/** Up to `limit` items before `beforeId`, oldest first. */
 	older(beforeId: string, limit: number): Promise<{ items: LeadItem[]; more: boolean }>;
 	/** `files`: paths of files attached in this chat (from attach or attachBytes). */
-	send(text: string, files?: string[]): Promise<void>;
-	attach(paths: string[] | null): Promise<LeadAttachResult>;
-	attachBytes(name: string, data: Uint8Array): Promise<LeadFile>;
+	send(text: string, files?: string[], expectedBox?: string | null): Promise<void>;
+	attach(paths: string[] | null, expectedBox?: string | null): Promise<LeadAttachResult>;
+	attachBytes(name: string, data: Uint8Array, expectedBox?: string | null): Promise<LeadFile>;
 	thumb(path: string): Promise<string | null>;
 	interrupt(): Promise<void>;
-	reset(): Promise<void>;
+	reset(expectedBox?: string | null): Promise<void>;
 	reply(taskId: string, text: string): Promise<void>;
 	/** `id`: the agent reply (a `kind: "agent"` item) the emoji answers. */
 	react(id: string, emoji: string): Promise<void>;
@@ -396,13 +398,19 @@ export interface AteamLead {
 	permission(id: string, answer: LeadPermissionAnswer): Promise<void>;
 	setAuto(on: boolean): Promise<void>;
 	/** The user created (`taskId` when it was a task) or dismissed a proposal. */
-	proposal(id: string, outcome: "created" | "dismissed", taskId?: string): Promise<void>;
+	proposal(
+		id: string,
+		outcome: "created" | "dismissed",
+		taskId?: string,
+		source?: string | null,
+	): Promise<void>;
 	onEvent(cb: (e: LeadEvent) => void): () => void;
 	/** Where the calling window's chat lives. */
 	home(): Promise<LeadHome>;
 	/** Move the main chat to a box (its own Lead, a separate conversation), or
 	 *  with null back to this Mac's. Nothing is copied between them. */
 	setHome(box: string | null): Promise<LeadHome>;
+	setFallback(box: string | null): Promise<LeadHome>;
 	onHome(cb: (home: LeadHome) => void): () => void;
 	/** Start a voice call's session: `sdp` is the window's WebRTC offer, `input`
 	 *  the chat so far. Answers OpenAI's SDP answer. Throws with words for the

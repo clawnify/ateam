@@ -294,6 +294,7 @@ app
 
 		// The boxes this Mac's agents reach, once it is linked with them (mac-link.ts):
 		// none until then, so nothing changes for its engine.
+		let lead: Lead | null = null;
 		const macLinks = new BoxLinks({ dataDir: app.getPath("userData"), self: macLabel() });
 		engine = await createEngine({
 			dataDir: app.getPath("userData"),
@@ -302,6 +303,7 @@ app
 			daemonPath: join(__dirname, "daemon.js"),
 			execPath: process.execPath,
 			peerRelay: macLinks,
+			leadRole: () => lead?.role() ?? Promise.resolve(null),
 		});
 		// The local engine is the default backend; the host swaps in a remote one (over
 		// SSH) on connect and re-points the IPC bridge + event forwarding at it. Binding
@@ -320,8 +322,6 @@ app
 		app.on("browser-window-blur", (_e, win) => {
 			if (windowProject.get(win)) notifyWait.release();
 		});
-		// The Lead starts below, once the host exists; until then no task reports back to it.
-		let lead: Lead | null = null;
 		const host = createHost({
 			localEngine: engine,
 			broadcast: (channel, ...args) => {

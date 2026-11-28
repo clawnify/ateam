@@ -152,6 +152,9 @@ export function startCrossBox(
 
 	ipcMain.handle(HOST_CH.crossBoxStatus, () => status());
 	ipcMain.handle(HOST_CH.crossBoxSet, async (_e, on: unknown) => {
+		const pair = readSettings().settings.client.leadPair;
+		if (on !== true && pair && !pair.mac)
+			throw new Error("Remove the Lead fallback before disconnecting the two Lead boxes.");
 		updateSettings({ client: { crossBox: on === true } });
 		await kick();
 		return status();
