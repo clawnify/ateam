@@ -37,6 +37,7 @@ export const CLEAR_QUESTION = { question: null } as const;
 
 /** What ask_user hands over: the model's arguments, not yet trusted. */
 export interface AskRequest {
+	callerTerminalId?: string;
 	taskId: string;
 	text: string;
 	/** Labels, or objects with a label and what the agent knows about it. */
@@ -150,6 +151,7 @@ export function applyAskUser(
 		question: {
 			id: randomUUID(),
 			askedAt: now,
+			...(req.callerTerminalId ? { askingTerminalId: req.callerTerminalId } : {}),
 			...verdict.question,
 			...(pageId ? { pageId } : {}),
 		},
@@ -171,7 +173,10 @@ export function applyAskUser(
  */
 export function answerQuestion(
 	db: AteamDb,
-	send: (sender: OutsideSender, req: { to: string; body: string }) => SendResult,
+	send: (
+		sender: OutsideSender,
+		req: { to: string; body: string; toTerminalId?: string },
+	) => SendResult,
 	req: {
 		taskId: string;
 		questionId: string;
@@ -204,6 +209,7 @@ export function answerQuestion(
 	const asked = (q.text.split("\n").find((l) => l.trim()) ?? q.text).slice(0, QUOTE);
 	const res = send(req.via === "lead" ? "lead" : "user", {
 		to: task.id,
+		...(q.askingTerminalId ? { toTerminalId: q.askingTerminalId } : {}),
 		body: `Answer to your ask_user question "${asked}"\n\n${answerText(q, req.answer)}`,
 	});
 	if (!res.ok) throw new Error(res.reason);

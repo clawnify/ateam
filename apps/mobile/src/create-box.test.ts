@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { AGENT_INSTALLS, type ProviderOptions } from "@ateam/protocol";
 import {
+	AGENT_CHOICES,
 	boxNameOf,
 	defaultBoxName,
 	defaultsOf,
@@ -10,6 +11,11 @@ import {
 	priceLine,
 	signInCommand,
 } from "./create-box";
+
+test("Antigravity is a mobile box setup option with its own sign-in command", () => {
+	expect(AGENT_CHOICES.find((choice) => choice.label === "Antigravity")?.agents).toEqual(["antigravity"]);
+	expect(signInCommand("antigravity")).toBe("agy");
+});
 
 test("Finish setting up installs an agent, then signs in from a fresh login shell", () => {
 	expect(signInCommand("claude")).toBe("claude auth login");

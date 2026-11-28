@@ -52,6 +52,8 @@ export type LoopRunStatus = "ok" | "error" | "done";
 /** A question an agent asked the user (ask_user); mirrors @ateam/protocol's
  *  TaskQuestionDTO, which documents each field. */
 export interface TaskQuestion {
+	/** The authenticated tab that asked. Absent on older questions. */
+	askingTerminalId?: string;
 	id: string;
 	text: string;
 	options: string[];
@@ -449,6 +451,7 @@ export const peerMessages = sqliteTable(
 		/** An agent on another box (cross-box): JSON of RemoteSenderDTO, for the
 		 *  recipient's header. Its fromTerminalId is then `ateam:task:<its task id>`. */
 		fromRemote: text("from_remote"),
+		toTerminalId: text("to_terminal_id"),
 		toTaskId: text("to_task_id")
 			.notNull()
 			.references(() => tasks.id, { onDelete: "cascade" }),
