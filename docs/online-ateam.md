@@ -579,6 +579,16 @@ every box this Mac holds to every other one:
   which, let the boxes reach each other on that port.
 - **Your Mac's own tasks** aren't part of this switch: see the next section.
 
+Turning the switch off removes outgoing links and revokes their pairings as each box
+reconnects to this Mac. Cleanup survives a desktop restart, and the two boxes can
+reconnect at different times. If an earlier desktop left links configured with the
+switch already off, choose **Remove remaining links** in **Settings → Boxes** when
+the box is connected. This also handles links the Mac had never observed and
+unpaired links on older boxes. Updated boxes identify each stored link, so a
+replacement at the same address keeps its own configuration.
+A pairing whose link was already deleted by an earlier desktop can be unpaired
+under **Access** on the box that received it.
+
 The box keeps its links in `~/.ateam/links.json`, readable by you alone.
 
 ### Let this Mac and your boxes reach each other (v40)

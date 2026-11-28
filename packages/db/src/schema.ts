@@ -349,6 +349,7 @@ export const settings = sqliteTable("settings", {
 		mode: "boolean",
 	}).default(true),
 	hookPort: integer("hook_port"),
+	installationId: text("installation_id"),
 	terminalFontFamily: text("terminal_font_family"),
 	terminalFontSize: integer("terminal_font_size"),
 	notificationsMuted: integer("notifications_muted", { mode: "boolean" }),

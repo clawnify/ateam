@@ -17,6 +17,7 @@
 // holds to this box (offerExtension), and on the Mac itself the boxes it holds.
 // Such a link is never stored or redialled: it lasts while its connection does.
 
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -60,6 +61,7 @@ export const LINK_CALL_TIMEOUT_MS = 10_000;
 export const LINK_PROBE_MS = 15_000;
 
 interface StoredLink {
+	id?: string;
 	name: string;
 	url: string;
 	token: string | null;
@@ -153,7 +155,15 @@ export class BoxLinks implements PeerRelay {
 		this.probeMs = opts.probeMs ?? LINK_PROBE_MS;
 		const f = this.read();
 		this.self = f.self ?? opts.self ?? null;
-		for (const stored of f.links) this.add(stored);
+		let migrated = false;
+		for (const stored of f.links) {
+			if (!stored.id) {
+				stored.id = randomUUID();
+				migrated = true;
+			}
+			this.add(stored);
+		}
+		if (migrated) this.write();
 	}
 
 	/** Connect every stored link (the daemon's start). */
@@ -164,6 +174,7 @@ export class BoxLinks implements PeerRelay {
 	/** links:list: every link and how it is doing. */
 	status(): BoxLinkDTO[] {
 		return [...this.lives.values()].map((l) => ({
+			id: l.stored.id,
 			name: l.stored.name,
 			url: l.stored.url,
 			state: l.state,
@@ -181,16 +192,19 @@ export class BoxLinks implements PeerRelay {
 		const want = new Map(req.links.map((w) => [w.url, w]));
 		for (const [url, l] of this.lives) {
 			if (want.has(url)) continue;
-			this.stop(l);
-			this.lives.delete(url);
-			this.backends.splice(this.backends.indexOf(l.backend), 1);
-			for (const [task, at] of this.where) if (at === l) this.where.delete(task);
+			this.dropStored(l);
 		}
 		const opening: Promise<void>[] = [];
 		for (const w of req.links) {
 			const held = this.lives.get(w.url);
 			if (!held) {
-				const l = this.add({ name: w.name, url: w.url, token: null, device: null });
+				const l = this.add({
+					id: randomUUID(),
+					name: w.name,
+					url: w.url,
+					token: null,
+					device: null,
+				});
 				opening.push(this.open(l, w.code ?? null));
 			} else {
 				held.stored.name = w.name;
@@ -201,6 +215,38 @@ export class BoxLinks implements PeerRelay {
 		await Promise.all(opening);
 		this.changed();
 		return this.status();
+	}
+
+	/** Remove only the stored links observed by the desktop. An old request can be
+	 * retried even if a different link has since taken the same address. */
+	remove(input: unknown): BoxLinkDTO[] {
+		if (!Array.isArray(input)) throw new Error("Expected a list of stored links.");
+		const expected = new Map<string, string | null>();
+		for (const item of input) {
+			if (
+				!item ||
+				typeof item.id !== "string" ||
+				!(item.device === null || typeof item.device === "string")
+			)
+				throw new Error("Expected a link ID and its pairing.");
+			expected.set(item.id, item.device);
+		}
+		const removed = [...this.lives.values()].filter(
+			(l) => l.stored.id && expected.get(l.stored.id) === l.stored.device,
+		);
+		if (!removed.length) return this.status();
+		const urls = new Set(removed.map((l) => l.stored.url));
+		this.write([...this.lives.values()].filter((l) => !urls.has(l.stored.url)));
+		for (const l of removed) this.dropStored(l);
+		this.changed();
+		return this.status();
+	}
+
+	private dropStored(l: Live): void {
+		this.stop(l);
+		this.lives.delete(l.stored.url);
+		this.backends.splice(this.backends.indexOf(l.backend), 1);
+		for (const [task, at] of this.where) if (at === l) this.where.delete(task);
 	}
 
 	/** The box a backend is, by the name the Mac gave it, or null for none. */
@@ -618,11 +664,11 @@ export class BoxLinks implements PeerRelay {
 		}
 	}
 
-	private write(): void {
+	private write(lives = [...this.lives.values()]): void {
 		const f: LinksFile = {
 			version: 1,
 			self: this.self,
-			links: [...this.lives.values()].map((l) => l.stored),
+			links: lives.map((l) => l.stored),
 		};
 		mkdirSync(dirname(this.path), { recursive: true });
 		const tmp = `${this.path}.tmp`;

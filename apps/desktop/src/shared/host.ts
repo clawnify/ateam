@@ -253,6 +253,8 @@ export interface HostStatus {
  */
 /** Cross-box as Settings → Boxes shows it: the switch, and each held box's links. */
 export interface CrossBoxStatusDTO {
+	pending: number;
+	waiting: string[];
 	on: boolean;
 	boxes: {
 		alias: string;
