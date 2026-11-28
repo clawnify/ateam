@@ -37,6 +37,7 @@ export function TaskPeek({
 	/** The row or card: one element that takes a ref. */
 	children: ReactElement;
 }) {
+	const description = task.description?.trim();
 	const tags = tagsFor(task);
 	const box = useBoxName()(machine);
 	const MachineIcon = machine === null ? Monitor : Server;
@@ -50,7 +51,12 @@ export function TaskPeek({
 				className="max-w-80 px-2.5 py-2 text-pretty"
 			>
 				<div className="font-medium">{task.name}</div>
-				{task.summary && <div className="mt-1 text-xs text-muted-foreground">{task.summary}</div>}
+				{description && (
+					<div className="mt-1 line-clamp-4 whitespace-pre-line text-xs">{description}</div>
+				)}
+				{task.summary && task.summary.trim() !== description && (
+					<div className="mt-1 text-xs text-muted-foreground">{task.summary}</div>
+				)}
 				<div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
 					<MachineIcon size={12} strokeWidth={1.75} className="shrink-0" aria-hidden />
 					{box}
