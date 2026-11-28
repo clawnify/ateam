@@ -253,7 +253,8 @@ function Badge({ children, tint }: { children: string; tint: string }) {
 }
 
 function AgentTag({ agent }: { agent: string }) {
-	const known = agent === "claude" || agent === "codex" || agent === "opencode";
+	const known =
+		agent === "claude" || agent === "codex" || agent === "opencode" || agent === "antigravity";
 	return (
 		<View style={styles.agentTag}>
 			{known ? (

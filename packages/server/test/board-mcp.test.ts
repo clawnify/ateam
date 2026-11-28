@@ -203,7 +203,7 @@ describe("create_session", () => {
 
 	it("creates each kind of session for the authenticated caller and returns its handle", async () => {
 		const { board, calls } = fakeBoard();
-		for (const agent of ["shell", "claude", "codex", "opencode"]) {
+		for (const agent of ["shell", "claude", "codex", "opencode", "antigravity"]) {
 			const args = agent === "shell" ? { agent } : { agent, prompt: "review the diff" };
 			const r = result(await dispatchMcp(call(args), board, verified));
 			expect(r.isError).toBe(false);

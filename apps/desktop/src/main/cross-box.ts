@@ -11,72 +11,181 @@
 // their pairings on the other boxes are revoked. A box the Mac just isn't holding
 // right now keeps its links: the boxes reach each other without the Mac.
 
-import { type BoxLinkDTO, boxSupports, linksClient } from "@ateam/protocol";
-import { readSettings, updateSettings } from "@ateam/server";
-import { ipcMain } from "electron";
-import { type CrossBoxStatusDTO, HOST_CH } from "../shared/host";
+import type { AteamDb } from "@ateam/db";
+import {
+	type BoxLinkDTO,
+	boxSupports,
+	linksClient,
+	pairingClient,
+	withTimeout,
+} from "@ateam/protocol";
+import { crossBoxChoice, readSettings, updateSettings } from "@ateam/server";
+import type { CrossBoxStatusDTO } from "../shared/host";
+import { type BoardLinkRemoval, CrossBoxCleanup, linkKey } from "./cross-box-cleanup";
 import { type CrossBoxBox, linkUrlOf, planLinks } from "./cross-box-plan";
 import type { BoxLink, Host } from "./host";
 
-/** How often the links are checked while cross-box is on: a box locked since
- *  refuses the links that weren't paired, and this pairs them. */
+/** Retry unfinished removals and pair links to boxes locked since the last pass. */
 const RECHECK_MS = 5 * 60 * 1000;
+// A new link can spend ten seconds each on its hello and on redeeming its code.
+const boxReply = <T>(reply: Promise<T>) => withTimeout(reply, 30_000, "the box");
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function startCrossBox(
-	host: Host,
-	log: (line: string) => void = () => {},
-): { dispose(): void } {
-	const held = (): (CrossBoxBox & { link: BoxLink })[] =>
-		host.heldBoxes().flatMap((alias) => {
+type HeldBox = CrossBoxBox & { link: BoxLink };
+
+export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => void = () => {}) {
+	const cleanup = new CrossBoxCleanup(db);
+	const held = (): HeldBox[] => {
+		const boxes: HeldBox[] = [];
+		const seen = new Set<string>();
+		for (const alias of host.heldBoxes()) {
 			const link = host.boxLink(alias);
-			return link ? [{ alias, version: link.version, wsAddr: link.wsAddr, link }] : [];
-		});
+			if (!link) continue;
+			const box = { alias, version: link.version, wsAddr: link.wsAddr, link };
+			const at = linkUrlOf(box);
+			const key = link.identity ?? ("url" in at ? at.url : alias);
+			if (!seen.has(key)) boxes.push(box);
+			seen.add(key);
+		}
+		return boxes;
+	};
 
 	const known = async (): Promise<Set<string>> =>
 		new Set((await host.list()).filter((c) => c.known).map((c) => c.alias));
 
-	const currentLinks = async (boxes: (CrossBoxBox & { link: BoxLink })[]) => {
+	const currentLinks = async (boxes: HeldBox[]) => {
 		const current = new Map<string, BoxLinkDTO[]>();
 		await Promise.all(
 			boxes
 				.filter((b) => boxSupports("crossBox", b.version))
 				.map(async (b) => {
-					const list = await linksClient(b.link.rpc)
-						.list()
-						.catch(() => null);
+					const list = await boxReply(linksClient(b.link.rpc).list()).catch(() => null);
 					if (list) current.set(b.alias, list);
 				}),
 		);
 		return current;
 	};
 
-	/** A one-time code from `alias` for a new link, or null when it is open and
-	 *  gives none to this Mac (the link connects as it is). */
-	const codeFrom = async (alias: string): Promise<string | null> => {
+	const invite = async (box: HeldBox): Promise<string | null> => {
 		try {
-			return (await host.pairingInvite(alias)).code;
-		} catch (e) {
-			if (/Lock the box first/.test(message(e))) return null;
-			throw e;
+			return (await boxReply(pairingClient(box.link.rpc).invite())).code;
+		} catch {
+			// A public box accepts an unpaired link. A temporarily unavailable
+			// private box can issue a code on a later pass.
+			return null;
 		}
 	};
+	async function removeFromSource(box: HeldBox, now: BoxLinkDTO[], remove: BoxLinkDTO[]) {
+		if (!remove.length) return now;
+		const api = linksClient(box.link.rpc);
+		if (!boxSupports("removeBoardLinks", box.version))
+			return boxReply(api.set({ self: box.alias, links: now.filter((l) => !remove.includes(l)) }));
+		const expected = remove.map((l) => {
+			if (!l.id) throw new Error("Missing stored link ID.");
+			return { id: l.id, device: l.device };
+		});
+		return boxReply(api.remove(expected));
+	}
 
-	async function reconcile(): Promise<void> {
-		const on = readSettings().settings.client.crossBox;
+	// A route is only a hint. Positive link or grant identity authorizes removal.
+	// Absence counts only on a box previously identified on that side of the link.
+	async function removePending(
+		boxes: HeldBox[],
+		current: Map<string, BoxLinkDTO[]>,
+		pending: BoardLinkRemoval[],
+		legacy: Map<BoxLink, Set<string>>,
+	): Promise<void> {
+		const byKey = new Map(pending.filter((r) => !r.source_done).map((r) => [r.key, r]));
+		const byDevice = new Map<string, BoardLinkRemoval>();
+		const bySource = new Map<string, BoardLinkRemoval[]>();
+		const byIssuer = new Map<string, BoardLinkRemoval[]>();
+		for (const r of pending) {
+			if (r.source_id && !r.source_done) {
+				const group = bySource.get(r.source_id) ?? [];
+				group.push(r);
+				bySource.set(r.source_id, group);
+			}
+			if (r.device && !r.target_done) byDevice.set(r.device, r);
+			if (r.issuer && !r.target_done) {
+				const group = byIssuer.get(r.issuer) ?? [];
+				group.push(r);
+				byIssuer.set(r.issuer, group);
+			}
+		}
+		await Promise.all(
+			boxes.map(async (box) => {
+				const { link, alias } = box;
+				const now = current.get(alias);
+				if (now) {
+					const candidates = new Set(bySource.get(link.identity ?? "") ?? []);
+					const remove = now.filter((l) => {
+						const key = linkKey(l);
+						if (!key) return legacy.get(link)?.has(l.url);
+						const record = byKey.get(key);
+						if (record) candidates.add(record);
+						return !!record;
+					});
+					try {
+						const after = await removeFromSource(box, now, remove);
+						current.set(alias, after);
+						const left = new Set(after.map(linkKey));
+						cleanup.sourceDone([...candidates].filter((r) => !left.has(r.key)));
+					} catch (e) {
+						log(`[cross-box] removing links on ${alias}: ${message(e)}`);
+					}
+				}
+				if (!byDevice.size || !boxSupports("crossBox", box.version)) return;
+				const pairing = pairingClient(link.rpc);
+				try {
+					const { devices, locked, you } = await boxReply(pairing.status());
+					const paired = new Set(devices.filter((d) => d.kind === "box").map((d) => d.id));
+					const identity = link.identity ?? you;
+					// A damaged pairing file is reported as locked with no devices.
+					if (identity && (!locked || devices.length)) {
+						for (const row of byIssuer.get(identity) ?? []) {
+							if (row.device && !paired.has(row.device)) cleanup.targetDone(row);
+						}
+					}
+					for (const device of paired) {
+						const row = byDevice.get(device);
+						if (!row) continue;
+						try {
+							if (identity) cleanup.issuer(row.key, identity);
+							await boxReply(pairing.revoke(device));
+							cleanup.targetDone(row);
+						} catch (e) {
+							log(`[cross-box] revoking a link on ${alias}: ${message(e)}`);
+						}
+					}
+				} catch (e) {
+					log(`[cross-box] reading pairings on ${alias}: ${message(e)}`);
+				}
+			}),
+		);
+		cleanup.prune();
+	}
+
+	async function reconcile(legacy = new Map<BoxLink, Set<string>>()): Promise<void> {
+		const choice = crossBoxChoice();
+		if (choice === false) cleanup.disable();
+		const pending = cleanup.pending();
+		if (choice !== true && !pending.length && !legacy.size) return;
 		const boxes = held();
 		const current = await currentLinks(boxes);
-		const { want } = planLinks({ on, held: boxes, known: await known(), current });
-		const aliasOfUrl = new Map<string, string>();
+		if (pending.length || legacy.size) await removePending(boxes, current, pending, legacy);
+		if (choice !== true) return;
+		const boxOfUrl = new Map<string, HeldBox>();
 		for (const b of boxes) {
 			const at = linkUrlOf(b);
-			if ("url" in at) aliasOfUrl.set(at.url, b.alias);
+			if ("url" in at) boxOfUrl.set(at.url, b);
 		}
+		const { want } = planLinks({ on: true, held: boxes, known: await known(), current });
 		for (const box of boxes) {
 			const now = current.get(box.alias);
 			const next = want.get(box.alias);
 			if (!now || !next) continue;
+			cleanup.observe(box.alias, box.link.identity, now);
 			// A link not paired yet gets a code whenever the box it reaches gives this
 			// Mac one: it is locked (so the link is refused, or soon will be), or this
 			// Mac reaches it over SSH. An open box that gives none is used as it is. A
@@ -86,61 +195,84 @@ export function startCrossBox(
 			for (const w of next) {
 				const has = now.find((c) => c.url === w.url);
 				if (has?.device) continue;
-				const target = aliasOfUrl.get(w.url);
-				const code = target ? await codeFrom(target).catch(() => null) : null;
+				const target = boxOfUrl.get(w.url);
+				const code = target ? await invite(target) : null;
 				if (code || !has) codes.set(w.url, code);
 			}
 			const same =
 				codes.size === 0 &&
 				now.length === next.length &&
 				next.every((w) => now.some((c) => c.url === w.url && c.name === w.name));
-			if (same) continue;
-			try {
-				await linksClient(box.link.rpc).set({
-					self: box.alias,
-					links: next.map((w) => ({ ...w, code: codes.get(w.url) ?? null })),
-				});
-			} catch (e) {
-				log(`[cross-box] ${box.alias}: ${message(e)}`);
-				continue;
-			}
-			// The pairings of links that went, or were paired again, go too.
-			for (const c of now) {
-				const kept = next.some((w) => w.url === c.url) && !codes.get(c.url);
-				const target = aliasOfUrl.get(c.url);
-				if (!kept && c.device && target) await host.pairingRevoke(target, c.device).catch(() => {});
+			if (!same) {
+				try {
+					const result = await boxReply(
+						linksClient(box.link.rpc).set({
+							self: box.alias,
+							links: next.map((w) => ({ ...w, code: codes.get(w.url) ?? null })),
+						}),
+					);
+					cleanup.observe(box.alias, box.link.identity, result);
+					cleanup.replaced(now, result);
+					// A redeemed invite proves which box issued this particular device.
+					for (const l of result) {
+						const issuer = boxOfUrl.get(l.url)?.link.identity;
+						if (
+							l.device &&
+							issuer &&
+							codes.get(l.url) &&
+							!now.some((prior) => prior.device === l.device)
+						)
+							cleanup.issuer(`device/${l.device}`, issuer);
+					}
+				} catch (e) {
+					log(`[cross-box] ${box.alias}: ${message(e)}`);
+				}
 			}
 		}
+		// Devices retired by normal link reconciliation (e.g. a forgotten box).
+		const removed = cleanup.pending().filter((row) => row.source_done && !row.target_done);
+		if (removed.length) await removePending(boxes, current, removed, new Map());
 	}
 
-	// One pass at a time; a call during one asks for another after it.
-	let running: Promise<void> | null = null;
-	let again = false;
-	const kick = (): Promise<void> => {
-		if (running) {
-			again = true;
-			return running;
-		}
-		running = (async () => {
-			do {
-				again = false;
-				await reconcile().catch((e) => log(`[cross-box] ${message(e)}`));
-			} while (again);
-		})().finally(() => {
-			running = null;
-		});
-		return running;
+	// Preference edits and remote mutations share one queue. A reconnect during
+	// a pass requests one more observation after the running pass.
+	let tail = Promise.resolve();
+	function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+		const result = tail.then(operation);
+		tail = result.then(
+			() => {},
+			(e) => log(`[cross-box] ${message(e)}`),
+		);
+		return result;
+	}
+	let queued: Promise<void> | null = null;
+	const kick = () => {
+		queued ??= enqueue(async () => {
+			queued = null;
+			await reconcile();
+		}).catch(() => {});
+		return queued;
 	};
 
 	async function status(): Promise<CrossBoxStatusDTO> {
-		const on = readSettings().settings.client.crossBox;
+		const on = crossBoxChoice() === true;
 		const boxes = held();
 		const current = await currentLinks(boxes);
 		const { problems } = planLinks({ on, held: boxes, known: new Set(), current });
+		const pending = cleanup.pending();
+		const waiting = new Set<string>();
+		for (const row of pending) {
+			if (!row.source_done) waiting.add(row.source);
+			if (!row.target_done) waiting.add(row.target);
+		}
 		return {
 			on,
+			pending: pending.length,
+			waiting: [...waiting],
 			boxes: boxes.map((b) => {
-				const problem = problems.get(b.alias);
+				const problem =
+					problems.get(b.alias) ??
+					(!current.has(b.alias) ? "Couldn’t read links from this box." : undefined);
 				return {
 					alias: b.alias,
 					...(problem ? { problem } : {}),
@@ -150,35 +282,53 @@ export function startCrossBox(
 		};
 	}
 
-	ipcMain.handle(HOST_CH.crossBoxStatus, () => status());
-	ipcMain.handle(HOST_CH.crossBoxSet, async (_e, on: unknown) => {
-		const pair = readSettings().settings.client.leadPair;
-		if (on !== true && pair && !pair.mac)
-			throw new Error("Remove the Lead fallback before disconnecting the two Lead boxes.");
-		updateSettings({ client: { crossBox: on === true } });
-		await kick();
-		return status();
-	});
+	function set(on: boolean): Promise<CrossBoxStatusDTO> {
+		const applied = enqueue(async () => {
+			const pair = readSettings().settings.client.leadPair;
+			if (!on && pair && !pair.mac)
+				throw new Error("Remove the Lead fallback before disconnecting the two Lead boxes.");
+			if (on && crossBoxChoice() === false) cleanup.disable();
+			const boxes = held();
+			const current = on ? null : await currentLinks(boxes);
+			const legacy = new Map<BoxLink, Set<string>>();
+			// Save the visible links before the switch moves. A failed write while
+			// enabled leaves these as ordinary active records, never pending work.
+			if (current && crossBoxChoice() === true)
+				for (const box of boxes)
+					cleanup.observe(box.alias, box.link.identity, current.get(box.alias) ?? []);
+			updateSettings({ client: { crossBox: on } });
+			if (current) {
+				for (const box of boxes) {
+					const links = current.get(box.alias) ?? [];
+					cleanup.observe(box.alias, box.link.identity, links);
+					const unpaired = links.filter((l) => !linkKey(l));
+					if (unpaired.length) legacy.set(box.link, new Set(unpaired.map((l) => l.url)));
+				}
+				cleanup.disable();
+			}
+			await reconcile(legacy);
+		});
+		return applied.then(status);
+	}
 	// A box joined or was forgotten: its links, and the others' links to it.
 	const stopBoxes = host.onBoxChange((_alias, change) => {
-		if (change !== "released" && readSettings().settings.client.crossBox) void kick();
+		if (change !== "released") return kick();
 	});
 	// This Mac locked a box: the links to it that weren't paired are refused now.
 	const stopLocks = host.onLocked(() => {
-		if (readSettings().settings.client.crossBox) void kick();
+		if (crossBoxChoice() === true) void kick();
 	});
-	const timer = setInterval(() => {
-		if (readSettings().settings.client.crossBox) void kick();
-	}, RECHECK_MS);
+	const timer = setInterval(kick, RECHECK_MS);
 	timer.unref?.();
+	if (host.heldBoxes().length) void kick();
 
 	return {
+		set,
+		status,
 		dispose() {
 			stopBoxes();
 			stopLocks();
 			clearInterval(timer);
-			ipcMain.removeHandler(HOST_CH.crossBoxStatus);
-			ipcMain.removeHandler(HOST_CH.crossBoxSet);
 		},
 	};
 }

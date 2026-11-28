@@ -79,6 +79,11 @@ const TOKEN_HASH_RE = /^[0-9a-f]{64}$/;
  *  agent's own installer. The agents registry (packages/agents) reads these, and a
  *  box Ateam Go creates runs them at first boot. */
 export const AGENT_INSTALLS = {
+	antigravity: {
+		label: "Antigravity",
+		install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+		login: "agy",
+	},
 	claude: {
 		label: "Claude Code",
 		install: "curl -fsSL https://claude.ai/install.sh | bash",

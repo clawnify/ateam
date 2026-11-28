@@ -41,6 +41,13 @@ export function AgentIcon({
 					/>
 				</svg>
 			);
+		case "antigravity":
+			return (
+				<svg {...common} viewBox="0 0 180 180" style={glyph} fill="currentColor">
+					<title>Antigravity</title>
+					<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" />
+				</svg>
+			);
 		case "opencode":
 			return (
 				<svg {...common} style={glyph} fill="currentColor" fillRule="evenodd">

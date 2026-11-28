@@ -69,6 +69,7 @@ export { LinkLimiter, serveRpc } from "./rpc";
 export type { Services } from "./services";
 export {
 	DEFAULT_SETTINGS,
+	crossBoxChoice,
 	readSettings,
 	SETTINGS_VERSION,
 	settingsPath,

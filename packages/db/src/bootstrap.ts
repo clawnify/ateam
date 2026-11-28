@@ -113,6 +113,16 @@ export function bootstrap(db: SqliteExecutor): void {
 		);
 		INSERT OR IGNORE INTO settings (id) VALUES (1);
 
+		-- One row per observed ordinary directed link on the desktop. After removal
+		-- either endpoint may acknowledge first, or return months later.
+		CREATE TABLE IF NOT EXISTS board_link_cleanup (
+			key TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT, target TEXT NOT NULL,
+			device TEXT, issuer TEXT,
+			removing INTEGER NOT NULL DEFAULT 0,
+			source_done INTEGER NOT NULL DEFAULT 0, target_done INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS board_link_cleanup_removing ON board_link_cleanup(removing);
+
 		CREATE TABLE IF NOT EXISTS loops (
 			id TEXT PRIMARY KEY,
 			definition_id TEXT NOT NULL,
@@ -154,6 +164,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			from_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
 			from_terminal_id TEXT,
 			from_remote TEXT,
+			to_terminal_id TEXT,
 			to_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			body TEXT NOT NULL,
 			hop INTEGER NOT NULL DEFAULT 1,
@@ -254,7 +265,9 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
+		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_remote TEXT",
+		"ALTER TABLE peer_messages ADD COLUMN to_terminal_id TEXT",
 	]) {
 		try {
 			db.exec(sql);
@@ -262,6 +275,9 @@ export function bootstrap(db: SqliteExecutor): void {
 			/* column already exists */
 		}
 	}
+	db.exec(
+		"UPDATE settings SET installation_id = lower(hex(randomblob(16))) WHERE installation_id IS NULL",
+	);
 	// The column must exist before an older database can create this index.
 	db.exec("CREATE INDEX IF NOT EXISTS tasks_issue_url_idx ON tasks (issue_url)");
 }

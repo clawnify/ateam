@@ -325,10 +325,13 @@ export function serveRpc(
 				if (d) admit(d.id);
 				else if (!admitted) failed();
 			}
-			const info = (await dispatcher.handle(method, [], { client })) as SystemInfo;
+			const { installationId, ...info } = (await dispatcher.handle(method, [], {
+				client,
+			})) as SystemInfo;
 			return {
 				...info,
 				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
+				...(installationId && admitted && !link ? { installationId } : {}),
 				...(guard ? { pairing: state() } : {}),
 				...(opts.wsAddr !== undefined ? { wsAddr: opts.wsAddr } : {}),
 				// Not to a connection a locked box hasn't admitted: it pairs first, then asks again.

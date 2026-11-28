@@ -284,6 +284,8 @@ export interface Host {
 
 /** A held box's own wire (Host.boxLink). */
 export interface BoxLink {
+	/** A stable witness for this engine, when the handshake supplied one. */
+	identity?: string;
 	rpc: RpcClient;
 	supportsLeadRole?: true;
 	version: number;
@@ -705,6 +707,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			rpc,
 			supportsLeadRole: info.supportsLeadRole,
 			version: info.protocolVersion,
+			identity: info.installationId ?? info.pairing?.device,
 			wsAddr: info.wsAddr ?? null,
 			back: client.back,
 		});

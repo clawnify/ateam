@@ -28,6 +28,7 @@ import {
 	terminalTail,
 	type UserDeliveryFacts,
 } from "../src/peer-messages";
+import { answerQuestion, applyAskUser } from "../src/questions";
 
 const NOW = 1_000_000_000;
 
@@ -272,7 +273,7 @@ function createTestDb(): AteamDb {
 let db: AteamDb;
 let live: Set<string>;
 let now: number;
-let launched: { taskId: string; prompt: string }[];
+let launched: { taskId: string; prompt: string; target?: AgentSession }[];
 let stopped: string[];
 let messenger: PeerMessenger;
 let projectId: string;
@@ -321,12 +322,82 @@ beforeEach(() => {
 			stopped.push(s.terminalId);
 			live.delete(s.terminalId);
 		},
-		launch: async (task, prompt) => {
-			launched.push({ taskId: task.id, prompt });
+		launch: async (task, prompt, opts) => {
+			launched.push({ taskId: task.id, prompt, ...(opts?.target ? { target: opts.target } : {}) });
 			return { terminalId: `launched-${launched.length}` };
 		},
 		log: () => {},
 		now: () => now,
+	});
+});
+
+describe("answers follow the asking conversation", () => {
+	it("resumes the asking tab by ID even when its sibling is live and listening", async () => {
+		const task = addTask("tabs", "antigravity");
+		const a = addSession(task, "antigravity", "tab-a");
+		repo.updateSession(db, a.id, { agentSessionId: "conversation-a" });
+		applyAskUser(
+			db,
+			{ taskId: task.id, callerTerminalId: a.terminalId, text: "Proceed?" },
+			() => {},
+		);
+		repo.updateSession(db, a.id, { exitedAt: now, status: "stopped" });
+		live.delete(a.terminalId);
+		addSession(task, "opencode", "tab-b");
+		const other = messenger.wait("tab-b");
+		const question = repo.getTask(db, task.id)!.question!;
+		answerQuestion(
+			db,
+			(sender, req) => messenger.sendFrom(sender, req),
+			{
+				taskId: task.id,
+				questionId: question.id,
+				answer: "Yes",
+			},
+			() => {},
+		);
+		await flush();
+		messenger.sweep();
+		expect(launched).toHaveLength(1);
+		expect(launched[0]?.target?.agentSessionId).toBe("conversation-a");
+		expect(launched[0]?.prompt).toContain("Yes");
+		expect(stopped).toEqual([]);
+		expect(await answered(other.result)).toBe(false);
+		other.cancel();
+	});
+
+	it("waits for the asking tab to report its conversation before restarting it", async () => {
+		const task = addTask("starting", "antigravity");
+		const a = addSession(task, "antigravity", "tab-without-id");
+		const result = messenger.sendFrom("user", {
+			to: task.id, toTerminalId: a.terminalId, body: "For this conversation",
+		});
+		await flush();
+		expect(result.ok).toBe(true);
+		expect(stopped).toEqual([]);
+		expect(launched).toEqual([]);
+		repo.updateSession(db, a.id, { agentSessionId: "now-known" });
+		messenger.sweep();
+		await flush();
+		expect(launched[0]?.target?.agentSessionId).toBe("now-known");
+	});
+
+	it("delivers to the tab that already reopened the asking conversation", async () => {
+		const task = addTask("reopened");
+		const a = addSession(task, "opencode", "original");
+		repo.updateSession(db, a.id, { agentSessionId: "conversation-a", exitedAt: now });
+		live.delete("original");
+		const resumed = addSession(task, "opencode", "resumed");
+		repo.updateSession(db, resumed.id, { agentSessionId: "conversation-a" });
+		const b = addSession(task, "opencode", "sibling");
+		repo.updateSession(db, b.id, { lastEventAt: now });
+		const other = messenger.wait("sibling");
+		messenger.sendFrom("user", { to: task.id, toTerminalId: "original", body: "Only for A" });
+		const mine = messenger.wait("resumed");
+		expect((await mine.result).kind).toBe("message");
+		expect(await answered(other.result)).toBe(false);
+		expect(launched).toEqual([]);
+		other.cancel();
 	});
 });
 

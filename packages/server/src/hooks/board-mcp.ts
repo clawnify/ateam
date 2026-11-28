@@ -10,6 +10,7 @@
  * plumbing (Origin check, body read, status codes) and hands each parsed
  * message here. Testable with a fake `BoardHandlers`; no HTTP, no I/O.
  */
+import { AGENTS, getAgent } from "@ateam/agents";
 
 /**
  * Request/response handlers for the board tools, injected by the main process
@@ -134,7 +135,7 @@ const TOOLS = [
 			properties: {
 				agent: {
 					type: "string",
-					enum: ["shell", "claude", "codex", "opencode"],
+					enum: ["shell", ...AGENTS.map((agent) => agent.id)],
 					description: "Which terminal to open: shell, Claude Code, Codex or OpenCode.",
 				},
 				prompt: {
@@ -340,7 +341,7 @@ const PROPOSAL_FIELDS = {
 	},
 	agent: {
 		type: "string",
-		enum: ["claude", "codex", "opencode"],
+		enum: AGENTS.map((agent) => agent.id),
 		description: "Which coding agent. Leave it out for the user's default.",
 	},
 	yolo: {
@@ -558,8 +559,11 @@ async function callBoardTool(
 				};
 			}
 			const agent = args.agent;
-			if (typeof agent !== "string" || !["shell", "claude", "codex", "opencode"].includes(agent)) {
-				return { text: "agent must be shell, claude, codex or opencode", isError: true };
+			if (typeof agent !== "string" || (agent !== "shell" && !getAgent(agent))) {
+				return {
+					text: "agent must be shell, claude, codex, opencode or antigravity",
+					isError: true,
+				};
 			}
 			if (args.prompt !== undefined) {
 				if (agent === "shell") return { text: "a shell does not accept a prompt", isError: true };
