@@ -1,6 +1,7 @@
 import type { AgentDTO } from "@ateam/protocol";
 import { Download } from "lucide-react";
 import { useState } from "react";
+import { AgentIcon } from "./AgentIcon";
 import { PickerHeading, PickerRow, pickerTrigger } from "./picker";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
@@ -58,6 +59,7 @@ export function AgentPicker({
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger asChild>
 				<Button variant="ghost" size="sm" className={pickerTrigger} title="Coding agent">
+					<AgentIcon agentId={value} />
 					<span>{label}</span>
 					{!isAvailable(value) ? (
 						<span className="rounded-[5px] bg-secondary px-[5px] py-px text-[10px] text-muted-foreground">
@@ -81,6 +83,7 @@ export function AgentPicker({
 							<div className="flex items-center gap-1.5 pr-2">
 								<PickerRow
 									className="flex-1"
+									icon={<AgentIcon agentId={a.id} />}
 									title={a.label}
 									sub={
 										avail
