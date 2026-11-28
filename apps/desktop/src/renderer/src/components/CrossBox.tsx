@@ -30,11 +30,13 @@ function linkLine(l: BoxLinkDTO): string {
 
 export function CrossBox({
 	confirm,
+	canEnable,
 }: {
+	canEnable: boolean;
 	confirm: (title: string, body: string) => Promise<boolean>;
 }) {
 	const [status, setStatus] = useState<CrossBoxStatusDTO | null>(null);
-	const [busy, setBusy] = useState(false);
+	const [busy, setBusy] = useState<"linking" | "removing" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
@@ -47,10 +49,15 @@ export function CrossBox({
 
 	useEffect(() => {
 		void load();
-		if (!status?.on) return;
+		return window.ateamHost.onConnectionsChanged(() => void load());
+	}, [load]);
+
+	const hasLinks = status?.boxes.some((b) => b.links.length > 0);
+	useEffect(() => {
+		if (!status?.on && !hasLinks && !status?.pending) return;
 		const timer = setInterval(() => void load(), REFRESH_MS);
 		return () => clearInterval(timer);
-	}, [load, status?.on]);
+	}, [load, status?.on, status?.pending, hasLinks]);
 
 	const turn = async (on: boolean) => {
 		if (on) {
@@ -60,17 +67,18 @@ export function CrossBox({
 			);
 			if (!ok) return;
 		}
-		setBusy(true);
+		setBusy(on ? "linking" : "removing");
 		setError(null);
 		try {
 			setStatus(await window.ateamHost.crossBoxSet(on));
 		} catch (e) {
 			setError(errorText(e));
 		} finally {
-			setBusy(false);
+			setBusy(null);
 		}
 	};
 
+	if (!canEnable && !status?.on && !hasLinks && !status?.pending) return null;
 	return (
 		<section className="box-card" aria-label="Boxes reach each other">
 			<div className="box-card-head">
@@ -84,17 +92,35 @@ export function CrossBox({
 				<div className="box-card-actions">
 					{busy ? (
 						<span className="gh-access-muted">
-							{status?.on ? "Taking links down…" : "Linking…"}
+							{busy === "removing" ? "Taking links down…" : "Linking…"}
 						</span>
 					) : status ? (
-						<Button size="xs" variant="outline" onClick={() => void turn(!status.on)}>
-							{status.on ? "Turn off" : "Turn on"}
-						</Button>
+						<>
+							{!status.on && hasLinks ? (
+								<Button size="xs" variant="outline" onClick={() => void turn(false)}>
+									Remove remaining links
+								</Button>
+							) : null}
+							<Button
+								size="xs"
+								variant="outline"
+								disabled={!canEnable && !status.on}
+								onClick={() => void turn(!status.on)}
+							>
+								{status.on ? "Turn off" : "Turn on"}
+							</Button>
+						</>
 					) : null}
 				</div>
 			</div>
+			{status && status.pending > 0 ? (
+				<div className="gh-access-muted">
+					Waiting for {status.waiting.join(", ")} to finish removing{" "}
+					{status.pending === 1 ? "1 board link" : `${status.pending} board links`}.
+				</div>
+			) : null}
 			{error ? <div className="gh-access-problem">{error}</div> : null}
-			{status?.on ? (
+			{status && (status.on || hasLinks) ? (
 				<div className="box-card-section">
 					<div className="box-card-label">Links</div>
 					<ul className="box-devices">

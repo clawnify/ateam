@@ -17,6 +17,7 @@
 // holds to this box (offerExtension), and on the Mac itself the boxes it holds.
 // Such a link is never stored or redialled: it lasts while its connection does.
 
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -26,6 +27,11 @@ import {
 	CH,
 	type ClientTransport,
 	createRpcClient,
+	isLeadPair,
+	isLeadRole,
+	LEAD_ROLE,
+	type LeadPair,
+	type LeadRole,
 	pairingClient,
 	type RpcClient,
 	type SystemInfo,
@@ -60,6 +66,9 @@ export const LINK_CALL_TIMEOUT_MS = 10_000;
 export const LINK_PROBE_MS = 15_000;
 
 interface StoredLink {
+	/** Last confirmed by this link, so losing it gives an unknown role. */
+	leadPair?: LeadPair;
+	id?: string;
 	name: string;
 	url: string;
 	token: string | null;
@@ -68,6 +77,7 @@ interface StoredLink {
 }
 
 interface LinksFile {
+	leadPair?: LeadPair;
 	version: 1;
 	/** What the Mac calls this box: how its agents are named on the others. */
 	self: string | null;
@@ -78,6 +88,7 @@ export type LinkConnector = (url: string) => { transport: ClientTransport; close
 
 interface Live {
 	stored: StoredLink;
+	supportsLeadRole?: true;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
@@ -125,6 +136,9 @@ export class BoxLinks implements PeerRelay {
 	private readonly callTimeoutMs: number;
 	private readonly probeMs: number;
 	private self: string | null = null;
+	private pair: LeadPair | null;
+	private mainProbe?: ReturnType<typeof setInterval>;
+	private readonly authorityListeners = new Set<(pair: LeadPair | null) => void>();
 	private readonly lives = new Map<string, Live>();
 	/** The links over a connection the other machine opened, by name (attach). */
 	private readonly attached = new Map<string, Live>();
@@ -152,18 +166,147 @@ export class BoxLinks implements PeerRelay {
 		this.callTimeoutMs = opts.callTimeoutMs ?? LINK_CALL_TIMEOUT_MS;
 		this.probeMs = opts.probeMs ?? LINK_PROBE_MS;
 		const f = this.read();
+		this.pair = f.leadPair ?? null;
 		this.self = f.self ?? opts.self ?? null;
-		for (const stored of f.links) this.add(stored);
+		let migrated = false;
+		for (const stored of f.links) {
+			if (!stored.id) {
+				stored.id = randomUUID();
+				migrated = true;
+			}
+			this.add(stored);
+		}
+		if (migrated) this.write();
 	}
 
 	/** Connect every stored link (the daemon's start). */
 	start(): void {
+		this.monitorMain();
 		for (const l of this.lives.values()) void this.open(l, null);
+	}
+
+	/** Only the fallback decides, including after a restart with no desktop connected. */
+	authority(): LeadRole | null {
+		const pair = this.pair;
+		if (!pair) return null;
+		return { pair, self: pair.fallback, active: this.mainReady(pair) ? "main" : "fallback" };
+	}
+
+	private primaryLink(pair: LeadPair): Live | undefined {
+		return pair.mac
+			? this.attached.get(pair.main)
+			: [...this.lives.values()].find((l) => l.stored.name === pair.main);
+	}
+
+	private mainReady(pair: LeadPair): boolean {
+		const link = this.primaryLink(pair);
+		return !!link?.rpc && (pair.mac || link.supportsLeadRole === true);
+	}
+
+	private monitorMain(): void {
+		clearInterval(this.mainProbe);
+		const pair = this.pair;
+		// Attached Macs already have a periodic check. A dialled box normally
+		// detects silence only when somebody calls it. Probe just the main box.
+		if (!pair || pair.mac) return;
+		this.mainProbe = setInterval(() => {
+			const main = this.primaryLink(pair);
+			if (main?.rpc) void this.ask(main, CH.systemHello, [], "the main Lead").catch(() => {});
+		}, this.probeMs);
+		this.mainProbe.unref?.();
+	}
+
+	configureLead(pair: unknown, previous: unknown): LeadRole | null {
+		if (pair !== null && !isLeadPair(pair)) throw new Error("Invalid Lead pair.");
+		if ((this.pair?.id ?? null) !== previous)
+			throw new Error("The fallback configuration changed. Check the Lead settings again.");
+		if (pair) {
+			const existing = [...this.lives.values()].find((l) => isLeadPair(l.stored.leadPair));
+			if (existing)
+				throw new Error(
+					`${existing.stored.name} already coordinates the shared Lead. Remove that fallback first.`,
+				);
+		}
+		if (pair && (!this.mainReady(pair) || (this.self && this.self !== pair.fallback)))
+			throw new Error(
+				"Connect the main machine to this fallback first. Enable the Mac link for a laptop, or cross-box links for two boxes.",
+			);
+		const old = this.pair;
+		this.pair = pair;
+		try {
+			this.write();
+		} catch (error) {
+			this.pair = old;
+			throw error;
+		}
+		this.monitorMain();
+		for (const cb of this.authorityListeners) cb(pair);
+		return this.authority();
+	}
+
+	/** A role query on an observer takes one hop to the named fallback. A
+	 * partition never promotes the observer or reuses a cached active answer. */
+	async leadStatus(): Promise<LeadRole | null> {
+		if (this.pair) return this.authority();
+		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
+		const source = sources[0];
+		const pair = source?.stored.leadPair;
+		if (!source || !pair) return null;
+		const unknown: LeadRole = { self: this.self, pair, active: null };
+		if (!source.rpc || !source.supportsLeadRole || sources.length !== 1) return unknown;
+		try {
+			const role = (await this.ask(
+				source,
+				LEAD_ROLE.authority,
+				[],
+				"the Lead fallback",
+			)) as LeadRole | null;
+			if (role === null) return null;
+			if (!isLeadRole(role)) return unknown;
+			if (role.pair.id !== pair.id || role.pair.fallback !== source.stored.name) return unknown;
+			return { pair, active: role.active, self: this.self };
+		} catch {
+			return unknown;
+		}
+	}
+
+	leadExtension(): RpcExtension {
+		return {
+			methods: [LEAD_ROLE.authority, LEAD_ROLE.status, LEAD_ROLE.configure],
+			handle: async (method, args) => {
+				if (method === LEAD_ROLE.configure) return this.configureLead(args[0], args[1]);
+				return method === LEAD_ROLE.authority ? this.authority() : this.leadStatus();
+			},
+			subscribe: (send) => {
+				const cb = (pair: LeadPair | null) => send(LEAD_ROLE.changed, pair);
+				this.authorityListeners.add(cb);
+				return () => this.authorityListeners.delete(cb);
+			},
+		};
+	}
+
+	private async watchAuthority(l: Live, rpc: RpcClient): Promise<void> {
+		const remember = (pair: unknown) => {
+			if (l.rpc !== rpc || l.stopped) return;
+			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
+			if (l.stored.leadPair?.id === pair?.id) return;
+			if (pair) l.stored.leadPair = pair;
+			else delete l.stored.leadPair;
+			this.write();
+		};
+		let changed = false;
+		rpc.on(LEAD_ROLE.changed, (value) => {
+			changed = true;
+			remember(value);
+		});
+		const role = (await this.ask(l, LEAD_ROLE.authority, [], "its Lead role")) as LeadRole | null;
+		if (!changed && (role === null || isLeadRole(role))) remember(role?.pair ?? null);
 	}
 
 	/** links:list: every link and how it is doing. */
 	status(): BoxLinkDTO[] {
 		return [...this.lives.values()].map((l) => ({
+			id: l.stored.id,
 			name: l.stored.name,
 			url: l.stored.url,
 			state: l.state,
@@ -181,16 +324,19 @@ export class BoxLinks implements PeerRelay {
 		const want = new Map(req.links.map((w) => [w.url, w]));
 		for (const [url, l] of this.lives) {
 			if (want.has(url)) continue;
-			this.stop(l);
-			this.lives.delete(url);
-			this.backends.splice(this.backends.indexOf(l.backend), 1);
-			for (const [task, at] of this.where) if (at === l) this.where.delete(task);
+			this.dropStored(l);
 		}
 		const opening: Promise<void>[] = [];
 		for (const w of req.links) {
 			const held = this.lives.get(w.url);
 			if (!held) {
-				const l = this.add({ name: w.name, url: w.url, token: null, device: null });
+				const l = this.add({
+					id: randomUUID(),
+					name: w.name,
+					url: w.url,
+					token: null,
+					device: null,
+				});
 				opening.push(this.open(l, w.code ?? null));
 			} else {
 				held.stored.name = w.name;
@@ -203,6 +349,38 @@ export class BoxLinks implements PeerRelay {
 		return this.status();
 	}
 
+	/** Remove only the stored links observed by the desktop. An old request can be
+	 * retried even if a different link has since taken the same address. */
+	remove(input: unknown): BoxLinkDTO[] {
+		if (!Array.isArray(input)) throw new Error("Expected a list of stored links.");
+		const expected = new Map<string, string | null>();
+		for (const item of input) {
+			if (
+				!item ||
+				typeof item.id !== "string" ||
+				!(item.device === null || typeof item.device === "string")
+			)
+				throw new Error("Expected a link ID and its pairing.");
+			expected.set(item.id, item.device);
+		}
+		const removed = [...this.lives.values()].filter(
+			(l) => l.stored.id && expected.get(l.stored.id) === l.stored.device,
+		);
+		if (!removed.length) return this.status();
+		const urls = new Set(removed.map((l) => l.stored.url));
+		this.write([...this.lives.values()].filter((l) => !urls.has(l.stored.url)));
+		for (const l of removed) this.dropStored(l);
+		this.changed();
+		return this.status();
+	}
+
+	private dropStored(l: Live): void {
+		this.stop(l);
+		this.lives.delete(l.stored.url);
+		this.backends.splice(this.backends.indexOf(l.backend), 1);
+		for (const [task, at] of this.where) if (at === l) this.where.delete(task);
+	}
+
 	/** The box a backend is, by the name the Mac gave it, or null for none. */
 	nameOf(backend: AggregateBackend | undefined): string | null {
 		for (const l of this.all()) if (l.backend === backend) return l.stored.name;
@@ -213,7 +391,7 @@ export class BoxLinks implements PeerRelay {
 	 *  opened or this one already holds: nothing is dialled or stored. Returns the
 	 *  call for when that connection ends; the link then stays, out of reach for
 	 *  the reason `away`, until it is attached again or dropped. */
-	attach(name: string, rpc: RpcClient, away: string): () => void {
+	attach(name: string, rpc: RpcClient, away: string): (withdraw?: boolean) => void {
 		let l = this.attached.get(name);
 		const fresh = !l;
 		if (!l) {
@@ -236,10 +414,14 @@ export class BoxLinks implements PeerRelay {
 		held.timer.unref?.();
 		if (fresh) this.changed();
 		this.log(`[ateam] linked to ${name}, over a connection already open`);
-		return () => {
+		return (withdraw = false) => {
 			off();
 			// Only the connection this link is on now: an earlier one ending late is old news.
 			if (held.rpc !== rpc && held.quiet !== rpc) return;
+			if (withdraw) {
+				this.drop(name);
+				return;
+			}
 			if (held.timer) clearInterval(held.timer);
 			held.timer = null;
 			held.rpc = null;
@@ -277,6 +459,7 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	dispose(): void {
+		clearInterval(this.mainProbe);
 		for (const l of this.all()) this.stop(l);
 	}
 
@@ -566,6 +749,11 @@ export class BoxLinks implements PeerRelay {
 			l.reason = undefined;
 			l.attempt = 0;
 			up = true;
+			l.supportsLeadRole = hello.supportsLeadRole;
+			if (l.supportsLeadRole === true)
+				await this.watchAuthority(l, rpc).catch((e) =>
+					this.log(`[ateam] Lead role on ${l.stored.name}: ${message(e)}`),
+				);
 			rpc.on("taskUpdated", (task) => {
 				for (const cb of this.taskListeners) cb(task as TaskDTO, l.backend);
 			});
@@ -611,18 +799,24 @@ export class BoxLinks implements PeerRelay {
 		try {
 			const raw = JSON.parse(readFileSync(this.path, "utf8")) as Partial<LinksFile>;
 			const links = Array.isArray(raw.links) ? raw.links.filter(isStored) : [];
-			return { version: 1, self: typeof raw.self === "string" ? raw.self : null, links };
+			return {
+				...(isLeadPair(raw.leadPair) ? { leadPair: raw.leadPair } : {}),
+				version: 1,
+				self: typeof raw.self === "string" ? raw.self : null,
+				links,
+			};
 		} catch (e) {
 			this.log(`[ateam] ${LINKS_FILE} is unreadable, so this box holds no links: ${message(e)}`);
 			return empty;
 		}
 	}
 
-	private write(): void {
+	private write(lives = [...this.lives.values()]): void {
 		const f: LinksFile = {
+			...(this.pair ? { leadPair: this.pair } : {}),
 			version: 1,
 			self: this.self,
-			links: [...this.lives.values()].map((l) => l.stored),
+			links: lives.map((l) => l.stored),
 		};
 		mkdirSync(dirname(this.path), { recursive: true });
 		const tmp = `${this.path}.tmp`;
@@ -649,13 +843,13 @@ export function offerExtension(
 ): RpcExtension & { close(): void } {
 	let rpc: RpcClient | null = null;
 	let name: string | null = null;
-	let detach: (() => void) | null = null;
+	let detach: ((withdraw?: boolean) => void) | null = null;
 	return {
 		methods: [CH.linksOffer, CH.linksWithdraw],
 		handle: async (method, args) => {
 			if (method === CH.linksWithdraw) {
+				detach?.(true);
 				detach = null;
-				if (name) links.drop(name);
 				name = null;
 				return;
 			}
@@ -667,8 +861,7 @@ export function offerExtension(
 			rpc ??= createRpcClient(back);
 			// It has to answer on the way back before anything here counts on it.
 			await withTimeout(rpc.call(CH.systemHello), callTimeoutMs, "the computer");
-			if (name && name !== want) links.drop(name);
-			detach?.();
+			detach?.(name !== want);
 			detach = links.attach(want, rpc, OFFER_AWAY);
 			name = want;
 		},

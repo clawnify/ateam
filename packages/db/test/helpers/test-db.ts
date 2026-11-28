@@ -8,8 +8,8 @@ import type { AteamDb } from "../../src/types";
  * In-memory test database using the bun:sqlite driver (better-sqlite3 can't
  * load under Bun). Same schema + same driver-agnostic AteamDb type as prod.
  */
-export function createTestDb(): AteamDb {
-	const sqlite = new Database(":memory:");
+export function createTestDb(path = ":memory:"): AteamDb {
+	const sqlite = new Database(path);
 	sqlite.exec("PRAGMA foreign_keys = ON;");
 	bootstrap(sqlite);
 	return drizzle(sqlite, { schema }) as unknown as AteamDb;

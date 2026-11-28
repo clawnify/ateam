@@ -16,6 +16,7 @@
 // covers every engine it holds, and cli.ts is the only place that adds it.
 import { existsSync } from "node:fs";
 import {
+	activeLead,
 	LEAD_CH,
 	LEAD_EVENT,
 	LEAD_RPC,
@@ -40,6 +41,7 @@ export const MAX_LEAD_ATTACH_BYTES = 10 * 1024 * 1024;
 const ANSWERS = new Set(["allow", "always", "deny"]);
 
 export interface EngineLeadOptions {
+	role?: () => Promise<import("@ateam/protocol").LeadRole | null>;
 	engine: Pick<Engine, "on">;
 	dispatcher: Pick<Dispatcher, "handle">;
 	/** <data dir>/lead */
@@ -160,8 +162,22 @@ export function engineLead(
 			// Every call but a snapshot is the user doing something in the chat
 			// (the phone reads a snapshot on its own when it opens the chat, and on
 			// every connect for the dot on its button).
-			if (method !== LEAD_CH.snapshot) lastUsedAt = Date.now();
 			const l = await lead();
+			if (method === LEAD_CH.send || method === LEAD_CH.callStart) {
+				const role = await opts.role?.();
+				if (
+					role &&
+					(!role.active ||
+						(role.active === "main" && role.pair.mac) ||
+						role.self !== activeLead(role))
+				)
+					throw new Error(
+						role.active
+							? `The Lead is now on ${activeLead(role)}. Open its chat to send.`
+							: "The active Lead is unknown. Reconnect the fallback.",
+					);
+			}
+			if (method !== LEAD_CH.snapshot) lastUsedAt = Date.now();
 			switch (method) {
 				case LEAD_CH.snapshot: {
 					// A phone asks for the tail of a long conversation, not all of it.

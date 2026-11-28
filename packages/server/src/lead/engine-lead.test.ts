@@ -13,6 +13,7 @@ import {
 	LEAD_CH,
 	LEAD_EVENT,
 	type LeadFile,
+	type LeadRole,
 	type LeadSnapshot,
 	type ServerFrame,
 } from "@ateam/protocol";
@@ -91,11 +92,12 @@ function connect(ext: ReturnType<typeof engineLead>) {
 	return { call, sent, events };
 }
 
-function setup(idleStopMs?: number) {
+function setup(idleStopMs?: number, role?: () => Promise<LeadRole | null>) {
 	const dir = join(mkdtempSync(join(tmpdir(), "box-lead-")), "lead");
 	const procs: FakeClaude[] = [];
 	const ext = engineLead({
 		...fakeEngine(),
+		role,
 		dir,
 		...(idleStopMs ? { idleStopMs } : {}),
 		spawnClaude: (args) => {
@@ -108,6 +110,28 @@ function setup(idleStopMs?: number) {
 }
 
 describe("a box's own Lead over the engine's RPC", () => {
+	it("admits new turns only while this machine holds the shared Lead role", async () => {
+		const pair = { id: "pair", mac: true, main: "Laptop", fallback: "Box" };
+		let active: LeadRole["active"] = "main";
+		const { ext, procs } = setup(undefined, async () => ({ pair, self: "Box", active }));
+		const phone = connect(ext);
+		try {
+			await expect(phone.call(LEAD_CH.send, "too early")).rejects.toThrow("Laptop");
+			active = "fallback";
+			await phone.call(LEAD_CH.send, "fallback turn");
+			active = null;
+			await expect(phone.call(LEAD_CH.send, "unknown")).rejects.toThrow("unknown");
+			active = "main";
+			await expect(phone.call(LEAD_CH.send, "too late")).rejects.toThrow("Laptop");
+			const snap = (await phone.call(LEAD_CH.snapshot)) as LeadSnapshot;
+			expect(snap.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
+				"fallback turn",
+			]);
+			expect(procs).toHaveLength(1);
+		} finally {
+			ext.dispose();
+		}
+	});
 	it("costs nothing until called, then pushes its events to that connection only", async () => {
 		const { dir, procs, ext } = setup();
 		expect(existsSync(dir)).toBe(false);

@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  Orchestrate a crew of AI coding agents — Claude Code, OpenCode, and
-  Codex — each isolated in its own git worktree.
+  Orchestrate a crew of AI coding agents — Claude Code, OpenCode, Codex, and
+  Antigravity — each isolated in its own git worktree.
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 </p>
 
 A lean desktop app to orchestrate a crew of AI coding agents
-(Claude Code, OpenCode, Codex) in parallel — each isolated in its own **git
+(Claude Code, OpenCode, Codex, Antigravity) in parallel — each isolated in its own **git
 worktree**, organized by project, with built-in commit/push/pull/merge that
 **never disturbs another worktree's checkout**, a Mission Control grid to
 watch several agents work at once, and a Lead chat that drives them all from
@@ -42,7 +42,7 @@ Identity and all GitHub operations come from the `gh` CLI.
 
 - **Bun** ≥ 1.3 (`brew install oven-sh/bun/bun`)
 - **git** ≥ 2.31, **gh** (authenticated: `gh auth status`)
-- At least one agent CLI on PATH: `claude`, `opencode`, or `codex`
+- At least one agent CLI on PATH: `claude`, `opencode`, `codex`, or `agy` (Antigravity)
 
 > Note: `bun install` rebuilds better-sqlite3 and node-pty for Electron on its
 > own, via a `postinstall` hook in `apps/desktop`. You do not need a second
@@ -64,7 +64,7 @@ Identity and all GitHub operations come from the `gh` CLI.
 ```
 packages/git-core   Safe worktree + git engine (no Electron, fully unit-tested)
 packages/db         Local SQLite (Drizzle + better-sqlite3); bun:sqlite in tests
-packages/agents     Agent registry (claude/opencode/codex) + availability probe
+packages/agents     Agent registry (Claude Code, OpenCode, Codex, Antigravity) + availability probe
 packages/protocol   Transport-agnostic RPC contract + client API (the shared wire)
 packages/server     Headless engine + daemon: run agents on a box over SSH / WebSocket
 packages/panes      Pane/split layout types
@@ -301,7 +301,7 @@ the new task in the background and leaves you where you are, as does
 long-pressing send on the phone, and ⇧⌘⏎ opens it) reused for extra sessions inside an
 existing task, many terminals per task as tabs (agent
 sessions or plain shells, side by side), agent spawning in PTYs (Claude Code,
-OpenCode, Codex), hook-driven status → kanban columns with merged-PR detection
+OpenCode, Codex, Antigravity), hook-driven status → kanban columns with merged-PR detection
 (each column lists its most recently active task first),
 Mission Control grid (one tile per task, its sessions as read-only tabs; tiles
 keep their own order, drag to swap them across pages, Sync to take the sidebar's;
@@ -360,7 +360,7 @@ rests on its sidebar row or board card for two seconds, and in the Lead's and
 the agents' board tools; written by an OpenRouter or OpenAI model when you add that key in Settings, otherwise
 by Claude Code, or turned off there),
 board tools with nothing to install (every launch hands them to the agent, so
-the Claude Code, Codex or OpenCode you already use gets them and its own config
+the Claude Code, Codex, OpenCode or Antigravity CLI you already use gets them and its own config
 is never touched; an agent that never loaded them, because an organization's
 MCP policy dropped them, its CLI is too old, or it was started by hand in the
 task's terminal, gets a note under the task's title saying why, and the Lead

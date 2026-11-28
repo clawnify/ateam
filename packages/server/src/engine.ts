@@ -95,6 +95,7 @@ export interface EngineOptions {
 	 *  and send_message reach their tasks too. On the desktop's engine, the boxes
 	 *  the Mac holds once it is linked with them (v40, mac-link.ts). */
 	peerRelay?: PeerRelay;
+	leadRole?: () => Promise<import("@ateam/protocol").LeadRole | null>;
 }
 
 /** What an engine's agents reach on linked boxes through (links.ts). */
@@ -410,11 +411,18 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				? peers.searchPeers(callerTerminalId, search)
 				: capPeers(peers.listPeers(callerTerminalId), PEER_SEARCH_LIMIT);
 			const relay = opts.peerRelay;
-			if (!relay?.active()) return here;
+			const role = await opts.leadRole?.();
+			const lead = role ? { lead: role } : {};
+			if (!relay?.active()) return { ...here, ...lead };
 			// The linked machines' tasks too, each with its machine (cross-box).
 			const there = await relay.list(search);
 			const gone = there.unreachable.length > 0 ? { unreachable: there.unreachable } : {};
-			return { peers: [...here.peers, ...there.peers], more: here.more || there.more, ...gone };
+			return {
+				peers: [...here.peers, ...there.peers],
+				more: here.more || there.more,
+				...gone,
+				...lead,
+			};
 		},
 		sendMessage: async (req) => {
 			const relay = opts.peerRelay;
@@ -523,7 +531,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// this is refused (ResumeInFlightError): the batch stays pending, and
 			// the new tab's listener takes it once it is up (the sweep, for an
 			// agent without one).
-			const last = repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
+			const last =
+				opts?.target ?? repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
 			const agentId =
 				last?.agentId ?? task.agentId ?? readSettings().settings.engine.defaultAgentId;
 			// `fresh`: that conversation would not reopen, so a new one stands in
@@ -716,6 +725,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		if (!session) return;
 		// Codex's side threads report their turns from this terminal too.
 		if (isCodexSideThreadEvent(session, e.sessionId)) return;
+		if (
+			session.agentId === "antigravity" &&
+			e.sessionId &&
+			session.agentSessionId &&
+			e.sessionId !== session.agentSessionId
+		)
+			return;
 		// Before anything below can act on this event: the peer messenger
 		// restarts an agent at its Stop, and that restart must resume by id.
 		adoptReportedConversation(db, session, e.sessionId);
@@ -817,7 +833,15 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				isUnread: mapEventToUnread(e.eventType, ownedByLoop),
 				...(cameBack ? CLEAR_WAIT : {}),
 				// The user typed into the task: that is their answer to its question.
-				...(e.eventType === "UserReply" && task.question ? CLEAR_QUESTION : {}),
+				...(e.eventType === "UserReply" &&
+				task.question &&
+				(!task.question.askingTerminalId ||
+					task.question.askingTerminalId === e.terminalId ||
+					(session.agentSessionId &&
+						repo.getSessionByTerminal(db, task.question.askingTerminalId)?.agentSessionId ===
+							session.agentSessionId))
+					? CLEAR_QUESTION
+					: {}),
 				// What the Lead chat reads back (tasks:lastReply).
 				...(e.eventType === "Stop" && e.lastAssistantMessage
 					? { lastReply: e.lastAssistantMessage, lastReplyAt: Date.now() }

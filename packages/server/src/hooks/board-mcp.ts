@@ -10,6 +10,7 @@
  * plumbing (Origin check, body read, status codes) and hands each parsed
  * message here. Testable with a fake `BoardHandlers`; no HTTP, no I/O.
  */
+import { AGENTS, getAgent } from "@ateam/agents";
 
 /**
  * Request/response handlers for the board tools, injected by the main process
@@ -134,7 +135,7 @@ const TOOLS = [
 			properties: {
 				agent: {
 					type: "string",
-					enum: ["shell", "claude", "codex", "opencode"],
+					enum: ["shell", ...AGENTS.map((agent) => agent.id)],
 					description: "Which terminal to open: shell, Claude Code, Codex or OpenCode.",
 				},
 				prompt: {
@@ -197,7 +198,7 @@ const TOOLS = [
 	{
 		name: "list_peers",
 		description:
-			"List the user's other tasks you can message with send_message: each task's id, name, project, repo (the project's GitHub owner/name, or its clone's path when it has no GitHub remote), branch, which agent works in it (Claude Code, Codex, OpenCode), its state (working, needs_you, idle, or not_running), what it was asked to do (description), and where it stands in a sentence or two (summary, written a few minutes after its agent goes quiet; null until then). Your own task is marked you: true. Returns { peers, more }. Without search it lists the tasks with an agent up first, then the most recently active: at most 25 on this machine, and a share for each machine linked to it, with more: true when there are others. Tasks that have merged are left out unless you pass search, which looks through every task, merged and archived ones too, and is how you find one that isn't listed. send_message reaches any task by its id or exact name, listed or not. Inspect code and history first; find the original task only if a specific question remains. Discovery is not a reason to message, and task summaries are not proof that a change shipped.",
+			"List the user's other tasks you can message with send_message: each task's id, name, project, repo (the project's GitHub owner/name, or its clone's path when it has no GitHub remote), branch, which agent works in it (Claude Code, Codex, OpenCode), its state (working, needs_you, idle, or not_running), what it was asked to do (description), and where it stands in a sentence or two (summary, written a few minutes after its agent goes quiet; null until then). Your own task is marked you: true. Returns { peers, more } and, when configured, lead with the main and fallback machines and which is active (null while unknown). Without search it lists the tasks with an agent up first, then the most recently active: at most 25 on this machine, and a share for each machine linked to it, with more: true when there are others. Tasks that have merged are left out unless you pass search, which looks through every task, merged and archived ones too, and is how you find one that isn't listed. send_message reaches any task by its id or exact name, listed or not. Inspect code and history first; find the original task only if a specific question remains. Discovery is not a reason to message, and task summaries are not proof that a change shipped.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -340,7 +341,7 @@ const PROPOSAL_FIELDS = {
 	},
 	agent: {
 		type: "string",
-		enum: ["claude", "codex", "opencode"],
+		enum: AGENTS.map((agent) => agent.id),
 		description: "Which coding agent. Leave it out for the user's default.",
 	},
 	yolo: {
@@ -558,8 +559,11 @@ async function callBoardTool(
 				};
 			}
 			const agent = args.agent;
-			if (typeof agent !== "string" || !["shell", "claude", "codex", "opencode"].includes(agent)) {
-				return { text: "agent must be shell, claude, codex or opencode", isError: true };
+			if (typeof agent !== "string" || (agent !== "shell" && !getAgent(agent))) {
+				return {
+					text: "agent must be shell, claude, codex, opencode or antigravity",
+					isError: true,
+				};
 			}
 			if (args.prompt !== undefined) {
 				if (agent === "shell") return { text: "a shell does not accept a prompt", isError: true };

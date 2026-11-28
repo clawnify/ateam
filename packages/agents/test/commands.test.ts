@@ -51,6 +51,15 @@ describe("agentCommand", () => {
 		expect(agentCommand(opencode, { sessionId: "abc-123" })).toBe("opencode");
 	});
 
+	it("opens Antigravity interactively and can resume the named conversation with a prompt", () => {
+		const agy = getAgent("antigravity")!;
+		const safe = `--settings '{"agentMode":""}'`;
+		expect(agentCommand(agy, { prompt: "start" })).toBe(`agy --new-project ${safe} -i 'start'`);
+		expect(
+			agentCommand(agy, { resume: true, resumeSessionId: "some-id", yolo: true, prompt: "go" }),
+		).toBe(`agy --conversation 'some-id' --sandbox --mode auto ${safe} -i 'go'`);
+	});
+
 	// Every registered agent must actually have an Auto flag: the Auto toggle
 	// renders for all of them, and an omission here turns it into a silent
 	// no-op — the launch is safe, the toggle was a lie.

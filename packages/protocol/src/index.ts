@@ -194,7 +194,8 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // (FEATURE_MIN_VERSION.macLink). Settings gained `client.macLink`, read by the
 // desktop alone.
 // v41: model effort discovery and per-launch overrides for tasks and loops.
-export const PROTOCOL_VERSION = 41;
+// v42: installation and stored link IDs, and conditional links:remove.
+export const PROTOCOL_VERSION = 42;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -454,6 +455,7 @@ export const FEATURE_MIN_VERSION = {
 	/** v30 added links between boxes (links:*, peers:list, peers:sendFromBox). An
 	 *  older box is left out of them until it is updated. */
 	crossBox: 30,
+	removeBoardLinks: 42,
 	/** v25 added githubAccess:*. An older box answers "Unknown method", so clients
 	 *  point at its terminal (gh auth login) and at Update box instead. */
 	githubAccess: 25,
@@ -890,6 +892,7 @@ export interface ClientSettings {
 	 * forgotten.
 	 */
 	leadBox: string | null;
+	leadPair?: import("./lead-role").LeadPair | null;
 	/**
 	 * Whether the boxes this Mac holds reach each other (cross-box, v30): each
 	 * pair gets a link, a pairing of kind "box", that reads the board and sends
@@ -1194,7 +1197,11 @@ export interface CleanupReport {
  * version for the compatibility check, and which agents its box actually has.
  */
 export interface SystemInfo {
+	/** Identifies this engine database across routes and restarts (v42). */
+	installationId?: string | null;
 	protocolVersion: number;
+	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
+	supportsLeadRole?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1273,6 +1280,8 @@ export interface PairingGrantDTO {
 
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
+	/** Identifies this stored link across reconnects, including unpaired links (v42). */
+	id?: string;
 	/** What the Mac calls the other box (its alias). */
 	name: string;
 	/** Where it is reached: `ws://<host>:<port>`. */
@@ -1951,6 +1960,7 @@ export {
 	LeadCall,
 	UNDO_MS,
 } from "./lead-call";
+export * from "./lead-role";
 export * from "./lead-view";
 // Box providers as data: what a client asks the user for to wake a sleeping box.
 export {

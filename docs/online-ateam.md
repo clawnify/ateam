@@ -301,7 +301,7 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
 - [TaskWindow](https://github.com/clawnify/TaskWindow) in that Chrome, its
   extension force-installed by policy and paired with its daemon automatically,
   registered as the `taskwindow` MCP server when Ateam launches Claude Code, Codex,
-  or OpenCode, including agents installed later. Resume or relaunch an existing
+  OpenCode, or Antigravity, including agents installed later. Resume or relaunch an existing
   session to pick up newly installed browser tools. These are the same tools as
   the TaskWindow extension on a laptop.
 - noVNC on port 6080, so you can watch the desktop and take over for a login, a
@@ -473,8 +473,21 @@ the phone and the Mac show one conversation, live. The Mac's own conversation st
 and **Back to this Mac** shows it again. Emoji answers from the desktop need a **v28**
 box, and a voice call with that Lead from the desktop needs a **v32** box: during a call
 the Lead's messages and answers to tasks wait for your tap, and an older box would send
-them unasked, so the call button stays off until the box is updated. With
-more than one box it's the Lead of the box you pick in **Boxes** (swipe the box's
+them unasked, so the call button stays off until the box is updated.
+
+To keep your laptop as the main Lead and use a fallback while it sleeps, open
+**Settings → Boxes** on the Mac. Turn on **This Mac and your boxes reach each other**,
+then choose **Use as fallback** on a connected box that supports shared Lead roles.
+For two box-hosted Leads, turn on **Boxes reach each other**, choose **Run the Lead
+here** on the main box, then choose the fallback on the other box.
+
+Ateam Go names the active laptop while it is awake. When the laptop stops answering,
+the fallback takes new messages in its own chat. When the laptop returns, its original
+chat resumes. A linked box can find the active machine through `list_peers` while
+the laptop sleeps. If it loses contact with the fallback, it reports the role as
+unknown. **Remove fallback** on the box's card turns off automatic switching.
+
+Without a shared fallback, the phone uses the Lead of the box you pick in **Boxes** (swipe the box's
 card, then **Lead**), or the box you used last until you pick one. That box is the
 phone's home, as your Mac is on the desktop: new tasks start there unless you pick
 another box in **Run on**, and its tasks carry no box label in the lists (an open
@@ -579,6 +592,16 @@ every box this Mac holds to every other one:
   which, let the boxes reach each other on that port.
 - **Your Mac's own tasks** aren't part of this switch: see the next section.
 
+Turning the switch off removes outgoing links and revokes their pairings as each box
+reconnects to this Mac. Cleanup survives a desktop restart, and the two boxes can
+reconnect at different times. If an earlier desktop left links configured with the
+switch already off, choose **Remove remaining links** in **Settings → Boxes** when
+the box is connected. This also handles links the Mac had never observed and
+unpaired links on older boxes. Updated boxes identify each stored link, so a
+replacement at the same address keeps its own configuration.
+A pairing whose link was already deleted by an earlier desktop can be unpaired
+under **Access** on the box that received it.
+
 The box keeps its links in `~/.ateam/links.json`, readable by you alone.
 
 ### Let this Mac and your boxes reach each other (v40)
@@ -664,6 +687,7 @@ The connection menu surfaces the real error inline. Common ones:
 | **The same repo shows twice** on the board | Two copies of one repo merge into a single card by their GitHub `owner/name`, read from each clone's `origin` URL. A clone with no `origin` has no identity to match on, so it stays its own card: that is what you get when a folder is created with **New project** on the phone and the repo is cloned into it afterwards. Add the remote where it's missing (`git -C <repo> remote add origin <url>`) and the rows merge on the next board load. A box also has to be running a server new enough to repair its own rows, so update the box if its copy still shows separately. |
 | Board is empty after connecting | The box has no registered projects yet — add one from the box's filesystem via **Add project** (or register a repo path on the box). |
 | Agents run but commits fail | The box has no git identity — `git config --global user.name/user.email` (step 0). |
+| Antigravity says the board tools are unavailable on its first turn | Ask it to retry in the same tab. Antigravity CLI 1.5.19 can finish loading the worktree plugin after the first prompt. If the CLI asks for permission to call the tool, approve that call in the terminal. |
 | The agent picker is empty | The agent CLI isn't on the box's **login** PATH: `ssh <box> "bash -lc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |

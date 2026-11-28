@@ -128,6 +128,7 @@ import {
 	saveGetStarted,
 	showsGetStarted,
 } from "./get-started";
+import { leadCall } from "./lead-call";
 import { addTailscaleBox, installBox } from "./lib/box-actions";
 import {
 	bestMcShape,
@@ -599,7 +600,9 @@ export function App() {
 	const autoOpenedProposals = useRef(new Set<string>());
 	// A task or loop the Lead proposed, open in its dialog. Its card in the
 	// chat opens it again; creating it or Dismiss decides it.
-	const [leadProposal, setLeadProposal] = useState<LeadProposalItem | null>(null);
+	const [leadProposal, setLeadProposal] = useState<
+		(LeadProposalItem & { source: string | null }) | null
+	>(null);
 	// Free-text task filter driven by the centered search bar in the topbar.
 	// Filters the sidebar list and the board by task name; the selected task
 	// stays open even when it doesn't match, so searching never yanks it away.
@@ -883,6 +886,13 @@ export function App() {
 	const boxNameOf = useCallback((alias: Alias) => boxName(alias, connections), [connections]);
 	// Where the main Lead chat lives, and what a box's Lead can reach (its own tasks).
 	const leadHome = useLeadHome();
+	const callHome = leadHome.role?.active === null ? undefined : leadHome.box;
+	const previousCallHome = useRef(callHome);
+	useEffect(() => {
+		if (previousCallHome.current !== callHome && leadCall.state !== "off")
+			leadCall.hangUp("The active Lead changed, so the call ended.");
+		previousCallHome.current = callHome;
+	}, [callHome]);
 	const onLeadBox = useCallback(
 		(t: TaskDTO) => leadHome.box !== null && originOf(t.projectId) === leadHome.box,
 		[leadHome.box, originOf],
@@ -1200,9 +1210,13 @@ export function App() {
 				...(created ? { created } : {}),
 			});
 		});
-	const decideLeadProposal = (id: string, outcome: "created" | "dismissed", taskId?: string) =>
+	const decideLeadProposal = (
+		item: LeadProposalItem & { source: string | null },
+		outcome: "created" | "dismissed",
+		taskId?: string,
+	) =>
 		run(async () => {
-			await window.ateamLead.proposal(id, outcome, taskId);
+			await window.ateamLead.proposal(item.id, outcome, taskId, item.source);
 		});
 	// The Lead's proposal, in the New task or New loop dialog. Arriving while
 	// another dialog is up (`auto`), it waits as its card in the chat.
@@ -1219,7 +1233,7 @@ export function App() {
 			if (allProjects) setActiveProjectId(item.projectId);
 			else selectProject(item.projectId, view);
 		}
-		setLeadProposal(item);
+		setLeadProposal({ ...item, source: leadHome.box });
 	};
 	// Which grid Mission Control shows: the project's (or repo card's) tasks
 	// or loops. A new key is a new set of tiles.
@@ -2785,6 +2799,7 @@ export function App() {
 						<SettingsPanel agents={agents} boxesNeedYou={boxesNeedYou} jumpTo={settingsJump} />
 					) : view === "lead" ? (
 						<LeadChat
+							key={JSON.stringify([leadHome.box, leadHome.role?.active === null])}
 							tasks={allTasks}
 							projects={projects}
 							onOpenTask={openFromLead}
@@ -2821,6 +2836,7 @@ export function App() {
 					/>
 					<aside className="lead-side" aria-label="Lead">
 						<LeadChat
+							key={JSON.stringify([leadHome.box, leadHome.role?.active === null])}
 							tasks={allTasks}
 							projects={projects}
 							onOpenTask={openFromLead}
@@ -3055,7 +3071,7 @@ export function App() {
 							proposal={p}
 							onDismiss={() => {
 								setLeadProposal(null);
-								void decideLeadProposal(item.id, "dismissed");
+								void decideLeadProposal(item, "dismissed");
 							}}
 						/>
 					);
@@ -3082,19 +3098,19 @@ export function App() {
 								// Files attached in the chat of a Lead on a box are kept on that
 								// box: they go with a task started there, and nowhere else.
 								const kept =
-									leadHome.box && item.files?.length
+									item.source && item.files?.length
 										? item.files.filter((f) => input.files.includes(f))
 										: [];
-								if (kept.length && input.alias !== leadHome.box) {
+								if (kept.length && input.alias !== item.source) {
 									setError(
-										`Its files are on ${leadHome.box}, where the Lead runs: start it there, or attach them again.`,
+										`Its files are on ${item.source}, where the Lead runs: start it there, or attach them again.`,
 									);
 									return;
 								}
 								setLeadProposal(null);
 								void composeTask(
 									input,
-									(task) => void decideLeadProposal(item.id, "created", task.id),
+									(task) => void decideLeadProposal(item, "created", task.id),
 									kept,
 								);
 							}}
@@ -3118,7 +3134,7 @@ export function App() {
 							onInstallAgent={installAgentOn}
 							onCancel={() => setLeadProposal(null)}
 							onSaved={() => {
-								void decideLeadProposal(item.id, "created");
+								void decideLeadProposal(item, "created");
 								refreshLoops();
 								setLoopsCollapsed(false);
 								setLeadProposal(null);
