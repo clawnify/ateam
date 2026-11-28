@@ -133,7 +133,6 @@ import {
 	bestMcShape,
 	fixedMcShape,
 	MC_RESIZE_SETTLE_MS,
-	MC_REORDER_DELAY_MS,
 	MC_PAGE_SIZE,
 	type McArea,
 	type McChoice,
@@ -143,14 +142,12 @@ import {
 	placeArrivals,
 } from "./mc-layout";
 import {
-	byMcPriority,
 	holdMcTile,
 	type McPins,
 	orderMcTiles,
 	pinMcArrival,
 	pinMcSwap,
 	readMcPins,
-	stabilizeMcPages,
 	undoMcPins,
 } from "./mc-order";
 import { bumpProject, orderProjects, readProjectOrder, saveProjectOrder } from "./project-order";
@@ -169,6 +166,7 @@ import {
 	type SidebarView,
 	STATUS_RANK,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	type TaskSortMode,
 	toggled,
@@ -1261,19 +1259,12 @@ export function App() {
 			),
 		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf],
 	);
-	// The order Mission Control's Sync takes: the list as displayed, group by
-	// group, then what the filters hide. Archived tasks never have a tile.
-	// Stable identity, so the Mission Control order memoized on it doesn't
-	// recompute on every App render.
-	const sidebarOrderIds = useMemo(() => {
-		const shown = sidebarGroups.flatMap((g) => g.tasks);
-		const seen = new Set(shown.map((t) => t.id));
-		return [...shown, ...orderedSidebarTasks.filter((t) => !seen.has(t.id))]
-			.filter((t) => t.archivedAt == null)
-			.map((t) => t.id);
-	}, [sidebarGroups, orderedSidebarTasks]);
+	const sidebarOrderIds = useMemo(
+		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
+		[sidebarGroups, orderedSidebarTasks],
+	);
 	// Mission Control's own tile order, per project, independent of the
-	// sidebar's. Fixed layouts hold still; Auto derives its live order below.
+	// sidebar's. Fixed layouts hold still; Auto follows the sidebar.
 	// It records the tiles as Mission Control last laid them out; the first
 	// visit seeds it from the sidebar, new tiles join the end, a tile drag swaps two, and only
 	// Sync re-applies the sidebar's order. Read during render (like mcLayout) so
@@ -2432,7 +2423,7 @@ export function App() {
 							<button
 								type="button"
 								className={`navbtn icon ${view === "mission" && mcChoice === "auto" ? "active" : ""}`}
-								title="Mission Control: Auto layout (brings Needs You and recent activity into view after a 5-second pause; drag a tile to pin its position)"
+								title="Auto layout follows the sidebar order. Drag a tile to pin its position."
 								aria-label="Mission Control: Auto layout"
 								aria-pressed={view === "mission" && mcChoice === "auto"}
 								onClick={chooseAutoLayout}
@@ -2458,11 +2449,7 @@ export function App() {
 							<button
 								type="button"
 								className="navbtn icon"
-								title={
-									mcChoice === "auto"
-										? "Refresh Mission Control: clear pinned positions and sort by Needs You, then recent activity"
-										: "Refresh Mission Control: clear pinned positions and sync with the sidebar"
-								}
+								title="Clear pinned positions and sync with the sidebar"
 								aria-label="Refresh Mission Control order"
 								disabled={!scopeKey}
 								onClick={syncMission}
@@ -2695,6 +2682,7 @@ export function App() {
 							tasks={missionTasks}
 							agents={agents}
 							order={missionOrderIds}
+							sidebarOrder={missionBaseIds}
 							pins={mcPins}
 							onPinsChange={saveMcPins}
 							layout={mcChoice}
@@ -4814,6 +4802,7 @@ export function MissionControl({
 	tasks,
 	agents,
 	order,
+	sidebarOrder,
 	pins,
 	onPinsChange,
 	layout,
@@ -4839,6 +4828,8 @@ export function MissionControl({
 	agents: AgentDTO[];
 	/** The rank tiles take on mount and on Sync; read at no other time. */
 	order: string[];
+	/** Current Tasks or Loops sidebar order for Auto. */
+	sidebarOrder: string[];
 	/** Manually placed slots, retained across visits until Refresh. */
 	pins: McPins;
 	onPinsChange: Dispatch<SetStateAction<McPins>>;
@@ -4878,70 +4869,6 @@ export function MissionControl({
 			return task ? [task === tile.task ? tile : { ...tile, task }] : [];
 		});
 	}, [placedTiles, tasks]);
-	// Debounce changes in priority ranking. Background metadata
-	// and session refreshes must not keep restarting the quiet period.
-	const priorityOrder = useMemo(
-		() =>
-			[...freshTiles]
-				.sort((a, b) => byMcPriority(a.task, b.task))
-				.map((t) => t.task.id)
-				.join(" "),
-		[freshTiles],
-	);
-	// The requested priority can differ from the displayed order: ordering
-	// terminals already on the same page gives no extra visibility.
-	const [settled, setSettled] = useState({ requested: priorityOrder, order: priorityOrder });
-	const priorityOrderRef = useRef(priorityOrder);
-	priorityOrderRef.current = priorityOrder;
-	const pinsRef = useRef(pins);
-	pinsRef.current = pins;
-	const highlightRef = useRef(highlightId);
-	highlightRef.current = highlightId;
-	// Explicit Refresh and layout selection always use the latest priority.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh/layout requests flush the pending order, independently of activity changes.
-	useLayoutEffect(() => {
-		const order = priorityOrderRef.current;
-		setSettled({ requested: order, order });
-	}, [syncSeq, layout]);
-	useEffect(() => {
-		if (layout !== "auto" || settled.requested === priorityOrder) return;
-		if (!settled.order || !priorityOrder) {
-			setSettled({ requested: priorityOrder, order: priorityOrder });
-			return;
-		}
-		const timer = window.setTimeout(() => {
-			const current = tilesRef.current;
-			const ids = current.map((t) => t.task.id);
-			const priority = new Map(priorityOrder.split(" ").map((id, i) => [id, i]));
-			// The selected tile on the page in view keeps its slot, like a pin.
-			const held = holdMcTile(
-				pinsRef.current,
-				ids,
-				highlightRef.current,
-				pageRef.current,
-				pageSizeRef.current,
-			);
-			const next = orderMcTiles(current, held, priority).map((t) => t.task.id);
-			const stable = stabilizeMcPages(next, ids, pageSizeRef.current);
-			setSettled({ requested: priorityOrder, order: stable.join(" ") });
-		}, MC_REORDER_DELAY_MS);
-		return () => window.clearTimeout(timer);
-	}, [priorityOrder, settled, layout]);
-	const priorityRank = useMemo(
-		() => new Map((settled.order || priorityOrder).split(" ").map((id, i) => [id, i])),
-		[settled.order, priorityOrder],
-	);
-	const tiles = useMemo(() => {
-		if (layout !== "auto") return freshTiles;
-		if (dragOrder) {
-			// Keep drop targets steady while the pointer is holding a tile.
-			const rank = new Map(dragOrder.map((id, i) => [id, i]));
-			return [...freshTiles].sort(
-				(a, b) => (rank.get(a.task.id) ?? Infinity) - (rank.get(b.task.id) ?? Infinity),
-			);
-		}
-		return orderMcTiles(freshTiles, pins, priorityRank);
-	}, [freshTiles, layout, pins, dragOrder, priorityRank]);
 	const onPinsChangeRef = useRef(onPinsChange);
 	onPinsChangeRef.current = onPinsChange;
 	const pendingFocusRef = useRef<string | null>(null);
@@ -4956,8 +4883,6 @@ export function MissionControl({
 	);
 	const tasksRef = useRef(tasks);
 	tasksRef.current = tasks;
-	const tilesRef = useRef(tiles);
-	tilesRef.current = tiles;
 
 	// Auto shapes each page to the grid's size, so the grid measures itself:
 	// once before the first paint, so no terminal mounts at a size Auto is
@@ -4993,18 +4918,44 @@ export function MissionControl({
 	}, []);
 
 	// Pages instead of a scroll area: each layout shows a fixed number of tiles
-	// at once (Auto, as many as its grid fits), and the rest live on further
-	// pages. "In view" is then a crisp set — exactly what the reorder-skip
-	// below needs.
+	// at once (Auto, as many as its grid fits), and the rest live on further pages.
 	const [page, setPage] = useState(0);
 	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
-	const pageCount = Math.max(1, Math.ceil(tiles.length / pageSize));
+	const pageCount = Math.max(1, Math.ceil(freshTiles.length / pageSize));
 	// Clamp in-render (sessions can die, the layout can change page size) so a
 	// stale page never shows an empty grid, then sync the state.
 	const clampedPage = Math.min(page, pageCount - 1);
 	useEffect(() => {
 		if (page !== clampedPage) setPage(clampedPage);
 	}, [page, clampedPage]);
+	// Capture the committed slots so a sidebar change can hold the terminal
+	// selected on this page. Refresh and switching layouts start a fresh order.
+	const previousGrid = useRef({ ids: [] as string[], layout, syncSeq });
+	const tiles = useMemo(() => {
+		if (layout !== "auto") return freshTiles;
+		if (dragOrder) return orderMcTiles(freshTiles, {}, dragOrder);
+		const prev = previousGrid.current;
+		const held =
+			prev.layout === layout && prev.syncSeq === syncSeq
+				? holdMcTile(pins, prev.ids, highlightId, clampedPage, pageSize)
+				: pins;
+		return orderMcTiles(freshTiles, held, sidebarOrder);
+	}, [
+		freshTiles,
+		layout,
+		dragOrder,
+		syncSeq,
+		pins,
+		highlightId,
+		clampedPage,
+		pageSize,
+		sidebarOrder,
+	]);
+	useLayoutEffect(() => {
+		previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq };
+	}, [tiles, layout, syncSeq]);
+	const tilesRef = useRef(tiles);
+	tilesRef.current = tiles;
 	const pageRef = useRef(clampedPage);
 	pageRef.current = clampedPage;
 	const pageSizeRef = useRef(pageSize);
@@ -5037,9 +4988,7 @@ export function MissionControl({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [flip]);
 
-	// The base order for fixed layouts. Auto derives priority from live tasks
-	// above instead. `order` is read only when we land here
-	// and when Sync is pressed; between those, tiles hold their slots however
+	// The base order for fixed layouts. Read on mount and when Sync is pressed; between those, tiles hold their slots however
 	// the sidebar shuffles (agents finishing, statuses changing), so the tile
 	// you are reaching for is the one you get. Tasks not in the rank sort last.
 	const [rank, setRank] = useState(() => new Map(order.map((id, i) => [id, i])));
@@ -5123,7 +5072,10 @@ export function MissionControl({
 	// first. It could only cost: listForTask is routed per task, so for box-owned
 	// tasks every pass was one SSH round-trip PER TASK, and the old 2.5s tick issued
 	// them in a serial await chain that could outlast its own interval.
-	const taskIds = tasks.map((t) => t.id).join(" ");
+	const taskIds = tasks
+		.map((t) => t.id)
+		.sort()
+		.join(" ");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: membership changes must refetch sessions, independently of the event subscription's stable refs.
 	useEffect(() => {
 		let cancelled = false;

@@ -3,8 +3,7 @@
 // Ordering is not here: it predates the menu and keeps its own stored key,
 // `ateam.taskSort`, so the order someone already picked carries over.
 //
-// The view only ever changes the sidebar. Mission Control keeps its own tile
-// order and takes the sidebar's only when its Sync button is pressed.
+// Mission Control follows this order in Auto and on an explicit fixed-layout sync.
 //
 // Pure + unit-tested (see sidebar-view.test.ts).
 import type { KanbanColumn, PrState, TaskDTO } from "./index";
@@ -140,6 +139,15 @@ export interface TaskGroup {
 	key: string;
 	label: string;
 	tasks: TaskDTO[];
+}
+
+/** Live tile candidates in sidebar order, with filtered-out tasks at the end. */
+export function sidebarTileOrder(groups: TaskGroup[], ordered: TaskDTO[]): string[] {
+	const shown = groups.flatMap((g) => g.tasks);
+	const seen = new Set(shown.map((t) => t.id));
+	return [...shown, ...ordered.filter((t) => !seen.has(t.id))]
+		.filter((t) => t.archivedAt == null)
+		.map((t) => t.id);
 }
 
 type UpdatedBucket = "today" | "yesterday" | "week" | "older";
