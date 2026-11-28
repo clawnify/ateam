@@ -148,7 +148,7 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 						/>
 					</span>
 				</div>
-				{rows.length > 1 ? <CrossBox confirm={confirm} /> : null}
+				<CrossBox confirm={confirm} canEnable={rows.length > 1} />
 				{rows.length > 0 ? <MacLink confirm={confirm} /> : null}
 				{rows.length + pending.length > 0 ? (
 					<ul className="box-list">

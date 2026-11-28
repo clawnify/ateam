@@ -1,12 +1,10 @@
 import type { McPins } from "@ateam/protocol";
 
 export {
-	byMcPriority,
 	holdMcTile,
 	orderMcTiles,
 	pinMcArrival,
 	pinMcSwap,
-	stabilizeMcPages,
 	undoMcPins,
 	type McPins,
 } from "@ateam/protocol";

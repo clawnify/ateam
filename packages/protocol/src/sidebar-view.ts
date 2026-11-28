@@ -3,8 +3,7 @@
 // Ordering is not here: it predates the menu and keeps its own stored key,
 // `ateam.taskSort`, so the order someone already picked carries over.
 //
-// The view only ever changes the sidebar. Mission Control keeps its own tile
-// order and takes the sidebar's only when its Sync button is pressed.
+// Mission Control follows this order in Auto and on an explicit fixed-layout sync.
 //
 // Pure + unit-tested (see sidebar-view.test.ts).
 import type { KanbanColumn, PrState, TaskDTO } from "./index";
@@ -18,9 +17,7 @@ export type PrKey = PrState | "none";
 
 export interface SidebarView {
 	grouping: TaskGrouping;
-	/** The grouping while the sidebar lists every project. It is its own, so
-	 *  All opens grouped by project and a pick there leaves one project's list
-	 *  as it was. The filters are shared. */
+	/** All projects remembers its own grouping. The filters are shared. */
 	allGrouping: TaskGrouping;
 	/** Unticked filter values. Stored as what is hidden rather than what is
 	 *  shown, so a value that appears later (a box added next week) shows. */
@@ -35,7 +32,7 @@ export interface SidebarView {
 
 export const DEFAULT_VIEW: SidebarView = {
 	grouping: "none",
-	allGrouping: "project",
+	allGrouping: "none",
 	hiddenStatus: [],
 	hiddenPr: [],
 	hiddenMachines: [],
@@ -77,8 +74,8 @@ export function parseView(raw: string | null): SidebarView {
 	const grouping = (g: unknown, fallback: TaskGrouping): TaskGrouping =>
 		GROUPINGS.includes(g as TaskGrouping) ? (g as TaskGrouping) : fallback;
 	return {
-		grouping: grouping(o.grouping, "none"),
-		allGrouping: grouping(o.allGrouping, "project"),
+		grouping: grouping(o.grouping, DEFAULT_VIEW.grouping),
+		allGrouping: grouping(o.allGrouping, DEFAULT_VIEW.allGrouping),
 		hiddenStatus: list(o.hiddenStatus).filter(
 			(s): s is KanbanColumn => typeof s === "string" && s in STATUS_RANK,
 		),
@@ -140,6 +137,15 @@ export interface TaskGroup {
 	key: string;
 	label: string;
 	tasks: TaskDTO[];
+}
+
+/** Live tile candidates in sidebar order, with filtered-out tasks at the end. */
+export function sidebarTileOrder(groups: TaskGroup[], ordered: TaskDTO[]): string[] {
+	const shown = groups.flatMap((g) => g.tasks);
+	const seen = new Set(shown.map((t) => t.id));
+	return [...shown, ...ordered.filter((t) => !seen.has(t.id))]
+		.filter((t) => t.archivedAt == null)
+		.map((t) => t.id);
 }
 
 type UpdatedBucket = "today" | "yesterday" | "week" | "older";

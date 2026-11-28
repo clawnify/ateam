@@ -133,6 +133,8 @@ export interface QuestionChoice {
 }
 
 export interface GitStatusSnapshot {
+	/** HEAD has a commit outside the base branch. Absent on older snapshots or unknown bases. */
+	hasBranchCommits?: boolean;
 	ahead: number;
 	behind: number;
 	dirty: number;
@@ -349,6 +351,7 @@ export const settings = sqliteTable("settings", {
 		mode: "boolean",
 	}).default(true),
 	hookPort: integer("hook_port"),
+	installationId: text("installation_id"),
 	terminalFontFamily: text("terminal_font_family"),
 	terminalFontSize: integer("terminal_font_size"),
 	notificationsMuted: integer("notifications_muted", { mode: "boolean" }),

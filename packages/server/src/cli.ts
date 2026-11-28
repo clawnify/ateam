@@ -238,8 +238,11 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	});
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
-		methods: [CH.linksList, CH.linksSet],
-		handle: async (method, args) => (method === CH.linksSet ? links.set(args[0]) : links.status()),
+		methods: [CH.linksList, CH.linksSet, CH.linksRemove],
+		handle: async (method, args) => {
+			if (method === CH.linksRemove) return links.remove(args[0]);
+			return method === CH.linksSet ? links.set(args[0]) : links.status();
+		},
 		subscribe: () => () => {},
 	};
 	// This box's own proxy (proxy/index.ts): Chrome's policy and the forwarder are
