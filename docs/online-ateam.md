@@ -605,7 +605,8 @@ every box this Mac holds to every other one:
   as your own words, and it can't answer an agent's question for you: answer those from
   your Mac or your phone, which reach every box.
 - **Pairing grants board reads and messaging.** Sharing the signed-in browser or
-  granting input on the whole desktop requires a separate grant on the host (v42).
+  granting input on the whole desktop requires a separate grant on the host.
+  Both boxes must support browser sharing for the host to appear in Settings.
   Terminal and git RPCs remain restricted to full clients.
 - **Each link is a pairing** of kind "box" on the box it reaches, listed under
   **Access** there. Unpair it to cut that link; turning this off and on again sets it up
