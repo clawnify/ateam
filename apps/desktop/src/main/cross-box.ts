@@ -19,7 +19,7 @@ import {
 	pairingClient,
 	withTimeout,
 } from "@ateam/protocol";
-import { crossBoxChoice, updateSettings } from "@ateam/server";
+import { crossBoxChoice, readSettings, updateSettings } from "@ateam/server";
 import type { CrossBoxStatusDTO } from "../shared/host";
 import { type BoardLinkRemoval, CrossBoxCleanup, linkKey } from "./cross-box-cleanup";
 import { type CrossBoxBox, linkUrlOf, planLinks } from "./cross-box-plan";
@@ -284,6 +284,9 @@ export function startCrossBox(host: Host, db: AteamDb, log: (line: string) => vo
 
 	function set(on: boolean): Promise<CrossBoxStatusDTO> {
 		const applied = enqueue(async () => {
+			const pair = readSettings().settings.client.leadPair;
+			if (!on && pair && !pair.mac)
+				throw new Error("Remove the Lead fallback before disconnecting the two Lead boxes.");
 			if (on && crossBoxChoice() === false) cleanup.disable();
 			const boxes = held();
 			const current = on ? null : await currentLinks(boxes);

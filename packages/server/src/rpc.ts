@@ -7,6 +7,7 @@ import { errorMessage } from "@ateam/git-core";
 import {
 	CH,
 	type ClientFrame,
+	LEAD_ROLE,
 	NEEDS_PAIRING,
 	type PairingState,
 	type ProviderReport,
@@ -40,6 +41,7 @@ const BOX_EVENTS: readonly (keyof EngineEventMap)[] = ["taskUpdated", "taskRemov
  *  agent's question, which can approve a permission prompt: a box that is
  *  compromised must not speak, or approve, as the user on the boxes it links to. */
 const BOX_METHODS = new Set<string>([
+	LEAD_ROLE.authority,
 	CH.systemHello,
 	CH.projectsList,
 	CH.tasksList,
@@ -199,6 +201,7 @@ export function serveRpc(
 	extensions: readonly RpcExtension[] = [],
 	opts: ServeOptions = {},
 ): () => void {
+	const supportsLeadRole = extensions.some((ext) => ext.methods.includes(LEAD_ROLE.status));
 	const forward = (event: string) => (payload: unknown) =>
 		transport.send({ t: "evt", event, payload });
 	const unsubscribe: (() => void)[] = [];
@@ -327,6 +330,7 @@ export function serveRpc(
 			})) as SystemInfo;
 			return {
 				...info,
+				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
 				...(installationId && admitted && !link ? { installationId } : {}),
 				...(guard ? { pairing: state() } : {}),
 				...(opts.wsAddr !== undefined ? { wsAddr: opts.wsAddr } : {}),

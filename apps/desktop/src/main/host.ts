@@ -287,6 +287,7 @@ export interface BoxLink {
 	/** A stable witness for this engine, when the handshake supplied one. */
 	identity?: string;
 	rpc: RpcClient;
+	supportsLeadRole?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
@@ -704,6 +705,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		if (updates.get(alias)) clearUpdate(alias);
 		links.set(alias, {
 			rpc,
+			supportsLeadRole: info.supportsLeadRole,
 			version: info.protocolVersion,
 			identity: info.installationId ?? info.pairing?.device,
 			wsAddr: info.wsAddr ?? null,
@@ -1035,6 +1037,9 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	}
 
 	function forget(alias: string): void {
+		const pair = readSettings().settings.client.leadPair;
+		if (pair && (pair.fallback === alias || (!pair.mac && pair.main === alias)))
+			throw new Error("Remove the Lead fallback before forgetting a machine in the pair.");
 		clearUpdate(alias);
 		parked.delete(alias);
 		cancelReconnect(alias);

@@ -102,6 +102,8 @@ export function Composer({
 	busy,
 	onSubmit,
 	lead,
+	leadNotice,
+	leadChatKey,
 	onLeadSent,
 	switchFaded = false,
 	snack,
@@ -119,6 +121,8 @@ export function Composer({
 	onSubmit: (input: ComposerSubmit) => Promise<string | null>;
 	/** The box's own Lead. Absent when it has none: no switch, it starts tasks. */
 	lead?: LeadClient;
+	leadNotice?: string;
+	leadChatKey?: string | null;
 	/** A message went to the Lead (`open`: show the chat). */
 	onLeadSent?: (open: boolean) => void;
 	/** The list under the floating switch is scrolling: it fades out of the way. */
@@ -138,7 +142,7 @@ export function Composer({
 	const yolo = preferences.auto;
 	// One field, two roles: the agent's first instruction (normal), or the task
 	// name (agent mode, which drives its own interactive board with no prompt).
-	const [text, setText] = useState("");
+
 	const [effort, setEffort] = useState<Effort | null>(null);
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
@@ -156,7 +160,8 @@ export function Composer({
 		setTargetState(t);
 		void saveComposerTarget(t);
 	};
-	const toLead = target === "lead" && lead !== undefined;
+	const offersLead = !!lead || !!leadNotice;
+	const toLead = target === "lead" && offersLead;
 	// The composer may only be mounting now (the ask came from over a terminal), so
 	// what was already answered is kept outside it. Not saved as the remembered target.
 	const inputRef = useRef<TextInput>(null);
@@ -175,16 +180,35 @@ export function Composer({
 		}).start();
 	}, [switchFaded, switchOpacity]);
 	const [leadAuto, toggleLeadAuto] = useLeadAuto(lead, toLead);
-	const [files, setFiles] = useState<PickedFile[]>([]);
+	// Keep an unfinished Lead message with its machine across automatic switches.
+	const [drafts, setDrafts] = useState<Record<string, { text: string; files: PickedFile[] }>>({});
+	const key = toLead ? `lead:${leadChatKey ?? ""}` : "task";
+	const { text, files } = drafts[key] ?? { text: "", files: [] };
+	const setText = (value: string | ((text: string) => string)) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, text: typeof value === "string" ? value : value(current.text) },
+			};
+		});
+	const setFiles = (value: PickedFile[] | ((files: PickedFile[]) => PickedFile[])) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, files: Array.isArray(value) ? value : value(current.files) },
+			};
+		});
 	const [note, setNote] = useState<string | null>(null);
 	const [sending, setSending] = useState(false);
 	// Agent mode starts the tool's own board with no prompt to hang files on.
-	const canAttach = toLead || !agentMode;
+	const canAttach = toLead ? !!lead : !agentMode;
 
 	// Always need something: a prompt (normal) or a task name (agent mode). The
 	// Lead also takes files alone.
 	const canSubmit = toLead
-		? !sending && (text.trim().length > 0 || files.length > 0)
+		? !!lead && !sending && (text.trim().length > 0 || files.length > 0)
 		: !busy && text.trim().length > 0;
 
 	const attach = async () => {
@@ -302,7 +326,7 @@ export function Composer({
 	return (
 		// With the switch, the composer reaches FLOAT up over the content above,
 		// where the switch floats centred; only the switch and the panel take touches.
-		<View pointerEvents="box-none" style={lead ? styles.floatRoot : undefined}>
+		<View pointerEvents="box-none" style={offersLead ? styles.floatRoot : undefined}>
 			{/* Above the switch (or the panel, with no Lead), over the bottom of the
 			    board. It hangs off a zero-height anchor ahead of both rather than off
 			    the panel with bottom: "100%": that percentage resolves against the
@@ -321,7 +345,7 @@ export function Composer({
 					</View>
 				</View>
 			) : null}
-			{lead ? (
+			{offersLead ? (
 				<Animated.View
 					pointerEvents={switchFaded ? "none" : "box-none"}
 					// On glass the pill dissolves its glass and only its contents fade
@@ -361,6 +385,7 @@ export function Composer({
 			) : null}
 			<View style={[styles.wrap, keyboardUp && styles.wrapKeyboard]}>
 				<View style={styles.inner}>
+					{toLead && leadNotice ? <Text style={styles.note}>{leadNotice}</Text> : null}
 					{note ? <Text style={styles.note}>{note}</Text> : null}
 					<AttachmentStrip
 						style={styles.strip}
@@ -380,7 +405,7 @@ export function Composer({
 						value={text}
 						onChangeText={setText}
 						multiline={toLead || !agentMode}
-						editable={toLead || !busy}
+						editable={toLead ? !!lead : !busy}
 					/>
 					{/* On its own line: a box's name (often its address) doesn't fit beside the tools. */}
 					{!toLead && runOn && runOnLabel ? (
@@ -414,7 +439,7 @@ export function Composer({
 						>
 							<Feather name="paperclip" size={16} color={C.muted} />
 						</Pressable>
-						{toLead && (
+						{toLead && lead && (
 							// The Lead's own ⚡: Claude's auto mode for the box's Lead, kept
 							// across conversations (the chat has the same switch).
 							<Pressable

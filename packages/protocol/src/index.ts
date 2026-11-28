@@ -892,6 +892,7 @@ export interface ClientSettings {
 	 * forgotten.
 	 */
 	leadBox: string | null;
+	leadPair?: import("./lead-role").LeadPair | null;
 	/**
 	 * Whether the boxes this Mac holds reach each other (cross-box, v30): each
 	 * pair gets a link, a pairing of kind "box", that reads the board and sends
@@ -1199,6 +1200,8 @@ export interface SystemInfo {
 	/** Identifies this engine database across routes and restarts (v42). */
 	installationId?: string | null;
 	protocolVersion: number;
+	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
+	supportsLeadRole?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1957,6 +1960,7 @@ export {
 	LeadCall,
 	UNDO_MS,
 } from "./lead-call";
+export * from "./lead-role";
 export * from "./lead-view";
 // Box providers as data: what a client asks the user for to wake a sleeping box.
 export {

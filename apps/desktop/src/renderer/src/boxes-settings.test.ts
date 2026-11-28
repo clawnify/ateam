@@ -51,6 +51,14 @@ describe("boxRows", () => {
 		expect(engineLabel(rows[0] as never)).toBe("engine 0.1.80, up to date");
 	});
 
+	it("offers a fallback only when the connected engine advertises shared Lead roles", () => {
+		const plain = held("box", 42);
+		const capable = { ...plain, info: { ...plain.info, supportsLeadRole: true as const } };
+		for (const device of [plain, capable]) {
+			expect(boxRows([conn({})], [device], {}, app)[0]?.supportsLeadRole).toBe(device === capable);
+		}
+	});
+
 	it("names a provider box by its machine and says how it's reached", () => {
 		expect(rows[1]).toMatchObject({
 			title: "my-sprite",
