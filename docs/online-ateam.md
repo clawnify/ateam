@@ -301,7 +301,7 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
 - [TaskWindow](https://github.com/clawnify/TaskWindow) in that Chrome, its
   extension force-installed by policy and paired with its daemon automatically,
   registered as the `taskwindow` MCP server when Ateam launches Claude Code, Codex,
-  or OpenCode, including agents installed later. Resume or relaunch an existing
+  OpenCode, or Antigravity, including agents installed later. Resume or relaunch an existing
   session to pick up newly installed browser tools. These are the same tools as
   the TaskWindow extension on a laptop.
 - noVNC on port 6080, so you can watch the desktop and take over for a login, a
@@ -674,6 +674,7 @@ The connection menu surfaces the real error inline. Common ones:
 | **The same repo shows twice** on the board | Two copies of one repo merge into a single card by their GitHub `owner/name`, read from each clone's `origin` URL. A clone with no `origin` has no identity to match on, so it stays its own card: that is what you get when a folder is created with **New project** on the phone and the repo is cloned into it afterwards. Add the remote where it's missing (`git -C <repo> remote add origin <url>`) and the rows merge on the next board load. A box also has to be running a server new enough to repair its own rows, so update the box if its copy still shows separately. |
 | Board is empty after connecting | The box has no registered projects yet — add one from the box's filesystem via **Add project** (or register a repo path on the box). |
 | Agents run but commits fail | The box has no git identity — `git config --global user.name/user.email` (step 0). |
+| Antigravity says the board tools are unavailable on its first turn | Ask it to retry in the same tab. Antigravity CLI 1.5.19 can finish loading the worktree plugin after the first prompt. If the CLI asks for permission to call the tool, approve that call in the terminal. |
 | The agent picker is empty | The agent CLI isn't on the box's **login** PATH: `ssh <box> "bash -lc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |

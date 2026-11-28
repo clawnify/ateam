@@ -137,6 +137,7 @@ export function installAndSignIn(a: InstallableAgent): string {
 export const AGENT_CHOICES: { slug: string; label: string; agents: InstallableAgent[] }[] = [
 	{ slug: "claude", label: "Claude Code", agents: ["claude"] },
 	{ slug: "codex", label: "Codex", agents: ["codex"] },
+	{ slug: "antigravity", label: "Antigravity", agents: ["antigravity"] },
 	{ slug: "both", label: "Claude Code and Codex", agents: ["claude", "codex"] },
 	{ slug: "none", label: "None, I'll install one", agents: [] },
 ];

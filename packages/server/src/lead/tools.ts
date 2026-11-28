@@ -10,6 +10,7 @@
 // an agent's propose_task, packages/server/src/proposals.ts). A task is a new
 // worktree and a running agent, a loop spends tokens on a schedule, and the
 // Lead acts on text it read from tasks and the web.
+import { AGENTS } from "@ateam/agents";
 import { isBranchForName } from "@ateam/git-core";
 import {
 	byLatestActivity,
@@ -136,7 +137,7 @@ const proposalFields = (w: Words, scoped: boolean) =>
 		},
 		agent: {
 			type: "string",
-			enum: ["claude", "codex", "opencode"],
+			enum: AGENTS.map((agent) => agent.id),
 			description: "Which coding agent. Leave it out for the user's default.",
 		},
 		yolo: {

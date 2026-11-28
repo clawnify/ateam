@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repo } from "@ateam/db";
@@ -86,7 +86,7 @@ describe("createSessionInCallerTask", () => {
 		expect(live.has(callerTerminalId)).toBe(true);
 	});
 
-	for (const agent of ["claude", "codex", "opencode"]) {
+	for (const agent of ["claude", "codex", "opencode", "antigravity"]) {
 		it(`starts a fresh ${agent} conversation with its prompt and own MCP identity`, async () => {
 			const opened = await create(agent, "review this task's diff");
 			const launch = spawned[0]!;
@@ -104,6 +104,14 @@ describe("createSessionInCallerTask", () => {
 				expect(command).toContain("mcp__ateam_board__create_session");
 			} else if (agent === "codex") {
 				expect(command).toContain("mcp_servers.ateam_board.tools.create_session.approval_mode");
+			} else if (agent === "antigravity") {
+				const plugin = join(scratch, ".agents", "plugins", "ateam-board", "mcp_config.json");
+				expect(readFileSync(plugin, "utf8")).not.toContain(launch.env.ATEAM_TERMINAL_TOKEN!);
+				const config = JSON.parse(launch.env.ATEAM_MCP_CONFIG!);
+				expect(config.ateam_board.headers).toEqual({
+					"x-ateam-terminal-id": opened.terminalId,
+					"x-ateam-terminal-token": launch.env.ATEAM_TERMINAL_TOKEN,
+				});
 			} else {
 				expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!).mcp.ateam_board).toBeTruthy();
 			}
