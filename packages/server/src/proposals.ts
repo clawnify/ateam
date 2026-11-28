@@ -27,7 +27,9 @@
  * Several can be pending (an agent splitting work proposes a few follow-ups),
  * oldest first. While any is, the card is held in Needs You (repo.updateTask).
  */
+
 import { randomUUID } from "node:crypto";
+import { AGENTS, getAgent } from "@ateam/agents";
 import { type AteamDb, type ProposalOutcome, repo, type Task, type TaskProposal } from "@ateam/db";
 
 export const MAX_NAME = 60;
@@ -41,7 +43,6 @@ export const MAX_PENDING = 5;
 export const MAX_OUTCOMES = 20;
 /** The longest loop interval: a month. */
 export const MAX_EVERY_MINUTES = 30 * 24 * 60;
-const AGENTS = new Set(["claude", "codex", "opencode"]);
 
 /** What propose_task / propose_loop hand over: the model's arguments, not yet trusted. */
 export interface ProposeRequest {
@@ -85,8 +86,8 @@ export function validateProposal(req: Omit<ProposeRequest, "taskId">): Verdict {
 			reason: `the reason is over ${MAX_REASON} characters; say it in a line or two`,
 		};
 	const agent = text(req.agent);
-	if (agent && !AGENTS.has(agent))
-		return { ok: false, reason: `agent is one of ${[...AGENTS].join(", ")}` };
+	if (agent && !getAgent(agent))
+		return { ok: false, reason: `agent is one of ${AGENTS.map((a) => a.id).join(", ")}` };
 
 	const proposal: Omit<TaskProposal, "id" | "proposedAt"> = {
 		kind: req.kind,

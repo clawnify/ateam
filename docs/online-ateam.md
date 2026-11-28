@@ -301,7 +301,7 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
 - [TaskWindow](https://github.com/clawnify/TaskWindow) in that Chrome, its
   extension force-installed by policy and paired with its daemon automatically,
   registered as the `taskwindow` MCP server when Ateam launches Claude Code, Codex,
-  or OpenCode, including agents installed later. Resume or relaunch an existing
+  OpenCode, or Antigravity, including agents installed later. Resume or relaunch an existing
   session to pick up newly installed browser tools. These are the same tools as
   the TaskWindow extension on a laptop.
 - noVNC on port 6080, so you can watch the desktop and take over for a login, a
