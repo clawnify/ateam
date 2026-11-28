@@ -492,49 +492,52 @@ export async function typedCommands(
 
 // ---- this session: what was sent in the terminal's own conversation ----
 
-/** Transcript path per agent conversation id, found once: it never moves. */
-const transcriptPaths = new Map<string, string>();
+const claudeTranscriptPaths = new Map<string, string>();
+const codexRolloutName = /^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([^_]+)(?:_([^_]+))?\.jsonl$/;
 
-/**
- * Where the agent writes this conversation: Claude Code at
- * ~/.claude/projects/<dir>/<id>.jsonl (the dir is found by looking, not by
- * re-deriving Claude's undocumented cwd slug), Codex at
- * sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl, newest days first. OpenCode
- * keeps its sessions in SQLite under an id Ateam is never told, so none.
- */
-async function findTranscript(
+async function findTranscripts(
 	agentId: string,
 	sessionId: string,
 	home: string,
 	env: NodeJS.ProcessEnv,
-): Promise<string | null> {
-	const key = `${agentId}:${sessionId}`;
-	const known = transcriptPaths.get(key);
-	if (known && existsSync(known)) return known;
-	let found: string | null = null;
+): Promise<string[]> {
 	if (agentId === "claude") {
 		const root = join(home, ".claude", "projects");
+		const key = join(root, sessionId);
+		const known = claudeTranscriptPaths.get(key);
+		if (known && existsSync(known)) return [known];
 		for (const dir of await entries(root)) {
 			const p = join(root, dir, `${sessionId}.jsonl`);
 			if (existsSync(p)) {
-				found = p;
-				break;
+				claudeTranscriptPaths.set(key, p);
+				return [p];
 			}
 		}
-	} else if (agentId === "codex") {
-		const root = join(env.CODEX_HOME || join(home, ".codex"), "sessions");
-		const desc = async (d: string) => (await entries(d)).sort().reverse();
-		search: for (const y of await desc(root))
-			for (const m of await desc(join(root, y)))
-				for (const d of await desc(join(root, y, m)))
-					for (const f of await entries(join(root, y, m, d)))
-						if (f.endsWith(`-${sessionId}.jsonl`)) {
-							found = join(root, y, m, d, f);
-							break search;
-						}
 	}
-	if (found) transcriptPaths.set(key, found);
-	return found;
+	if (agentId !== "codex") return [];
+
+	// Codex can continue a conversation in rollout-<time>-<id>_<part>.jsonl.
+	// Recheck the names on refresh: another part can appear while the toolbar
+	// is open. Once the original's day is covered there are no earlier parts.
+	const root = join(env.CODEX_HOME || join(home, ".codex"), "sessions");
+	const desc = async (d: string) => (await entries(d)).sort().reverse();
+	const paths: string[] = [];
+	for (const y of await desc(root)) {
+		for (const m of await desc(join(root, y))) {
+			for (const d of await desc(join(root, y, m))) {
+				const day = join(root, y, m, d);
+				let foundOriginal = false;
+				for (const file of await entries(day)) {
+					const match = codexRolloutName.exec(file);
+					if (match?.[1] !== sessionId) continue;
+					paths.push(join(day, file));
+					if (!match[2]) foundOriginal = true;
+				}
+				if (foundOriginal) return paths;
+			}
+		}
+	}
+	return paths;
 }
 
 /** Commands counted so far per transcript, and how far it has been read. */
@@ -596,34 +599,47 @@ export async function sessionCommands(
 	sessionId: string,
 	opts: { home?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<Map<string, number>> {
-	const path = await findTranscript(
+	const paths = await findTranscripts(
 		agentId,
 		sessionId,
 		opts.home ?? homedir(),
 		opts.env ?? process.env,
 	);
-	if (!path) return new Map();
-	const size = (await stat(path).catch(() => null))?.size ?? 0;
-	let t = sessionTallies.get(path);
-	if (!t || size < t.size) t = { size: 0, rest: "", counts: new Map() };
-	if (size > t.size) {
-		const fh = await open(path, "r");
-		try {
-			const buf = Buffer.alloc(size - t.size);
-			await fh.read(buf, 0, buf.length, t.size);
-			const lines = (t.rest + buf.toString("utf8")).split("\n");
-			t.rest = lines.pop() ?? "";
-			for (const line of lines) {
-				for (const name of commandsInLine(agentId, line))
-					t.counts.set(name, (t.counts.get(name) ?? 0) + 1);
-			}
-			t.size = size;
-		} finally {
-			await fh.close();
-		}
+	const counts = new Map<string, number>();
+	for (const path of paths) {
+		const tally = await transcriptCommands(agentId, path);
+		for (const [name, n] of tally) counts.set(name, (counts.get(name) ?? 0) + n);
 	}
-	sessionTallies.set(path, t);
-	return t.counts;
+	return counts;
+}
+
+async function transcriptCommands(agentId: string, path: string): Promise<Map<string, number>> {
+	const size = (await stat(path).catch(() => null))?.size ?? 0;
+	if (!size) {
+		sessionTallies.delete(path);
+		return new Map();
+	}
+	const cached = sessionTallies.get(path);
+	if (cached?.size === size) return cached.counts;
+	const previous = cached && cached.size < size ? cached : undefined;
+	const offset = previous?.size ?? 0;
+	// Menu and toolbar refreshes can overlap. Each builds its own snapshot.
+	const counts = new Map(previous?.counts);
+	const fh = await open(path, "r");
+	try {
+		const buf = Buffer.alloc(size - offset);
+		const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+		const lines = ((previous?.rest ?? "") + buf.toString("utf8", 0, bytesRead)).split("\n");
+		const rest = lines.pop() ?? "";
+		for (const line of lines) {
+			for (const name of commandsInLine(agentId, line))
+				counts.set(name, (counts.get(name) ?? 0) + 1);
+		}
+		sessionTallies.set(path, { size: offset + bytesRead, rest, counts });
+	} finally {
+		await fh.close();
+	}
+	return counts;
 }
 
 const PREFIX: Record<string, string> = { claude: "/", codex: "$", opencode: "/" };
