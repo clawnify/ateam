@@ -426,14 +426,14 @@ export function App() {
 	// layout. Mission Control's 3x2 grid used to tuck it away for wider tiles;
 	// the sidebar vanishing on its own cost more than the extra columns gave.
 	const [rail, setRail] = useState(() => localStorage.getItem("ateam.sidebarRail") === "1");
-	const [sidebarNow, setSidebarNow] = useState(Date.now);
+	const [activityNow, setActivityNow] = useState(Date.now);
 	useEffect(() => {
-		if (allProjects || rail || tasksCollapsed) return;
-		const tick = () => setSidebarNow(Date.now());
+		if (allProjects || (view !== "board" && (rail || tasksCollapsed))) return;
+		const tick = () => setActivityNow(Date.now());
 		tick();
 		const timer = window.setInterval(tick, 60_000);
 		return () => window.clearInterval(timer);
-	}, [allProjects, rail, tasksCollapsed]);
+	}, [allProjects, rail, tasksCollapsed, view]);
 	const toggleRail = () => {
 		setRail((r) => {
 			localStorage.setItem("ateam.sidebarRail", r ? "0" : "1");
@@ -2186,7 +2186,7 @@ export function App() {
 													<TaskRow
 														task={t}
 														machine={machineOf(t)}
-														now={sidebarNow}
+														now={activityNow}
 														project={allProjects ? cardByProject.get(t.projectId) : undefined}
 														offline={offlineAliasOf(t) !== null}
 														selected={t.id === sidebarSelectedId}
@@ -2630,20 +2630,16 @@ export function App() {
 									setSelectedTaskId(null);
 									setSelectedIssue(null);
 								}}
-								// Badge a card only when it runs on a box — Local is the default, so
-								// tagging it would be noise. Under All every card names its project
-								// first. `null` = no badge.
-								originLabel={(t) => {
-									const a = originOf(t.projectId);
-									const project = allProjects ? cardByProject.get(t.projectId)?.name : undefined;
-									if (!a) return project ?? null;
-									const box = offlineAliasOf(t)
-										? `${boxNameOf(a)} · ${connections.find((c) => c.alias === a)?.asleep ? "asleep" : "offline"}`
-										: boxNameOf(a);
-									return project ? `${project} · ${box}` : box;
-								}}
+								projects={allProjects ? cardByProject : undefined}
+								now={activityNow}
 								machineOf={machineOf}
-								isOffline={(t) => offlineAliasOf(t) !== null}
+								offlineState={(t) => {
+									const alias = offlineAliasOf(t);
+									if (!alias) return null;
+									return connections.some((c) => c.alias === alias && c.asleep)
+										? "asleep"
+										: "out of reach";
+								}}
 							/>
 							{visibleIssue && (
 								<GithubIssuePanel
@@ -3240,6 +3236,41 @@ function TaskMark({ task }: { task: TaskDTO }) {
 	return <Icon className="ticon" size={14} strokeWidth={1.75} />;
 }
 
+function TaskMachineIcon({ machine }: { machine: Alias }) {
+	const name = useBoxName()(machine);
+	const Icon = machine === null ? Monitor : Server;
+	return <Icon size={12} strokeWidth={1.75} role="img" aria-label={name} />;
+}
+
+function TaskSubtitle({
+	task,
+	project,
+	now,
+}: {
+	task: TaskDTO;
+	project?: UnifiedProject;
+	now: number;
+}) {
+	if (project) {
+		const repo =
+			project.githubOwner && project.githubName
+				? `${project.githubOwner}/${project.githubName}`
+				: project.name;
+		return (
+			<span className="task-subtitle" title={repo}>
+				{repo}
+			</span>
+		);
+	}
+	if (task.lastEventAt == null) return null;
+	const age = relativeAge(task.lastEventAt, now);
+	return (
+		<span className="task-subtitle" title={new Date(task.lastEventAt).toLocaleString()}>
+			{age === "just now" ? age : `${age} ago`}
+		</span>
+	);
+}
+
 function TaskRow({
 	task: t,
 	machine,
@@ -3265,14 +3296,6 @@ function TaskRow({
 	onClick: () => void;
 	onDelete: () => void;
 }) {
-	const box = useBoxName()(machine);
-	const MachineIcon = machine === null ? Monitor : Server;
-	const repo =
-		project?.githubOwner && project.githubName
-			? `${project.githubOwner}/${project.githubName}`
-			: project?.name;
-	const age = project ? null : relativeAge(t.lastEventAt, now);
-	const subtitle = repo ?? (age && age !== "just now" ? `${age} ago` : age);
 	return (
 		<div className="tasknode-row">
 			<TaskPeek
@@ -3287,18 +3310,9 @@ function TaskRow({
 				>
 					<span className={`tname ${t.isUnread ? "unread-row" : ""}`}>{t.name}</span>
 					<TaskMark task={t} />
-					{subtitle && (
-						<span
-							className="row-subtitle"
-							title={
-								repo ?? (t.lastEventAt != null ? new Date(t.lastEventAt).toLocaleString() : undefined)
-							}
-						>
-							{subtitle}
-						</span>
-					)}
+					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
-						<MachineIcon size={12} strokeWidth={1.75} role="img" aria-label={box} />
+						<TaskMachineIcon machine={machine} />
 						{t.gitStatus?.hasBranchCommits && (
 							<span
 								className="row-commits"
@@ -3421,9 +3435,10 @@ function Board({
 	pulseId,
 	onSelect,
 	onDeselect,
-	originLabel,
+	projects,
+	now,
 	machineOf,
-	isOffline,
+	offlineState,
 }: {
 	tasks: TaskDTO[];
 	issues: GithubIssueDTO[];
@@ -3436,12 +3451,12 @@ function Board({
 	pulseId: string | null;
 	onSelect: (id: string) => void;
 	onDeselect: () => void;
-	/** Engine badge for a task (e.g. a box alias), or null to show none (Local). */
-	originLabel: (t: TaskDTO) => string | null;
+	projects?: ReadonlyMap<string, UnifiedProject>;
+	now: number;
 	/** The machine a task runs on (null: this Mac), for its peek. */
 	machineOf: (t: TaskDTO) => Alias;
 	/** Its box isn't held: the card is its last-seen state, not a live one. */
-	isOffline: (t: TaskDTO) => boolean;
+	offlineState: (t: TaskDTO) => "asleep" | "out of reach" | null;
 }) {
 	// The side panel is sticky over the right edge of the board (the board keeps
 	// its full width rather than reflowing), so a selected card in a right-hand
@@ -3498,10 +3513,16 @@ function Board({
 								</>
 							)}
 							{items.map((t) => {
-								const glyphs = taskGlyphs(t);
+								const machine = machineOf(t);
+								const offline = offlineState(t);
 								const isSelected = t.id === selectedId;
 								return (
-									<TaskPeek task={t} machine={machineOf(t)} key={t.id}>
+									<TaskPeek
+										task={t}
+										machine={machine}
+										key={t.id}
+										note={offline ? `Its box is ${offline}. Open it to wake the box.` : undefined}
+									>
 										<motion.div
 											layout
 											transition={springy}
@@ -3510,34 +3531,20 @@ function Board({
 											// carrying the card to another column, or cards above it coming
 											// and going. Re-check from the card's final resting box.
 											onLayoutAnimationComplete={isSelected ? revealSelected : undefined}
-											className={`card ${isSelected ? "selected" : ""} ${isOffline(t) ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
+											className={`card ${isSelected ? "selected" : ""} ${offline ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
 											onClick={(e) => {
 												e.stopPropagation();
 												onSelect(t.id);
 											}}
 										>
-											{/* A stalled agent must not wear the live "running" ring — the card
-								    would contradict its own caption. */}
-											{t.agentStatus && (
-												<span
-													className={`ring ${t.triage.bucket === "stalled" ? "stalled" : t.agentStatus}`}
-												/>
-											)}
-											{/* No branch line: the branch is the name as a slug, so the card
-								    carries state instead and the branch lives in the open task. */}
-											<div className="name">
-												<span className="name-text">
-													{t.isUnread && (
-														<span className="unread" title="New since you last looked" />
-													)}
-													{t.name}
-												</span>
+											<div className={`name card-title ${t.isUnread ? "unread-row" : ""}`}>
+												{t.name}
 											</div>
-											{originLabel(t) && (
-												<span className="card-env muted" style={{ fontSize: 10 }}>
-													{originLabel(t)}
-												</span>
-											)}
+											<div className="card-context">
+												<TaskMark task={t} />
+												<TaskSubtitle task={t} project={projects?.get(t.projectId)} now={now} />
+												<TaskMachineIcon machine={machine} />
+											</div>
 											{/* Why this card is where it is — the triage verdict that until now
 								    was computed on every refresh and shown only to the MCP tool. */}
 											{/* Parked on an outside party: the wait IS why the card is where it
@@ -3552,6 +3559,10 @@ function Board({
 											</div>
 											<div className="meta">
 												<WorkSize task={t} files />
+												<span className="card-git">
+													<TriageGlyph triage={t.triage} />
+													{t.prNumber && <span>PR #{t.prNumber}</span>}
+												</span>
 												{t.issueUrl && (
 													<a
 														className="issue-link"
@@ -3563,24 +3574,11 @@ function Board({
 														Issue #{t.issueUrl.split("/").pop()}
 													</a>
 												)}
-												{t.prNumber && <span>PR #{t.prNumber}</span>}
 												{t.mergeStatus && (
 													<span className={`merge-status ${t.mergeStatus}`}>
 														{t.mergeStatus === "conflict" ? "merge conflict" : t.mergeStatus}
 													</span>
 												)}
-												{/* Age and agent icon share one right-aligned group: the icon used to
-									    be absolutely positioned and sat on top of the age label. */}
-												<span className="meta-end">
-													{relativeAge(t.lastEventAt, Date.now()) && (
-														<span className="age">{relativeAge(t.lastEventAt, Date.now())}</span>
-													)}
-													{glyphs.length > 0 && (
-														<span className="glyphs">
-															<SessionGlyphs ids={glyphs} size={15} />
-														</span>
-													)}
-												</span>
 											</div>
 										</motion.div>
 									</TaskPeek>
