@@ -52,6 +52,7 @@ import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
 import { boardToolsMissing, liveAgentIds, type Services, toTaskDTO } from "./services";
+import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import {
 	adoptReportedConversation,
 	createSessionInCallerTask,
@@ -81,6 +82,7 @@ import { WorktreeGuard } from "./worktree-guard";
 import { createWorktreeSweep, type WorktreeSweep } from "./worktree-sweep";
 
 export interface EngineOptions {
+	browserRoute?: BrowserRoute;
 	/** Where the SQLite db, hooks, and notify script live (app userData or ~/.ateam). */
 	dataDir: string;
 	/** Path to the built PTY daemon entry (out/main/daemon.js). */
@@ -464,6 +466,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	});
 
 	const services: Services = {
+		browserRoute: opts.browserRoute,
+		sharedBrowser: opts.browserRoute ? SharedBrowserHost.onBox(dataDir) : undefined,
 		db,
 		pty,
 		hooks,
@@ -567,6 +571,16 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		notify: (taskId) => sendTaskUpdated(taskId),
 		log: opts.log ?? ((line) => console.log(line)),
 	});
+	if (opts.browserRoute) {
+		const route = opts.browserRoute;
+		hooks.setBrowserRelay(async (terminalId, service, body) => {
+			const session = repo.getSessionByTerminal(db, terminalId);
+			const host = session && repo.getTask(db, session.taskId)?.browserHost;
+			if (!host || session.exitedAt != null)
+				throw new Error("This browser session is no longer active.");
+			return route.request(host, service, body);
+		});
+	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.

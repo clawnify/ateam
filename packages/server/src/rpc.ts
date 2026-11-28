@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "@ateam/git-core";
 import {
+	type BrowserAccess,
 	CH,
 	type ClientFrame,
 	NEEDS_PAIRING,
@@ -50,7 +51,7 @@ const BOX_METHODS = new Set<string>([
 ]);
 
 /** What a link from another box is told when it calls anything else. */
-export const BOX_REFUSED = "A link from another box may only read the board and send messages.";
+export const BOX_REFUSED = "This action is unavailable over a box link.";
 
 /** The server's view of a bidirectional, whole-frame message channel. */
 export interface ServerTransport {
@@ -67,10 +68,23 @@ export interface ServerTransport {
 export class LiveConnections {
 	private readonly conns = new Map<
 		string,
-		{ trusted: boolean; device: string | null; close: () => void }
+		{
+			trusted: boolean;
+			device: string | null;
+			close: () => void;
+			browserAccess?: (access: BrowserAccess | null) => void;
+		}
 	>();
-	add(id: string, trusted: boolean, close: () => void): void {
-		this.conns.set(id, { trusted, device: null, close });
+	add(
+		id: string,
+		trusted: boolean,
+		close: () => void,
+		browserAccess?: (access: BrowserAccess | null) => void,
+	): void {
+		this.conns.set(id, { trusted, device: null, close, browserAccess });
+	}
+	browserAccessChanged(device: string, access: BrowserAccess | null): void {
+		for (const c of this.conns.values()) if (c.device === device) c.browserAccess?.(access);
 	}
 	pair(id: string, device: string): void {
 		const c = this.conns.get(id);
@@ -141,6 +155,8 @@ export interface PairingGuard {
 	limiter: RedeemLimiter;
 	/** The cap on what each box link sends (absent: no cap, as in some tests). */
 	fromLinks?: LinkLimiter;
+	/** Recheck idle sleep immediately when the host starts sharing. */
+	onBrowserGrant?: () => void;
 }
 
 export interface ServeOptions {
@@ -166,6 +182,7 @@ export interface ServeOptions {
 const MAX_CONNECTION_FAILURES = 5;
 
 const PAIRING_METHODS = new Set<string>([
+	CH.sharedBrowserGrant,
 	CH.pairingStatus,
 	CH.pairingInvite,
 	CH.pairingRedeem,
@@ -234,7 +251,12 @@ export function serveRpc(
 		subscribeEngine();
 	};
 	if (admitted) subscribeEngine();
-	guard?.live.add(client, opts.trusted === true, () => transport.close?.());
+	guard?.live.add(
+		client,
+		opts.trusted === true,
+		() => transport.close?.(),
+		(access) => transport.send({ t: "evt", event: "browserAccessChanged", payload: access }),
+	);
 	const admit = (id: string) => {
 		device = id;
 		guard?.live.pair(client, id);
@@ -283,6 +305,13 @@ export function serveRpc(
 					throw e;
 				}
 			}
+			case CH.sharedBrowserGrant:
+				if (!device && !opts.trusted) throw new Error(NEEDS_PAIRING);
+				g.store.setBrowserAccess(input.id, input.access);
+				if (typeof input.id === "string")
+					g.live.browserAccessChanged(input.id, g.store.browserAccess(input.id) ?? null);
+				if (input.access) g.onBrowserGrant?.();
+				return g.store.status(device);
 			case CH.pairingStatus:
 				return g.store.status(device);
 			case CH.pairingInvite:
@@ -326,6 +355,9 @@ export function serveRpc(
 			return {
 				...info,
 				...(guard ? { pairing: state() } : {}),
+				...(guard && link && device
+					? { browserAccess: guard.store.browserAccess(device) ?? null }
+					: {}),
 				...(opts.wsAddr !== undefined ? { wsAddr: opts.wsAddr } : {}),
 				// Not to a connection a locked box hasn't admitted: it pairs first, then asks again.
 				...(opts.provider !== undefined && admitted ? { provider: opts.provider } : {}),
@@ -333,6 +365,19 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
+		if (method === CH.sharedBrowserCall) {
+			const service = args[0];
+			const allowed = () => {
+				const access = !closed && link && device && guard?.store.browserAccess(device);
+				return (
+					!!access && (service === "taskwindow" || (service === "desktop" && access === "computer"))
+				);
+			};
+			if (!allowed()) throw new Error("This box has no grant for that browser or desktop.");
+			if (!engine.services.sharedBrowser)
+				throw new Error("Shared browser unavailable on this host.");
+			return engine.services.sharedBrowser.call(service, args[1], allowed);
+		}
 		if (link && !BOX_METHODS.has(method)) throw new Error(BOX_REFUSED);
 		if (link && method === CH.peersSendFromBox) {
 			const cap = opts.link?.limiter ?? guard?.fromLinks;

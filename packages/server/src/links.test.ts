@@ -43,6 +43,9 @@ const tick = () => new Promise((r) => setTimeout(r, 2));
 function fakeBox(tasks: { taskId: string; name: string; branch: string }[]) {
 	const listeners = new Map<string, Set<(p: unknown) => void>>();
 	const engine = {
+		services: {
+			sharedBrowser: { call: async (service: string) => ({ status: 200, body: service }) },
+		},
 		on: (event: string, l: (p: unknown) => void) => {
 			const set = listeners.get(event) ?? new Set();
 			set.add(l);
@@ -213,6 +216,107 @@ describe("links to other boxes", () => {
 		for (let i = 0; i < 50 && again.status()[0]?.state !== "connected"; i++) await tick();
 		expect(again.status()[0]).toMatchObject({ name: "beta", state: "connected" });
 		again.dispose();
+	});
+
+	it("checks the paired worker’s current browser grant for every request", async () => {
+		const host = fakeBox([]);
+		host.guard.store.lock("Mac", "desktop");
+		const d = dir();
+		const links = linksTo({ [BETA]: host }, d);
+		try {
+			const [link] = await links.set({
+				self: "worker",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			links.selectBrowser(BETA, "computer");
+			expect(linksTo({ [BETA]: host }, d).defaultHost()).toBe(BETA);
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow("no grant");
+			host.guard.store.setBrowserAccess(link?.device, "browser");
+			expect(await links.request(BETA, "taskwindow", "{}")).toEqual({
+				status: 200,
+				body: "taskwindow",
+			});
+			await expect(links.request(BETA, "desktop", "{}")).rejects.toThrow("no grant");
+			host.guard.store.setBrowserAccess(link?.device, "computer");
+			expect(await links.request(BETA, "desktop", "{}")).toEqual({ status: 200, body: "desktop" });
+			host.guard.store.setBrowserAccess(link?.device, null);
+			await expect(links.request(BETA, "desktop", "{}")).rejects.toThrow("no grant");
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow("no grant");
+			links.selectBrowser(BETA, null);
+			expect(links.defaultHost()).toBeNull();
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("keeps the chosen browser when its host is offline and reconnects after it returns", async () => {
+		const host = fakeBox([]);
+		host.guard.store.lock("Mac", "desktop");
+		const boxes: Record<string, typeof host | "down"> = { [BETA]: host };
+		const dataDir = dir();
+		const setup = linksTo(boxes, dataDir);
+		try {
+			const [link] = await setup.set({
+				self: "alpha",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			host.guard.store.setBrowserAccess(link?.device, "browser");
+			setup.selectBrowser(BETA, "browser");
+		} finally {
+			setup.dispose();
+		}
+		boxes[BETA] = "down";
+		const links = linksTo(boxes, dataDir);
+		try {
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow(
+				"running and reachable",
+			);
+			expect(links.defaultHost()).toBe(BETA);
+			boxes[BETA] = host;
+			expect(await links.request(BETA, "taskwindow", "{}")).toEqual({
+				status: 200,
+				body: "taskwindow",
+			});
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("adopts host-side revocation live and after reconnect; new tasks use their own browser", async () => {
+		const host = fakeBox([]);
+		const owner = host.guard.store.lock("Mac", "desktop");
+		const mac = pipe(host);
+		const rpc = createRpcClient(mac.transport);
+		await rpc.call(CH.systemHello, [{ token: owner.token }]);
+		const dataDir = dir();
+		let links = linksTo({ [BETA]: host }, dataDir);
+		try {
+			const [link] = await links.set({
+				self: "alpha",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			const grant = (access: string | null) =>
+				rpc.call(CH.sharedBrowserGrant, [{ id: link?.device, access }]);
+			await grant("computer");
+			links.selectBrowser(BETA, "computer");
+			await grant("browser");
+			expect(links.access(BETA)).toBe("browser");
+			await grant(null);
+			expect(links.defaultHost()).toBeNull();
+			await grant("browser");
+			expect(links.defaultHost()).toBeNull();
+			links.selectBrowser(BETA, "browser");
+			links.dispose();
+			await grant(null);
+			links = linksTo({ [BETA]: host }, dataDir);
+			links.start();
+			for (let i = 0; i < 50 && links.status()[0]?.state !== "connected"; i++) await tick();
+			expect(links.status()[0]?.state).toBe("connected");
+			expect(links.defaultHost()).toBeNull();
+		} finally {
+			mac.close();
+			links.dispose();
+		}
 	});
 
 	it("is refused by a locked box it isn't paired with, rather than read as down", async () => {

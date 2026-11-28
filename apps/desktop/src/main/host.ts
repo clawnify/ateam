@@ -129,7 +129,7 @@ import {
 	writeSshConfigEntry,
 } from "./box-setup";
 import { boxForwardFlags, browserLocalPort, editorLocalPort } from "./box-tunnel";
-import { pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
+import { linkUrlOf, pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
 import { offlineBackend } from "./offline";
 
 // The one pre-quoted remote command (ssh space-joins remote args, so `bash -lc`
@@ -1712,10 +1712,25 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			throw new Error(
 				"This task runs on this Mac, so its browser is your own Chrome: use the Chrome button.",
 			);
-		const view = (await agg.handleFor(taskId, CH.browserView, [taskId])) as BrowserViewDTO;
+		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true])) as
+			| BrowserViewDTO
+			| { host: string };
 		let alias: string | null = null;
 		for (const [a, b] of backends) if (b === backend) alias = a;
 		if (!alias) throw new Error("This task's box is no longer connected.");
+		if ("host" in view) {
+			const target = view.host;
+			const found = [...links].find(([name, link]) => {
+				const at = linkUrlOf({ alias: name, wsAddr: link.wsAddr });
+				return "url" in at && at.url === target;
+			});
+			if (!found)
+				throw new Error(
+					`Connect this Mac to the shared browser host ${target} to open its screen.`,
+				);
+			alias = found[0];
+			view = (await found[1].rpc.call(CH.sharedBrowserView)) as BrowserViewDTO;
+		}
 		const ws = endpointUrl(alias);
 		const base = ws
 			? `http://${new URL(ws).hostname}:${view.port}`

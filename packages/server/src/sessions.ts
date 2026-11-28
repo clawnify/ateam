@@ -477,6 +477,15 @@ async function launchAgent(
 	services.worktreeGuard.assertWritable(task.id);
 
 	const terminalId = randomUUID();
+	// Pin a new task before its first launch. An older task with existing tabs
+	// keeps its local profile across upgrades and resumes.
+	const browserHost =
+		repo.getTask(services.db, task.id)?.browserHost ??
+		(services.browserRoute &&
+		!repo.listSessionsByTask(services.db, task.id).some((s) => s.agentId !== "shell")
+			? services.browserRoute.defaultHost()
+			: null);
+	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
 	// by name later. A restore carries the id it was handed: the PTY is new, the
@@ -536,8 +545,16 @@ async function launchAgent(
 	}
 
 	const token = peerToken(services.peerSecret, terminalId);
-	const desktop = desktopMcpConfig(services.userDataDir);
-	const taskwindow = taskwindowMcpConfig(services.userDataDir);
+	const relay = (service: "desktop" | "taskwindow") => ({
+		url: `http://127.0.0.1:${services.hookPort}/shared-browser/${terminalId}/${service}`,
+		token,
+	});
+	const desktop = browserHost
+		? services.browserRoute?.access(browserHost) === "computer"
+			? relay("desktop")
+			: undefined
+		: desktopMcpConfig(services.userDataDir);
+	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
 	const env = buildAgentEnv({
 		desktop,
 		taskwindow,

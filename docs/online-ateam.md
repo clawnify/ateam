@@ -313,6 +313,36 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
   it back. The clients provide its VNC password and separate viewer credential
   automatically.
 
+To use one signed-in Chrome from several boxes, install the browser on the Lead
+box. Make the Lead box and each box running tasks private and enable **Settings
+→ Boxes → Boxes reach each other**. Under **Shared browser**, choose **Use shared
+browser** for each box you trust with the Lead box’s signed-in accounts. Choose
+**Use shared browser and computer** if its agents should also control the Lead
+box’s whole desktop. One agent at a time can control the desktop.
+
+On providers where Ateam manages idle sleep, Ateam keeps the Lead box awake as
+long as any paired box has browser or computer access, even with your Mac closed.
+If you manage sleep separately, configure the Lead box to stay on. This can incur
+provider charges around the clock. If you stop the host manually, start it before
+using the shared browser again. The other boxes need no provider credentials.
+
+New tasks use the selected host. An existing task keeps its original browser when
+you move the Lead chat. Each agent gets its own tabs under TaskWindow’s default
+tab policy. Site sign-ins and sign-outs affect the shared profile. A URL using
+`localhost` opens on the browser host. For example, to test a dev server on
+the box running the task, open a URL reachable from the host. Screenshots saved to disk also
+land on the host. Open the task’s Browser panel from a desktop or phone connected
+to that host to watch or take over.
+
+To stop sharing, select **Use own browser** for that box. If the box is offline,
+open **Access** on the host and revoke its browser or computer grant. That takes
+effect on the next call, including from tasks that already have tabs. After the
+last grant is revoked, the host follows its configured idle sleep setting again.
+Turning off **Boxes reach each other** also revokes the browser grants set up
+from that Mac. An unreachable host may still accept requests until the Mac can
+deliver the revocation. Settings lists those hosts, and the Mac retries after a
+reconnect or app restart.
+
 Browser setup verifies Chrome's sandbox, extension pairing, authenticated MCP
 discovery, and the viewer before reporting success. If setup fails, the engine
 still starts for terminal work; details are in `~/.ateam/browser-install.log`.
@@ -557,9 +587,9 @@ every box this Mac holds to every other one:
   can message their tasks. There its message is weighed as a colleague's request, not
   as your own words, and it can't answer an agent's question for you: answer those from
   your Mac or your phone, which reach every box.
-- **A link can only read the board and send messages.** It gets task updates, never
-  terminal output, and the box it reaches refuses anything else: terminals, git,
-  deleting, installing, and speaking or answering as you.
+- **Pairing grants board reads and messaging.** Sharing the signed-in browser or
+  granting input on the whole desktop requires a separate grant on the host (v42).
+  Terminal and git RPCs remain restricted to full clients.
 - **Each link is a pairing** of kind "box" on the box it reaches, listed under
   **Access** there. Unpair it to cut that link; turning this off and on again sets it up
   anew. The Mac sets the pairings up, since it holds every box: it asks the box being

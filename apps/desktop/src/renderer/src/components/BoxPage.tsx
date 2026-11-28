@@ -527,7 +527,7 @@ export function BoxPage({
 						<div className="box-lead-row">
 							<span className="gh-access-muted">
 								{row.sleeps
-									? "Sleeps when idle, after the idle time in Settings, and wakes when you use it. Waking it from Ateam Go needs your provider's key there."
+									? "Sleeps after the idle time in Settings. Sharing this box’s browser keeps it awake. Waking it from Ateam Go needs your provider's key there."
 									: "Always on: it never sleeps, so nothing needs a key to wake it. It's billed around the clock."}
 							</span>
 							<Button

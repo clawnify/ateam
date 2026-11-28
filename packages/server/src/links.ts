@@ -23,6 +23,7 @@ import {
 	type AggregateBackend,
 	type BoxLinkDTO,
 	type BoxLinksSetDTO,
+	type BrowserAccess,
 	CH,
 	type ClientTransport,
 	createRpcClient,
@@ -37,6 +38,7 @@ import WebSocket from "ws";
 import type { PeerRelay } from "./engine";
 import type { PeerSearch, PeerView, SendResult } from "./peer-messages";
 import type { RpcExtension } from "./rpc";
+import { BROWSER_TIMEOUT, type BrowserReply, type BrowserService } from "./shared-browser";
 import { needsTailscaleNc, tailscaleNc } from "./tailnet";
 
 export const LINKS_FILE = "links.json";
@@ -60,6 +62,7 @@ export const LINK_CALL_TIMEOUT_MS = 10_000;
 export const LINK_PROBE_MS = 15_000;
 
 interface StoredLink {
+	browserAccess?: BrowserAccess;
 	name: string;
 	url: string;
 	token: string | null;
@@ -77,6 +80,7 @@ interface LinksFile {
 export type LinkConnector = (url: string) => { transport: ClientTransport; close(): void };
 
 interface Live {
+	opening?: Promise<void>;
 	stored: StoredLink;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
@@ -132,11 +136,13 @@ export class BoxLinks implements PeerRelay {
 	private readonly where = new Map<string, Live>();
 	private readonly taskListeners = new Set<(task: TaskDTO, backend: AggregateBackend) => void>();
 	private readonly changeListeners = new Set<() => void>();
+	private readonly browserAllowed: () => boolean;
 	/** The links' backends, in the order they were added, for the Lead's router. */
 	readonly backends: AggregateBackend[] = [];
 
 	constructor(opts: {
 		dataDir: string;
+		browserAllowed?: () => boolean;
 		connect?: LinkConnector;
 		log?: (line: string) => void;
 		retryMs?: readonly number[];
@@ -146,6 +152,7 @@ export class BoxLinks implements PeerRelay {
 		self?: string;
 	}) {
 		this.path = join(opts.dataDir, LINKS_FILE);
+		this.browserAllowed = opts.browserAllowed ?? (() => true);
 		this.log = opts.log ?? (() => {});
 		this.connect = opts.connect ?? tailnetConnector(this.log);
 		this.retryMs = opts.retryMs ?? LINK_RETRY_MS;
@@ -169,7 +176,82 @@ export class BoxLinks implements PeerRelay {
 			state: l.state,
 			...(l.reason ? { reason: l.reason } : {}),
 			device: l.stored.device,
+			...(l.stored.browserAccess && { browserAccess: l.stored.browserAccess }),
 		}));
+	}
+
+	defaultHost(): string | null {
+		if (!this.browserAllowed()) return null;
+		return [...this.lives.values()].find((l) => l.stored.browserAccess)?.stored.url ?? null;
+	}
+
+	access(url: string): BrowserAccess | undefined {
+		return this.lives.get(url)?.stored.browserAccess;
+	}
+
+	/** A host can reduce its grant or revoke it independently, including while this box is offline. */
+	private restrictBrowser(l: Live, access: unknown): void {
+		const current = l.stored.browserAccess;
+		if (!current || (access !== null && !(access === "browser" && current === "computer"))) return;
+		if (access === null) delete l.stored.browserAccess;
+		else l.stored.browserAccess = "browser";
+		this.write();
+	}
+
+	selectBrowser(url: unknown, access: unknown): void {
+		if (access && !this.browserAllowed())
+			throw new Error("Make this box private before sharing a browser.");
+		const l = typeof url === "string" ? this.lives.get(url) : undefined;
+		if (!l || !l.stored.device) throw new Error("Pair this box with the browser host first.");
+		if (access !== null && access !== "browser" && access !== "computer")
+			throw new Error("Unknown browser access.");
+		if (access && this.defaultHost() && this.defaultHost() !== url)
+			throw new Error("Disconnect the previous shared browser first.");
+		if (access) l.stored.browserAccess = access;
+		else delete l.stored.browserAccess;
+		this.write();
+	}
+
+	async request(url: string, service: BrowserService, body: string): Promise<BrowserReply> {
+		if (!this.browserAllowed())
+			throw new Error("Make this box private before using a shared browser.");
+		const l = this.lives.get(url);
+		if (
+			!l?.stored.browserAccess ||
+			(service === "desktop" && l.stored.browserAccess !== "computer")
+		)
+			throw new Error("Sharing this browser or desktop is turned off.");
+		if (!l.rpc && !l.stopped && l.state !== "refused") await this.open(l, null);
+		if (!l.rpc || l.stopped) {
+			const hint = l.state === "unreachable" ? "Check that the host is running and reachable." : "";
+			throw new Error(
+				[`The browser host ${l.stored.name} is ${l.state}.`, hint, l.reason]
+					.filter(Boolean)
+					.join(" "),
+			);
+		}
+		if (
+			!this.browserAllowed() ||
+			!l.stored.browserAccess ||
+			(service === "desktop" && l.stored.browserAccess !== "computer")
+		)
+			throw new Error("Sharing this browser or desktop is turned off.");
+		// A slow tool must never mark the board link unreachable. A lost reply does
+		// not tell us whether a click landed, so a tool call is never replayed.
+		try {
+			return await withTimeout(
+				l.rpc.call(CH.sharedBrowserCall, [service, body]) as Promise<BrowserReply>,
+				BROWSER_TIMEOUT,
+				"the browser host",
+			);
+		} catch (err) {
+			const reason = message(err);
+			if (/timed out|connection closed|fetch failed/i.test(reason))
+				throw new Error(
+					`Lost the reply from ${l.stored.name}. The action may have happened. Check the browser before trying it again.`,
+				);
+			throw err;
+		}
 	}
 
 	/** links:set: hold exactly these links. One held already (the same url) is
@@ -514,7 +596,16 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	/** Connect (again), pairing first with `code` when the Mac handed one over. */
-	private async open(l: Live, code: string | null): Promise<void> {
+	private open(l: Live, code: string | null): Promise<void> {
+		if (!code && l.opening) return l.opening;
+		const opening = this.connectLink(l, code).finally(() => {
+			if (l.opening === opening) l.opening = undefined;
+		});
+		l.opening = opening;
+		return opening;
+	}
+
+	private async connectLink(l: Live, code: string | null): Promise<void> {
 		if (l.timer) clearTimeout(l.timer);
 		l.timer = null;
 		l.close?.();
@@ -527,6 +618,9 @@ export class BoxLinks implements PeerRelay {
 			return this.down(l, "unreachable", message(e));
 		}
 		const rpc = createRpcClient(conn.transport);
+		rpc.on("browserAccessChanged", (access) => {
+			if (l.close === conn.close && !l.stopped) this.restrictBrowser(l, access);
+		});
 		l.close = conn.close;
 		let up = false;
 		conn.transport.onClose?.(() => {
@@ -543,6 +637,7 @@ export class BoxLinks implements PeerRelay {
 				this.callTimeoutMs,
 				"the box",
 			)) as SystemInfo;
+			if (l.close !== conn.close || l.stopped) return;
 			if (code) {
 				const grant = await withTimeout(
 					pairingClient(rpc).redeem(code, this.self ?? "box", "box"),
@@ -553,6 +648,7 @@ export class BoxLinks implements PeerRelay {
 				l.stored.device = grant.device.id;
 				this.write();
 			} else if (hello.pairing?.state === "needed") {
+				this.restrictBrowser(l, null);
 				conn.close();
 				return this.down(
 					l,
@@ -561,6 +657,7 @@ export class BoxLinks implements PeerRelay {
 				);
 			}
 			if (l.close !== conn.close || l.stopped) return;
+			if (!code) this.restrictBrowser(l, hello.browserAccess);
 			l.rpc = rpc;
 			l.state = "connected";
 			l.reason = undefined;

@@ -101,6 +101,7 @@ const pairing: PairingGuard = {
 	live: new LiveConnections(),
 	limiter: new RedeemLimiter(),
 	fromLinks: new LinkLimiter(),
+	onBrowserGrant: () => void sleepControl?.tick(),
 };
 
 // A box with no database yet is a fresh install, which comes up private: only
@@ -181,13 +182,18 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	// it did until someone chooses (the phone's box form, the desktop's box page).
 	if (fresh && !hasBoxChoice()) updateSettings({ box: { alwaysOn: true } });
 	// The boxes this one links to (links.ts): its agents and its Lead reach them.
-	const links = new BoxLinks({ dataDir: DATA_DIR, log: (line) => console.log(line) });
+	const links = new BoxLinks({
+		dataDir: DATA_DIR,
+		browserAllowed: () => pairing.store.locked(),
+		log: (line) => console.log(line),
+	});
 	boxLinks = links;
 	const engine = await createEngine({
 		dataDir: DATA_DIR,
 		daemonPath: ptyDaemon,
 		execPath: process.execPath,
 		peerRelay: links,
+		browserRoute: links,
 	});
 	if (LOCK_NEW_BOXES && fresh && pairing.store.lockIfNew())
 		console.log("[ateam] new box: private to paired devices (pair one with `ateam pair`)");
@@ -238,8 +244,11 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	});
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
-		methods: [CH.linksList, CH.linksSet],
-		handle: async (method, args) => (method === CH.linksSet ? links.set(args[0]) : links.status()),
+		methods: [CH.linksList, CH.linksSet, CH.sharedBrowserSelect],
+		handle: async (method, args) => {
+			if (method === CH.sharedBrowserSelect) links.selectBrowser(args[0], args[1]);
+			return method === CH.linksSet ? links.set(args[0]) : links.status();
+		},
 		subscribe: () => () => {},
 	};
 	// This box's own proxy (proxy/index.ts): Chrome's policy and the forwarder are
@@ -368,6 +377,8 @@ async function maybeStartIdleSleep(
 	log(`[ateam] on ${driver.where}: letting it sleep when idle`);
 	sleepControl = await startSleepControl(driver, {
 		working: () => engine.isWorking(),
+		browser: () => engine.services.sharedBrowser,
+		sharesBrowser: () => pairing.store.sharesBrowser(),
 		setupActive: () => dotfilesFor(engine.services.userDataDir).active(),
 		lastInputAt: () => engine.lastInputAt(),
 		lead: () => lead.activity(),

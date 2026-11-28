@@ -71,6 +71,10 @@ export const CH = {
 	// The links this box holds to other boxes (cross-box, v30, links.ts). Box-
 	// addressed: the Mac, which holds every box, sets them up.
 	linksList: "links:list",
+	sharedBrowserSelect: "browser:selectHost",
+	sharedBrowserGrant: "browser:grant",
+	sharedBrowserCall: "browser:call",
+	sharedBrowserView: "browser:hostView",
 	linksSet: "links:set",
 	// The Mac joining a box's links (v40): it can't be dialled, so it offers itself
 	// on the connection it opened and the box calls back down it (duplex.ts).
