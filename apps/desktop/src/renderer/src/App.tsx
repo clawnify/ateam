@@ -41,6 +41,7 @@ import {
 	CircleAlert,
 	Columns2,
 	Copy,
+	Diff,
 	EllipsisVertical,
 	ExternalLink,
 	FileText,
@@ -49,6 +50,7 @@ import {
 	GitCommitVertical,
 	GitMerge,
 	GitPullRequest,
+	GitPullRequestClosed,
 	Globe,
 	Grid3x2,
 	History,
@@ -3323,6 +3325,26 @@ function TaskMachineIcon({ machine }: { machine: Alias }) {
 	return <Icon size={12} strokeWidth={1.75} role="img" aria-label={name} />;
 }
 
+function TaskRowGitIcons({ task }: { task: TaskDTO }) {
+	const { prNumber, prState, prUrl, triage } = task;
+	if (prNumber == null && !prState && !prUrl) return <TriageGlyph triage={triage} />;
+
+	const Icon =
+		prState === "merged" ? GitMerge : prState === "closed" ? GitPullRequestClosed : GitPullRequest;
+	const label = [prNumber != null ? `PR #${prNumber}` : "Pull request", prState]
+		.filter(Boolean)
+		.join(" · ");
+	const triageShowsPr = ["open_pr", "merged_done", "merged_unfinished"].includes(triage.bucket);
+	return (
+		<>
+			<span className={`tstate ${prState === "open" ? "open" : ""}`} title={label}>
+				<Icon size={12} role="img" aria-label={label} />
+			</span>
+			{!triageShowsPr && <TriageGlyph triage={triage} />}
+		</>
+	);
+}
+
 function TaskSubtitle({
 	task,
 	project,
@@ -3393,18 +3415,17 @@ function TaskRow({
 					<TaskMark task={t} />
 					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
-						<TaskMachineIcon machine={machine} />
-						{t.gitStatus?.hasBranchCommits && (
-							<span
+						<TaskRowGitIcons task={t} />
+						{t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0 && (
+							<Diff
 								className="row-commits"
+								size={12}
+								strokeWidth={2.5}
 								role="img"
-								aria-label="Branch has commits beyond its base"
-							>
-								<span>+</span>
-								<span>−</span>
-							</span>
+								aria-label="Branch has commits and a nonempty diff"
+							/>
 						)}
-						<TriageGlyph triage={t.triage} />
+						<TaskMachineIcon machine={machine} />
 					</span>
 					{/* Listed under the Archived filter: it says so in the status's spot. */}
 					{t.archivedAt != null ? (
