@@ -1,4 +1,4 @@
-// Desktop and native share geometry, capacity, priority, and session selection.
+// Desktop and native share geometry, capacity, tile ordering, and session selection.
 // Only the visible page attaches terminals. Opening this overview never restores
 // or launches an agent; it watches sessions that are already live.
 import {
@@ -6,7 +6,6 @@ import {
 	fixedMcShape,
 	MC_CHOICES,
 	MC_PAGE_SIZE,
-	MC_REORDER_DELAY_MS,
 	MC_RESIZE_SETTLE_MS,
 	type McArea,
 	type McChoice,
@@ -17,18 +16,16 @@ import {
 	activeTerminal,
 	type AgentDTO,
 	type AteamApi,
-	byMcPriority,
 	holdMcTile,
 	orderMcTiles,
 	sessionTabs,
 	type SessionDTO,
-	stabilizeMcPages,
 	type TaskDTO,
 	tileSessions,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import {
 	type SwiftTermHandle,
@@ -202,7 +199,6 @@ export function MissionScreen({
 	const [error, setError] = useState<string | null>(null);
 	const [syncSeq, setSyncSeq] = useState(0);
 	const [focusedId, setFocusedId] = useState<string | null>(memory.focusedId ?? null);
-	const [settled, setSettled] = useState({ requested: "", order: memory.order?.join(" ") ?? "" });
 	const writers = useRef(new Map<string, Writer>());
 	const pagerRef = useRef<ScrollView>(null);
 	const layoutChosen = useRef(false);
@@ -311,57 +307,27 @@ export function MissionScreen({
 			return task ? [{ ...tile, task }] : [];
 		});
 	}, [placed, tasks]);
-	const priorityOrder = [...fresh]
-		.sort((a, b) => byMcPriority(a.task, b.task))
-		.map((t) => t.task.id)
-		.join(" ");
-	const initialOrder = useRef(memory.order?.join(" "));
-	const priorityRef = useRef(priorityOrder);
-	priorityRef.current = priorityOrder;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the user explicitly requests fresh ordering with layout or Refresh.
-	useEffect(() => {
-		const requested = priorityRef.current;
-		const order = initialOrder.current ?? requested;
-		initialOrder.current = undefined;
-		setSettled({ requested, order });
-	}, [layout, syncSeq]);
-	const rank = new Map((settled.order || priorityOrder).split(" ").map((id, i) => [id, i]));
-	const tiles =
-		layout === "auto"
-			? [...fresh].sort(
-					(a, b) => (rank.get(a.task.id) ?? Infinity) - (rank.get(b.task.id) ?? Infinity),
-				)
-			: fresh;
 	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
-	const pageCount = Math.max(1, Math.ceil(tiles.length / pageSize));
+	const pageCount = Math.max(1, Math.ceil(fresh.length / pageSize));
 	const current = Math.min(page, pageCount - 1);
-	const tilesRef = useRef(tiles);
-	tilesRef.current = tiles;
-	const pageSizeRef = useRef(pageSize);
-	pageSizeRef.current = pageSize;
-	const pageRef = useRef(current);
-	pageRef.current = current;
-	const focusedRef = useRef(focusedId);
-	focusedRef.current = focusedId;
-	useEffect(() => {
-		if (!loaded || layout !== "auto" || settled.requested === priorityOrder) return;
-		if (!settled.order || !priorityOrder) {
-			setSettled({ requested: priorityOrder, order: priorityOrder });
-			return;
-		}
-		const timer = setTimeout(() => {
-			const ids = tilesRef.current.map((t) => t.task.id);
-			const priority = new Map(priorityOrder.split(" ").map((id, i) => [id, i]));
-			// The selected tile on the page in view keeps its slot, like a pin.
-			const held = holdMcTile({}, ids, focusedRef.current, pageRef.current, pageSizeRef.current);
-			const next = orderMcTiles(tilesRef.current, held, priority).map((t) => t.task.id);
-			const order = stabilizeMcPages(next, ids, pageSizeRef.current).join(" ");
-			setSettled({ requested: priorityOrder, order });
-		}, MC_REORDER_DELAY_MS);
-		return () => clearTimeout(timer);
-	}, [loaded, layout, settled, priorityOrder]);
-
+	const previousGrid = useRef({ ids: memory.order ?? [], layout, syncSeq });
+	const tiles = useMemo(() => {
+		if (layout !== "auto") return fresh;
+		const prev = previousGrid.current;
+		const held =
+			prev.layout === layout && prev.syncSeq === syncSeq
+				? holdMcTile({}, prev.ids, focusedId, current, pageSize)
+				: {};
+		return orderMcTiles(
+			fresh,
+			held,
+			tasks.map((t) => t.id),
+		);
+	}, [fresh, layout, syncSeq, focusedId, current, pageSize, tasks]);
 	const ready = loaded && fit !== null;
+	useLayoutEffect(() => {
+		if (ready) previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq };
+	}, [ready, tiles, layout, syncSeq]);
 	useEffect(() => {
 		if (!ready) return;
 		setPage(current);
