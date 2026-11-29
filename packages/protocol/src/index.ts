@@ -641,6 +641,8 @@ export interface TaskDTO {
 	 * the same as empty — a read-only addition, so no protocol bump.
 	 */
 	agentIds?: string[];
+	/** All live and restorable tab icons in launch order. Omitted when identical to agentIds. */
+	tabAgentIds?: string[];
 	/**
 	 * Why an agent live in this task can't use the board tools (ask_user,
 	 * send_message, show_page, proposals): a sentence for the user, set once the

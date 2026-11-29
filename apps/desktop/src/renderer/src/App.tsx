@@ -1506,6 +1506,36 @@ export function App() {
 		const back = id && allTasks.find((t) => t.id === id);
 		if (back) setActiveProjectId(back.projectId);
 	};
+	// A card stands for its repo on every machine; picking it shows this Mac's copy.
+	const selectCard = (card: UnifiedProject) => {
+		const primary = card.members.find((m) => m.alias === null) ?? card.members[0];
+		if (primary) selectProject(primary.projectId);
+	};
+	// The scope shown before this one (a card key, or "all"), so a double-click on
+	// the switcher goes back and forth between two projects without the menu.
+	// Every way of switching counts, a task opened from the Lead or a
+	// notification too.
+	const scope = allProjects ? "all" : (activeCard?.key ?? null);
+	const [previousScope, setPreviousScope] = useState<string | null>(null);
+	const shownScope = useRef(scope);
+	useEffect(() => {
+		// No card for a moment (a switch to a project still loading) isn't a scope.
+		if (!scope) return;
+		const was = shownScope.current;
+		shownScope.current = scope;
+		if (was && was !== scope) setPreviousScope(was);
+	}, [scope]);
+	// Gone when its project was removed.
+	const previousCard =
+		previousScope && previousScope !== "all"
+			? unifiedProjects.find((c) => c.key === previousScope)
+			: undefined;
+	const back =
+		previousScope === "all"
+			? { name: "All projects", go: selectAll }
+			: previousCard
+				? { name: previousCard.name, go: () => selectCard(previousCard) }
+				: undefined;
 	// Where new work goes. Under All only that changes and the lists stay put;
 	// with one project shown, it switches to that project.
 	const targetProject = (id: string) => (allProjects ? setActiveProjectId(id) : selectProject(id));
@@ -2087,10 +2117,8 @@ export function App() {
 									cards={switcherCards}
 									activeKey={activeCard?.key ?? null}
 									all={allProjects}
-									onSelect={(card) => {
-										const primary = card.members.find((m) => m.alias === null) ?? card.members[0];
-										if (primary) selectProject(primary.projectId);
-									}}
+									back={back}
+									onSelect={selectCard}
 									onSelectAll={selectAll}
 									onAdd={addProject}
 									onOpenWindow={(card) => {
@@ -2166,7 +2194,7 @@ export function App() {
 						</RailTile>
 						{visibleSidebarTasks.map((t) => {
 							const Icon = taskIcon(t.name);
-							// One tile, one glyph: the first live session, and a count when
+							// One tile, one glyph: the first session tab, and a count when
 							// there are more — the row and the card have room to show them all.
 							const [glyph, ...rest] = taskGlyphs(t);
 							return (
@@ -3317,7 +3345,7 @@ function OfflineTaskPanel({
 }
 
 /**
- * A task's mark where it is listed by name: one glyph per live session, or the
+ * A task's mark where it is listed by name: one glyph per session tab, or the
  * icon inferred from its name while no agent has touched it. The sidebar row
  * and the Mission Control tile draw this same one, so a tile is found by the
  * look of its row.
