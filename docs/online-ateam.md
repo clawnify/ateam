@@ -313,6 +313,28 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
   it back. The clients provide its VNC password and separate viewer credential
   automatically.
 
+#### Use the Chrome profile on your Mac
+
+In **Settings → Boxes**, enable **This Mac and your boxes reach each other**.
+Under **Shared browser**, choose **This Mac** for the paired box.
+This requires an updated box engine and the session-scoped endpoint in the
+Mac's TaskWindow daemon and Chrome extension. Open Chrome with TaskWindow
+connected to the profile you want to use.
+
+The first browser action from a task session appears in **Needs You** on the
+Mac and sends a macOS notification. Open the task to review the box and session, then
+choose **Allow for this task session** or **Decline**. Approval lets the
+session use accounts signed in to that profile, in its own tab group. Local
+TaskWindow users can keep **All tabs** enabled. The box receives single
+browser operations. Desktop control, shortcuts and batches are unavailable.
+
+Choose **Stop** in the task panel to end access. Access also ends when the terminal
+exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
+hour passes. A browser action already sent to Chrome can finish. Waking the
+Mac requires a fresh approval. Select **Use own browser** to turn off the route for that box. Lead fallback still takes messages while the Mac sleeps.
+
+#### Share Chrome hosted on a box
+
 To use one signed-in Chrome from several boxes, install the browser on the box
 that will host it. This can be a different machine from the Lead. Make the host
 and the box running tasks private, then enable **Settings → Boxes → Boxes reach

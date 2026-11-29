@@ -145,6 +145,7 @@ const CONNECT_ATTEMPT_MS = 2_500;
 /** Abstract engine events — the transport-neutral superset of what used to be
  *  `win.webContents.send(...)` calls. */
 export interface EngineEventMap {
+	agentQuit: [{ terminalId: string }];
 	taskUpdated: [TaskDTO];
 	taskRemoved: [string];
 	loopsUpdated: [LoopDTO[]];
@@ -585,9 +586,14 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		hooks.setBrowserRelay(async (terminalId, service, body) => {
 			const session = repo.getSessionByTerminal(db, terminalId);
 			const host = session && repo.getTask(db, session.taskId)?.browserHost;
-			if (!host || session.exitedAt != null)
+			if (
+				!host ||
+				session.exitedAt != null ||
+				session.status === "stopped" ||
+				session.exitReason != null
+			)
 				throw new Error("This browser session is no longer active.");
-			return route.request(host, service, body);
+			return route.request(host, service, body, { taskId: session.taskId, terminalId });
 		});
 	}
 	hooks.setPeerInbox({
@@ -782,6 +788,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// Its follow-up can never be delivered now.
 			followUps.discard(e.terminalId);
 			const taskId = applyAgentQuit(db, pty, session);
+			emitter.emit("agentQuit", { terminalId: e.terminalId });
 			if (taskId) sendTaskUpdated(taskId);
 			peers.kick(session.taskId);
 			return;

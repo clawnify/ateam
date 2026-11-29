@@ -11,7 +11,12 @@ export interface BrowserReply {
 export interface BrowserRoute {
 	defaultHost(): string | null;
 	access(host: string): "computer" | "browser" | undefined;
-	request(host: string, service: BrowserService, body: string): Promise<BrowserReply>;
+	request(
+		host: string,
+		service: BrowserService,
+		body: string,
+		session?: { taskId: string; terminalId: string },
+	): Promise<BrowserReply>;
 }
 
 export const MAX_BROWSER_BYTES = 50 * 1024 * 1024;

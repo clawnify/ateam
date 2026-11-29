@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { CH, type TaskDTO } from "@ateam/protocol";
 import { BoxLinks, createEngine, type Engine, readSettings } from "@ateam/server";
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import { HOST_CH } from "../shared/host";
 import { windowBackground } from "../shared/theme";
@@ -12,6 +13,7 @@ import { startCrossBox } from "./cross-box";
 import { createHost, macLabel, registerHostIpc } from "./host";
 import { registerIpc } from "./ipc";
 import { type Lead, startLead } from "./lead";
+import { checkMacBrowser, MacBrowser } from "./mac-browser";
 import { startMacLink } from "./mac-link";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
@@ -345,7 +347,92 @@ app
 		ipcMain.handle(HOST_CH.sharedBrowserRevoke, (_e, owner, id) => crossBox.revokeBrowser(owner, id));
 		ipcMain.handle(HOST_CH.crossBoxSet, (_e, on: unknown) => crossBox.set(on === true));
 		// This Mac's tasks and its boxes' reaching each other, when turned on (mac-link.ts).
-		const macLink = startMacLink(host, engine, macLinks, macLabel(), (line) => console.log(line));
+		let locked = powerMonitor.getSystemIdleState(1) === "locked";
+		let sleeping = false;
+		const notices = new Map<string, Notification>();
+		const macBrowser = new MacBrowser(
+			(request) => {
+				broadcast(HOST_CH.evtMacBrowserSessions);
+				for (const [id, notice] of notices) {
+					if (macBrowser.list().some((s) => s.id === id && s.state === "pending")) continue;
+					notices.delete(id);
+					notice.close();
+				}
+				if (request && Notification.isSupported()) {
+					const notice = new Notification({
+						title: `${request.box} requests Mac Chrome`,
+						body: `${request.task} could use accounts signed in to Chrome. Review in Needs You.`,
+					});
+					notice.on("click", () => {
+						void host
+							.boxLink(request.box)
+							?.rpc.call(CH.tasksGet, [request.taskId])
+							.then((task) => openTaskInItsWindow(task as TaskDTO))
+							.catch(() => {});
+					});
+					notices.set(request.id, notice);
+					notice.on("close", () => {
+						notices.delete(request.id);
+					});
+					notice.show();
+				}
+			},
+			() => !locked && !sleeping && powerMonitor.getSystemIdleState(1) !== "locked",
+		);
+		powerMonitor.on("lock-screen", () => {
+			locked = true;
+			macBrowser.end();
+		});
+		powerMonitor.on("suspend", () => {
+			sleeping = true;
+			macBrowser.end();
+		});
+		powerMonitor.on("unlock-screen", () => {
+			locked = false;
+		});
+		powerMonitor.on("resume", () => {
+			sleeping = false;
+		});
+		const macLink = startMacLink(
+			host,
+			engine,
+			macLinks,
+			macLabel(),
+			(line) => console.log(line),
+			process.platform === "darwin" ? macBrowser : undefined,
+		);
+		const boardUrl = new URL(
+			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),
+		);
+		const fromBoard = (event: Electron.IpcMainInvokeEvent) => {
+			const win = BrowserWindow.fromWebContents(event.sender);
+			const url = new URL(event.sender.getURL());
+			if (
+				event.senderFrame !== event.sender.mainFrame ||
+				!win ||
+				!windowProject.has(win) ||
+				url.origin !== boardUrl.origin ||
+				url.protocol !== boardUrl.protocol ||
+				url.pathname !== boardUrl.pathname
+			)
+				throw new Error("Review this request in the Ateam window.");
+		};
+		ipcMain.handle(HOST_CH.macBrowserSelect, async (e, box, on) => {
+			fromBoard(e);
+			if (typeof on !== "boolean") throw new Error("Invalid browser selection.");
+			if (on) await checkMacBrowser();
+			return macLink.selectBrowser(box, on);
+		});
+		ipcMain.handle(HOST_CH.macBrowserSessions, (e) => {
+			fromBoard(e);
+			return macBrowser.list();
+		});
+		ipcMain.handle(HOST_CH.macBrowserDecide, (e, id, allow) => {
+			fromBoard(e);
+			if (typeof allow !== "boolean") throw new Error("Invalid browser decision.");
+			macBrowser.decide(id, allow);
+		});
+		app.on("will-quit", () => macBrowser.end());
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
 		registerThemeIpc(async () => {

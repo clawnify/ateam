@@ -208,6 +208,14 @@ const host: AteamHost = {
 		ipcRenderer.invoke(HOST_CH.sharedBrowserRevoke, owner, device),
 	crossBoxStatus: () => ipcRenderer.invoke(HOST_CH.crossBoxStatus),
 	crossBoxSet: (on) => ipcRenderer.invoke(HOST_CH.crossBoxSet, on),
+	macBrowserSelect: (box, on) => ipcRenderer.invoke(HOST_CH.macBrowserSelect, box, on),
+	macBrowserSessions: () => ipcRenderer.invoke(HOST_CH.macBrowserSessions),
+	macBrowserDecide: (id, allow) => ipcRenderer.invoke(HOST_CH.macBrowserDecide, id, allow),
+	onMacBrowserSessions: (cb) => {
+		const changed = () => cb();
+		ipcRenderer.on(HOST_CH.evtMacBrowserSessions, changed);
+		return () => ipcRenderer.off(HOST_CH.evtMacBrowserSessions, changed);
+	},
 	macLinkStatus: () => ipcRenderer.invoke(HOST_CH.macLinkStatus),
 	macLinkSet: (on) => ipcRenderer.invoke(HOST_CH.macLinkSet, on),
 	provision: (alias, input) => ipcRenderer.invoke(HOST_CH.provision, alias, input),

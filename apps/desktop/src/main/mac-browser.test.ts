@@ -1,0 +1,175 @@
+import { expect, setSystemTime, test } from "bun:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { MacBrowser } from "./mac-browser";
+
+const a = { taskId: randomUUID(), terminalId: randomUUID() };
+const b = { taskId: randomUUID(), terminalId: randomUUID() };
+const raw = JSON.stringify({
+	jsonrpc: "2.0",
+	id: 1,
+	method: "tools/call",
+	params: { name: "tabs_list" },
+});
+
+function fixture() {
+	let awake = true;
+	const sent: string[] = [];
+	const host = new MacBrowser(
+		() => {},
+		() => awake,
+		async (scope) => {
+			sent.push(scope);
+			return { body: "{}", status: 200 };
+		},
+	);
+	const call = (who = a, body = raw) =>
+		host.call(
+			"box",
+			who,
+			body,
+			async () => "Check page",
+			() => true,
+		);
+	const pending = async (who = a) => {
+		await Promise.resolve();
+		const request = host.list().find((item) => item.terminalId === who.terminalId);
+		if (!request) throw new Error("Missing request");
+		return request.id;
+	};
+	return {
+		host,
+		sent,
+		call,
+		pending,
+		lock: () => {
+			awake = false;
+			host.end();
+		},
+		wake: () => {
+			awake = true;
+		},
+	};
+}
+
+test("two tasks and a second terminal of the same task need separate decisions", async () => {
+	const { host, call, sent, pending } = fixture();
+	try {
+		const first = call();
+		const id = await pending();
+		expect(sent).toHaveLength(0);
+		host.decide(id, true);
+		await first;
+		await call();
+		const second = call(b);
+		const bId = await pending(b);
+		expect(sent).toHaveLength(2);
+		expect(sent[0]).toBe(sent[1]);
+		host.decide(bId, true);
+		await second;
+		expect(sent[2]).not.toBe(sent[0]);
+		const sibling = { ...b, taskId: a.taskId, terminalId: randomUUID() };
+		const third = call(sibling);
+		host.decide(await pending(sibling), false);
+		await expect(third).rejects.toThrow("declined");
+		expect(sent).toHaveLength(3);
+	} finally {
+		host.end();
+	}
+});
+
+test("Stop, session exit, lock and wake, and a restart require fresh approval", async () => {
+	const { host, call, sent, pending, lock, wake } = fixture();
+	for (const reason of ["stop", "exit", "lock"]) {
+		const running = call();
+		const id = await pending();
+		host.decide(id, true);
+		await running;
+		if (reason === "stop") host.decide(id, false);
+		if (reason === "exit") host.end("box", a.terminalId);
+		if (reason === "lock") {
+			lock();
+			await expect(call()).rejects.toThrow("unavailable");
+			wake();
+		}
+		expect(host.list()).toEqual([]);
+		expect(() => host.decide(id, true)).toThrow("ended");
+	}
+	expect(
+		new MacBrowser(
+			() => {},
+			() => true,
+		).list(),
+	).toEqual([]);
+	expect(new Set(sent).size).toBe(3);
+});
+
+test("expiry is enforced even if the OS delays timers", async () => {
+	const { host, call, pending, sent } = fixture();
+	try {
+		const first = call();
+		host.decide(await pending(), true);
+		await first;
+		const [allowed] = host.list();
+		assert(allowed);
+		setSystemTime(new Date(allowed.expiresAt + 1));
+		const after = call();
+		await Promise.resolve();
+		const [renewed] = host.list();
+		assert(renewed);
+		expect(renewed.state).toBe("pending");
+		host.decide(renewed.id, false);
+		await expect(after).rejects.toThrow();
+		expect(sent).toHaveLength(1);
+	} finally {
+		host.end();
+		setSystemTime();
+	}
+});
+
+test("MCP discovery needs no approval, and raw JSON-RPC batches are refused", async () => {
+	const { host, call, sent } = fixture();
+	await call(a, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+	expect(host.list()).toEqual([]);
+	await expect(call(a, `[${raw}]`)).rejects.toThrow("Unknown");
+	expect(sent).toHaveLength(1);
+});
+
+test("Stop during dispatch aborts the request and suppresses a late reply", async () => {
+	let finish!: () => void;
+	let signal: AbortSignal | undefined;
+	const dispatching = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	let began!: () => void;
+	const started = new Promise<void>((resolve) => {
+		began = resolve;
+	});
+	const host = new MacBrowser(
+		() => {},
+		() => true,
+		async (_scope, _raw, cancel) => {
+			signal = cancel;
+			began();
+			await dispatching;
+			return { status: 200, body: "late result" };
+		},
+	);
+	const operation = host.call(
+		"box",
+		a,
+		raw,
+		async () => "First",
+		() => true,
+	);
+	await Promise.resolve();
+	const [request] = host.list();
+	assert(request);
+	const id = request.id;
+	host.decide(id, true);
+	await started;
+	host.decide(id, false);
+	expect(signal?.aborted).toBe(true);
+	finish();
+	await expect(operation).rejects.toThrow("ended");
+});
