@@ -1,3 +1,4 @@
+import { MacBrowserRequests, useMacBrowserSessions } from "./components/MacBrowserRequests";
 import type {
 	AgentDTO,
 	ConnectionDTO,
@@ -1075,13 +1076,25 @@ export function App() {
 
 	// The active card's board unions tasks from every engine that has the repo;
 	// under All, every card's.
+	const { sessions: browserSessions } = useMacBrowserSessions();
 	const activeTasks = shown(
 		allProjects || activeCard
 			? scopeMembers.flatMap((m) => tasksByProject[m.projectId] ?? [])
 			: activeProjectId
 				? (tasksByProject[activeProjectId] ?? [])
 				: [],
-	);
+	).map((task): TaskDTO => {
+		const request = browserSessions.find(
+			(s) => s.state === "pending" && s.taskId === task.id && s.box === originOf(task.projectId),
+		);
+		return request
+			? {
+					...task,
+					column: "needs_attention",
+					triage: { ...task.triage, reason: "Asks to use Chrome on this Mac" },
+				}
+			: task;
+	});
 	// Archived tasks of the project Clean up opens on, which is where they are
 	// shown and brought back.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: archivedTick is the trigger, not a value the body reads: it re-counts after a card leaves the board.
@@ -1690,7 +1703,9 @@ export function App() {
 	const [notificationTask, setNotificationTask] = useState<TaskDTO | null>(null);
 	useEffect(() => window.ateam.events.onOpenTask?.(setNotificationTask), []);
 	useEffect(() => {
-		if (!notificationTask || !projectsLoaded) return;
+		// A new dashboard can know its local projects before the box project
+		// arrives. openTask needs that project's card to switch to it.
+		if (!notificationTask || !projectsLoaded || !cardByProject.has(notificationTask.projectId)) return;
 		setNotificationTask(null);
 		openTask(notificationTask);
 	});
@@ -3928,6 +3943,7 @@ export function TaskPanel({
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
 	// task, else the first installed. Picking a different one is the composer's job.
+	const browser = useMacBrowserSessions();
 	const fallbackAgentId = task.agentId ?? agents.find((a) => a.available)?.id ?? "claude";
 	// The Skills menu's "Add skill…": link a skill folder into this Mac's agent
 	// skill folders. Shows where the link really lands first, since a skills
@@ -3976,7 +3992,8 @@ export function TaskPanel({
 		},
 		[task.id],
 	);
-	const browserHostName = task.browserHost?.replace(/^wss?:\/\//, "");
+	const usesMacBrowser = task.browserHost?.startsWith("mac:");
+	const browserHostName = usesMacBrowser ? "the paired Mac" : task.browserHost?.replace(/^wss?:\/\//, "");
 	const loadBrowser = useCallback(
 		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
 			run(async () => {
@@ -4686,7 +4703,7 @@ export function TaskPanel({
 				    session hot-reloads this file while the preload stays behind. */}
 				{/* A task on a box drives the box's own Chrome, so there the button
 				    opens that browser in a panel instead of raising this Mac's. */}
-				{alias !== null ? (
+				{usesMacBrowser ? null : alias !== null ? (
 					<IconButton
 						icon={Globe}
 						active={browserOpen}
@@ -4779,6 +4796,10 @@ export function TaskPanel({
 				<DiffStat diff={diff} open={changesOpen} onToggle={toggleChanges} />
 			</div>
 
+			<MacBrowserRequests
+				sessions={browser.sessions.filter((s) => s.taskId === task.id && s.box === alias)}
+				loadError={browser.error}
+			/>
 			{task.question && (
 				<div className="panel-question">
 					<QuestionCard task={task} folded={questionFolded} onFold={toggleQuestion} />

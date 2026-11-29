@@ -63,6 +63,10 @@ export const HOST_CH = {
 	crossBoxStatus: "host:crossBoxStatus",
 	crossBoxSet: "host:crossBoxSet",
 	macLinkStatus: "host:macLinkStatus",
+	macBrowserSelect: "host:macBrowserSelect",
+	macBrowserSessions: "host:macBrowserSessions",
+	macBrowserDecide: "host:macBrowserDecide",
+	evtMacBrowserSessions: "host:evtMacBrowserSessions",
 	macLinkSet: "host:macLinkSet",
 	/** Clone+register a repo onto a specific box (connect it first). */
 	provision: "host:provision",
@@ -270,6 +274,16 @@ export interface CrossBoxStatusDTO {
 }
 
 /** This Mac in its boxes' links (v40, main/mac-link.ts). */
+export interface MacBrowserSession {
+	id: string;
+	box: string;
+	task: string;
+	taskId: string;
+	terminalId: string;
+	state: "pending" | "allowed";
+	expiresAt: number;
+}
+
 export interface MacLinkStatusDTO {
 	on: boolean;
 	/** What this Mac is called on the boxes. */
@@ -278,6 +292,7 @@ export interface MacLinkStatusDTO {
 	boxes: {
 		alias: string;
 		linked: boolean;
+		browserSelected?: boolean;
 		/** Why it isn't linked. */
 		problem?: string;
 	}[];
@@ -345,6 +360,10 @@ export interface AteamHost {
 	/** Whether this Mac's tasks and its boxes' reach each other (v40), and which
 	 *  boxes are linked with it. */
 	macLinkStatus(): Promise<MacLinkStatusDTO>;
+	macBrowserSelect(box: string, on: boolean): Promise<MacLinkStatusDTO>;
+	macBrowserSessions(): Promise<MacBrowserSession[]>;
+	macBrowserDecide(id: string, allow: boolean): Promise<void>;
+	onMacBrowserSessions(cb: () => void): () => void;
 	/** Turn that on or off: this Mac joins, or leaves, the links of every box it holds. */
 	macLinkSet(on: boolean): Promise<MacLinkStatusDTO>;
 	/** Connect the box if needed, then clone+register a repo ON it from its remote URL

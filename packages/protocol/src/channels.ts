@@ -71,6 +71,8 @@ export const CH = {
 	// The links this box holds to other boxes (cross-box, v30, links.ts). Box-
 	// addressed: the Mac, which holds every box, sets them up.
 	linksList: "links:list",
+	macBrowserSelect: "browser:selectMac",
+	macBrowserCall: "browser:macSessionCall",
 	sharedBrowserSelect: "browser:selectHost",
 	sharedBrowserGrant: "browser:grant",
 	sharedBrowserCall: "browser:call",

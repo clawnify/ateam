@@ -1,4 +1,5 @@
 import { ChevronRight } from "lucide-react";
+import type { MacLinkStatusDTO } from "../../../shared/host";
 import { useState } from "react";
 import { boxesNeedingYou, engineLabel } from "../boxes-settings";
 import { addTailscaleBox, installBox } from "../lib/box-actions";
@@ -38,6 +39,7 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 	const actions = useBoxActions(load, confirm);
 	// The box whose page is open; null shows the list, PHONE_PAGE Pair your iPhone.
 	const [page, setPage] = useState<string | null>(null);
+	const [mac, setMac] = useState<MacLinkStatusDTO | null>(null);
 	const setups = useSetups();
 
 	const heading = (
@@ -148,8 +150,8 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 						/>
 					</span>
 				</div>
-				<CrossBox confirm={confirm} canEnable={rows.length > 1} />
-				{rows.length > 0 ? <MacLink confirm={confirm} /> : null}
+				<CrossBox confirm={confirm} canEnable={rows.length > 1} mac={mac} setMac={setMac} />
+				{rows.length > 0 ? <MacLink confirm={confirm} status={mac} setStatus={setMac} /> : null}
 				{rows.length + pending.length > 0 ? (
 					<ul className="box-list">
 						{pending.map((s) => (

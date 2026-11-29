@@ -25,6 +25,7 @@ import type { Pairings } from "./pairing";
  * list once left taskRemoved off, so no client ever heard a box drop a task.
  */
 const FORWARDED: Record<keyof EngineEventMap, true> = {
+	agentQuit: true,
 	taskUpdated: true,
 	taskRemoved: true,
 	loopsUpdated: true,
@@ -177,7 +178,11 @@ export interface ServeOptions {
 	 *  a box back down the connection it opened (duplex.ts). It reads the board
 	 *  and sends messages only, its messages are said to come from `name`, and
 	 *  `limiter` caps how many it sends. */
-	link?: { name: string; limiter?: LinkLimiter };
+	link?: {
+		name: string;
+		limiter?: LinkLimiter;
+		browserCall?: (session: unknown, body: unknown) => Promise<unknown>;
+	};
 }
 
 /** Wrong tokens or codes on one connection before it is dropped. */
@@ -200,7 +205,7 @@ const PAIRING_METHODS = new Set<string>([
  */
 export interface RpcExtension {
 	readonly methods: readonly string[];
-	handle(method: string, args: unknown[]): Promise<unknown>;
+	handle(method: string, args: unknown[], desktopDevice?: string): Promise<unknown>;
 	/** Start pushing this connection the extension's events; returns the stop. */
 	subscribe(send: (event: string, payload: unknown) => void): () => void;
 }
@@ -234,6 +239,7 @@ export function serveRpc(
 		extensions.some((ext) => ext.methods.includes(CH.sharedBrowserSelect));
 	const trusted = opts.trusted === true || !guard;
 	let device: string | null = null;
+	let sshDesktop: string | undefined;
 	let admitted = trusted || !guard?.store.locked();
 	let failures = 0;
 	// A link from another box (cross-box): its pairing is a box's, or its hello
@@ -347,6 +353,13 @@ export function serveRpc(
 			const hello = args[0] as { token?: unknown; link?: unknown } | undefined;
 			if (hello?.link === true) narrow();
 			const token = hello?.token;
+			if (guard && opts.trusted && token !== undefined) {
+				const paired = guard.store.verify(token);
+				if (paired?.kind === "desktop") {
+					sshDesktop = paired.id;
+					guard.live.pair(client, paired.id);
+				}
+			}
 			if (guard && token !== undefined && opts.trusted !== true) {
 				const d = guard.store.verify(token);
 				if (d?.kind === "box") {
@@ -375,6 +388,8 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
+		if (method === CH.macBrowserCall && !closed && opts.link?.browserCall)
+			return opts.link.browserCall(args[0], args[1]);
 		if (method === CH.sharedBrowserCall) {
 			const service = args[0];
 			const allowed = () => {
@@ -407,6 +422,15 @@ export function serveRpc(
 			unsubscribe.push(
 				ext.subscribe((event, payload) => transport.send({ t: "evt", event, payload })),
 			);
+		}
+		if (
+			guard &&
+			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)
+		) {
+			const paired = guard.store.status(device ?? sshDesktop ?? null);
+			const desktop =
+				paired.locked && paired.devices.find((d) => d.id === paired.you && d.kind === "desktop");
+			return ext.handle(method, args, desktop ? desktop.id : undefined);
 		}
 		return ext.handle(method, args);
 	};

@@ -423,6 +423,7 @@ function macHolding(
 	boxLinks: BoxLinks,
 	mac: ReturnType<typeof fakeBox>,
 	limiter?: LinkLimiter,
+	browserCall?: (session: unknown, body: unknown) => Promise<unknown>,
 ) {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
@@ -461,7 +462,9 @@ function macHolding(
 	server.onClose?.(() => offer.close());
 	serveRpc(box.engine, box.dispatcher, boxEnd.main, [offer], { pairing: box.guard });
 	const macEnd = splitClientTransport(client);
-	serveRpc(mac.engine, mac.dispatcher, macEnd.back, [], { link: { name: "the-box", limiter } });
+	serveRpc(mac.engine, mac.dispatcher, macEnd.back, [], {
+		link: { name: "the-box", limiter, browserCall },
+	});
 	return { rpc: createRpcClient(macEnd.main), close };
 }
 
@@ -474,6 +477,43 @@ const message = (n: number) => ({
 });
 
 describe("the Mac in a box's links", () => {
+	it("routes only the authenticated session's browser to the paired desktop that selected it", async () => {
+		const box = fakeBox([]);
+		const links = linksTo({}, dir());
+		const desktop = box.guard.store.lock("Mac", "desktop");
+		const mac = fakeBox([]);
+		const seen: unknown[] = [];
+		const held = macHolding(box, links, mac, undefined, async (who, body) => {
+			seen.push(who);
+			return { status: 200, body };
+		});
+		const session = { taskId: "task", terminalId: "terminal" };
+		const target = "mac:" + desktop.device.id;
+		try {
+			await expect(held.rpc.call(CH.macBrowserSelect, [true])).rejects.toThrow();
+			await held.rpc.call(CH.systemHello, [{ token: desktop.token }]);
+			expect(
+				await held.rpc.call(CH.linksOffer, [{ name: "Studio", sessionBrowser: true }]),
+			).toEqual({ browserSelected: false });
+			await held.rpc.call(CH.macBrowserSelect, [true]);
+			expect(links.defaultHost()).toBe(target);
+			expect(await links.request(target, "taskwindow", "tool", session)).toEqual({
+				status: 200,
+				body: "tool",
+			});
+			await expect(links.request(target, "desktop", "tool", session)).rejects.toThrow();
+			await expect(links.request(target, "taskwindow", "tool")).rejects.toThrow();
+			await held.rpc.call(CH.macBrowserSelect, [false]);
+			await expect(links.request(target, "taskwindow", "tool", session)).rejects.toThrow();
+			expect(seen).toEqual([session]);
+			await held.rpc.call(CH.macBrowserSelect, [true]);
+			held.close();
+			await expect(links.request(target, "taskwindow", "tool", session)).rejects.toThrow("offline");
+		} finally {
+			held.close();
+			links.dispose();
+		}
+	});
 	it("is reached back down the connection it opened, and never stored", async () => {
 		const d = dir();
 		const boxLinks = linksTo({}, d);

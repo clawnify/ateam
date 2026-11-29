@@ -80,6 +80,7 @@ interface StoredLink {
 }
 
 interface LinksFile {
+	macBrowserDevice?: string;
 	leadPair?: LeadPair;
 	version: 1;
 	/** What the Mac calls this box: how its agents are named on the others. */
@@ -140,6 +141,8 @@ export class BoxLinks implements PeerRelay {
 	private readonly callTimeoutMs: number;
 	private readonly probeMs: number;
 	private self: string | null = null;
+	private macBrowserDevice?: string;
+	private readonly browserMacs = new Map<string, RpcClient>();
 	private pair: LeadPair | null;
 	private mainProbe?: ReturnType<typeof setInterval>;
 	private readonly authorityListeners = new Set<(pair: LeadPair | null) => void>();
@@ -151,12 +154,14 @@ export class BoxLinks implements PeerRelay {
 	private readonly taskListeners = new Set<(task: TaskDTO, backend: AggregateBackend) => void>();
 	private readonly changeListeners = new Set<() => void>();
 	private readonly browserAllowed: () => boolean;
+	private readonly pairedMac: (device: string) => boolean;
 	/** The links' backends, in the order they were added, for the Lead's router. */
 	readonly backends: AggregateBackend[] = [];
 
 	constructor(opts: {
 		dataDir: string;
 		browserAllowed?: () => boolean;
+		pairedMac?: (device: string) => boolean;
 		connect?: LinkConnector;
 		log?: (line: string) => void;
 		retryMs?: readonly number[];
@@ -166,6 +171,7 @@ export class BoxLinks implements PeerRelay {
 		self?: string;
 	}) {
 		this.path = join(opts.dataDir, LINKS_FILE);
+		this.pairedMac = opts.pairedMac ?? (() => true);
 		this.browserAllowed = opts.browserAllowed ?? (() => true);
 		this.log = opts.log ?? (() => {});
 		this.connect = opts.connect ?? tailnetConnector(this.log);
@@ -173,6 +179,7 @@ export class BoxLinks implements PeerRelay {
 		this.callTimeoutMs = opts.callTimeoutMs ?? LINK_CALL_TIMEOUT_MS;
 		this.probeMs = opts.probeMs ?? LINK_PROBE_MS;
 		const f = this.read();
+		this.macBrowserDevice = f.macBrowserDevice;
 		this.pair = f.leadPair ?? null;
 		this.self = f.self ?? opts.self ?? null;
 		let migrated = false;
@@ -325,6 +332,11 @@ export class BoxLinks implements PeerRelay {
 
 	defaultHost(): string | null {
 		if (!this.browserAllowed()) return null;
+		if (this.macBrowserDevice && !this.pairedMac(this.macBrowserDevice)) {
+			this.macBrowserDevice = undefined;
+			this.write();
+		}
+		if (this.macBrowserDevice) return `mac:${this.macBrowserDevice}`;
 		return [...this.lives.values()].find((l) => l.stored.browserAccess)?.stored.url ?? null;
 	}
 
@@ -355,9 +367,71 @@ export class BoxLinks implements PeerRelay {
 		this.write();
 	}
 
-	async request(url: string, service: BrowserService, body: string): Promise<BrowserReply> {
+	offerBrowserMac(device: string, rpc: RpcClient): (withdraw?: boolean) => void {
+		this.browserMacs.set(device, rpc);
+		return (withdraw) => {
+			if (this.browserMacs.get(device) !== rpc) return;
+			if (withdraw && this.macBrowserDevice === device) {
+				this.macBrowserDevice = undefined;
+				this.write();
+			}
+			this.browserMacs.delete(device);
+		};
+	}
+
+	selectMac(device: string, select?: boolean): boolean {
+		if (!this.browserAllowed() || !this.browserMacs.has(device))
+			throw new Error("Connect and pair this Mac first.");
+		if (select === true && this.defaultHost() && this.defaultHost() !== `mac:${device}`)
+			throw new Error("Disconnect the selected browser host first.");
+		if (select !== undefined && (select || this.macBrowserDevice === device)) {
+			this.macBrowserDevice = select ? device : undefined;
+			this.write();
+		}
+		return this.macBrowserDevice === device;
+	}
+
+	async request(
+		url: string,
+		service: BrowserService,
+		body: string,
+		session?: { taskId: string; terminalId: string },
+		signal?: AbortSignal,
+	): Promise<BrowserReply> {
 		if (!this.browserAllowed())
 			throw new Error("Make this box private before using a shared browser.");
+		if (url.startsWith("mac:")) {
+			if (!session || service !== "taskwindow" || url !== this.defaultHost())
+				throw new Error("Sharing this Mac browser is turned off.");
+			const rpc = this.browserMacs.get(url.slice(4));
+			if (!rpc) throw new Error("The Mac browser is offline. Open Ateam on the Mac.");
+			signal?.throwIfAborted();
+			const cancel = () => {
+				let message;
+				try {
+					message = JSON.parse(body);
+				} catch {
+					return;
+				}
+				if (message?.method !== "tools/call") return;
+				const notification = JSON.stringify({
+					jsonrpc: "2.0",
+					method: "notifications/cancelled",
+					params: { requestId: message.id },
+				});
+				void rpc.call(CH.macBrowserCall, [session, notification]).catch(() => {});
+			};
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				return await withTimeout(
+					rpc.call(CH.macBrowserCall, [session, body]) as Promise<BrowserReply>,
+					BROWSER_TIMEOUT,
+					"the Mac browser",
+				);
+			} finally {
+				signal?.removeEventListener("abort", cancel);
+			}
+		}
 		const l = this.lives.get(url);
 		if (
 			!l?.stored.browserAccess ||
@@ -897,6 +971,7 @@ export class BoxLinks implements PeerRelay {
 			const raw = JSON.parse(readFileSync(this.path, "utf8")) as Partial<LinksFile>;
 			const links = Array.isArray(raw.links) ? raw.links.filter(isStored) : [];
 			return {
+				...(typeof raw.macBrowserDevice === "string" && { macBrowserDevice: raw.macBrowserDevice }),
 				...(isLeadPair(raw.leadPair) ? { leadPair: raw.leadPair } : {}),
 				version: 1,
 				self: typeof raw.self === "string" ? raw.self : null,
@@ -910,6 +985,7 @@ export class BoxLinks implements PeerRelay {
 
 	private write(lives = [...this.lives.values()]): void {
 		const f: LinksFile = {
+			...(this.macBrowserDevice && { macBrowserDevice: this.macBrowserDevice }),
 			...(this.pair ? { leadPair: this.pair } : {}),
 			version: 1,
 			self: this.self,
@@ -940,17 +1016,27 @@ export function offerExtension(
 ): RpcExtension & { close(): void } {
 	let rpc: RpcClient | null = null;
 	let name: string | null = null;
+	let generation = 0;
+	let dropBrowser: ((withdraw?: boolean) => void) | undefined;
 	let detach: ((withdraw?: boolean) => void) | null = null;
 	return {
-		methods: [CH.linksOffer, CH.linksWithdraw],
-		handle: async (method, args) => {
+		methods: [CH.linksOffer, CH.linksWithdraw, CH.macBrowserSelect],
+		handle: async (method, args, desktop) => {
+			if (method === CH.macBrowserSelect) {
+				if (!desktop || !dropBrowser || typeof args[0] !== "boolean")
+					throw new Error("Pair and link this Mac first.");
+				return links.selectMac(desktop, args[0]);
+			}
+			const current = ++generation;
 			if (method === CH.linksWithdraw) {
+				dropBrowser?.(true);
+				dropBrowser = undefined;
 				detach?.(true);
 				detach = null;
 				name = null;
 				return;
 			}
-			const raw = (args[0] ?? {}) as { name?: unknown };
+			const raw = (args[0] ?? {}) as { name?: unknown; sessionBrowser?: unknown };
 			const want = typeof raw.name === "string" ? raw.name.trim().slice(0, 100) : "";
 			if (!want) throw new Error("Say what this computer is called (name).");
 			if (links.status().some((l) => l.name === want))
@@ -958,12 +1044,21 @@ export function offerExtension(
 			rpc ??= createRpcClient(back);
 			// It has to answer on the way back before anything here counts on it.
 			await withTimeout(rpc.call(CH.systemHello), callTimeoutMs, "the computer");
+			if (generation !== current) throw new Error("This link offer has ended.");
+			dropBrowser?.();
+			dropBrowser = undefined;
 			detach?.(name !== want);
 			detach = links.attach(want, rpc, OFFER_AWAY);
 			name = want;
+			if (desktop && raw.sessionBrowser === true) {
+				dropBrowser = links.offerBrowserMac(desktop, rpc);
+				return { browserSelected: links.selectMac(desktop) };
+			}
 		},
 		subscribe: () => () => {},
 		close: () => {
+			generation++;
+			dropBrowser?.();
 			detach?.();
 			detach = null;
 		},
