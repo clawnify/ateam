@@ -4,10 +4,7 @@ import type { AteamDb } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
-import { liveAgentIds } from "../src/services";
-
-// The glyphs a card shows for what runs in a task (TaskDTO.agentIds) come from
-// this: live sessions only, in the order they were opened.
+import { taskSessionAgents } from "../src/services";
 
 function createTestDb(): AteamDb {
 	const sqlite = new Database(":memory:");
@@ -42,6 +39,15 @@ test("lists the agent of every live session, oldest first, and skips dead ones",
 		});
 	}
 	const pty = { has: (id: string) => id !== "dead" };
-	expect(liveAgentIds(db, pty, task.id)).toEqual(["claude", "shell", "claude"]);
-	expect(liveAgentIds(db, { has: () => false }, task.id)).toEqual([]);
+	expect(taskSessionAgents(db, pty, task.id)).toEqual({ agentIds: ["claude", "shell", "claude"] });
+	const shellOnly = { has: (id: string) => id === "b" };
+	const agent = repo.getSessionByTerminal(db, "a")!;
+	repo.updateSession(db, agent.id, { exitReason: "stranded" });
+	expect(taskSessionAgents(db, shellOnly, task.id)).toEqual({
+		agentIds: ["shell"],
+		tabAgentIds: ["claude", "shell"],
+	});
+	repo.updateSession(db, agent.id, { exitReason: "closed" });
+	expect(taskSessionAgents(db, shellOnly, task.id)).toEqual({ agentIds: ["shell"] });
+	expect(taskSessionAgents(db, { has: () => false }, task.id)).toEqual({ agentIds: [] });
 });

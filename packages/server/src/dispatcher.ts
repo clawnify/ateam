@@ -78,8 +78,8 @@ import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
 import {
 	boardToolsMissing,
-	liveAgentIds,
 	type Services,
+	taskSessionAgents,
 	toProjectDTO,
 	toSessionDTO,
 	toTaskDTO,
@@ -409,7 +409,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 					toTaskDTO(
 						t,
 						services.pendingSeeds.has(t.id),
-						liveAgentIds(db, services.pty, t.id),
+						taskSessionAgents(db, services.pty, t.id),
 						boardToolsMissing(services.pty, services.boardConnections, t.id),
 					),
 				),
@@ -452,7 +452,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -483,7 +483,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				task,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -508,7 +508,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
-				liveAgentIds(db, services.pty, req.taskId),
+				taskSessionAgents(db, services.pty, req.taskId),
 				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
 			);
 		},
@@ -518,7 +518,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
-				liveAgentIds(db, services.pty, req.taskId),
+				taskSessionAgents(db, services.pty, req.taskId),
 				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
 			);
 		},
@@ -548,7 +548,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -567,7 +567,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -1076,19 +1076,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// mints its own ids, or a tab that started life as a `--continue`),
 			// fall back to the newest conversation in the worktree — the same best
 			// effort the app made before, now at least aimed at the right task.
-			// Retire the old tab only once the new one is actually up. `restored`
-			// is a one-way door — the strip lists `stranded`/`reaped` and nothing
-			// else (repo.listRestorableSessions) — and a launch really can fail
-			// here: spawnAgentInTask refuses when the agent's CLI has gone missing
-			// from this machine. Stamping first would then retire the conversation
-			// with no tab to show for it, and no way back to it.
-			const spawned = await spawnAgentInTask(services, engine.sendTaskUpdated, {
-				taskId: task.id,
-				agentId: dead.agentId,
-				...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
-			});
-			repo.updateSession(db, dead.id, { exitReason: "restored" });
-			return spawned;
+			return spawnAgentInTask(
+				services,
+				engine.sendTaskUpdated,
+				{
+					taskId: task.id,
+					agentId: dead.agentId,
+					...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
+				},
+				dead.id,
+			);
 		},
 	} satisfies Record<string, (...args: never[]) => unknown>;
 
