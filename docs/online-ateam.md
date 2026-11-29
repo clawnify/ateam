@@ -331,7 +331,8 @@ browser operations. Desktop control, shortcuts and batches are unavailable.
 Choose **Stop** in the task panel to end access. Access also ends when the terminal
 exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
 hour passes. A browser action already sent to Chrome can finish. Waking the
-Mac requires a fresh approval. Select **Use own browser** to turn off the route for that box. Lead fallback still takes messages while the Mac sleeps.
+Mac requires a fresh approval. Select **Use own browser** to turn off the route
+for that box. Lead fallback still takes messages while the Mac sleeps.
 
 #### Share Chrome hosted on a box
 
@@ -673,10 +674,11 @@ the box calls back down that same connection:
   `send_message` goes across and its reply comes back.
 - **A Lead that runs on a box sees this Mac's tasks** on its board and can message them,
   weighed as a colleague's request. It can't answer a question for you.
-- **A box only reads this Mac's board and sends messages.** The Mac holds it to that
-  whatever the box says of itself: no terminals, no git, no deleting, no speaking or
-  answering as you. Mind what the board holds: every task on this Mac, in every
-  project, with what its agent last said.
+- **The board link grants read and message access.** A linked box can see every
+  project and each task’s latest agent reply. Terminals, git operations, deleting
+  tasks and answering as you stay restricted. A paired box can also use Chrome
+  when you select this Mac as its browser host and approve a task session.
+  See [Use the Chrome profile on your Mac](#use-the-chrome-profile-on-your-mac).
 - **Only while Ateam is open on the Mac.** Closed, or with the lid shut, the box lists
   the Mac as out of reach, and a message to one of its tasks fails saying so. Nothing is
   queued. A Mac that goes to sleep says nothing, so the box finds out by asking: within
