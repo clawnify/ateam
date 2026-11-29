@@ -2151,7 +2151,7 @@ export function App() {
 						</RailTile>
 						{visibleSidebarTasks.map((t) => {
 							const Icon = taskIcon(t.name);
-							// One tile, one glyph: the first live session, and a count when
+							// One tile, one glyph: the first session tab, and a count when
 							// there are more — the row and the card have room to show them all.
 							const [glyph, ...rest] = taskGlyphs(t);
 							return (
@@ -3302,7 +3302,7 @@ function OfflineTaskPanel({
 }
 
 /**
- * A task's mark where it is listed by name: one glyph per live session, or the
+ * A task's mark where it is listed by name: one glyph per session tab, or the
  * icon inferred from its name while no agent has touched it. The sidebar row
  * and the Mission Control tile draw this same one, so a tile is found by the
  * look of its row.

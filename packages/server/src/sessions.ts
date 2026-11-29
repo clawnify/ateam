@@ -336,12 +336,13 @@ export function spawnAgentInTask(
 	services: Services,
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
+	restoreRowId?: string,
 ): Promise<{ terminalId: string; effort?: Effort | null }> {
 	// Tracked, so deleting the task waits for a launch already under way instead
 	// of racing it (see worktree-guard.ts).
 	const launch = () =>
 		services.worktreeGuard.launch(input.taskId, () =>
-			launchAgent(services, notifyTaskUpdated, input),
+			launchAgent(services, notifyTaskUpdated, input, restoreRowId),
 		);
 	// A fresh launch starts a conversation of its own: nothing to collide with.
 	if (!input.resume && !input.resumeSessionId) return launch();
@@ -365,6 +366,7 @@ async function launchAgent(
 	services: Services,
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
+	restoreRowId?: string,
 ): Promise<{ terminalId: string; effort?: Effort | null }> {
 	const task = repo.getTask(services.db, input.taskId);
 	if (!task) throw new Error(`Task not found: ${input.taskId}`);
@@ -462,8 +464,21 @@ async function launchAgent(
 		const open = liveTabOn(services, task.id, resumeSessionId);
 		if (open) {
 			if (hasWork) throw new ResumeInFlightError(resumeSessionId);
+			if (restoreRowId) {
+				repo.updateSession(services.db, restoreRowId, { exitReason: "restored" });
+				notifyTaskUpdated(task.id);
+			}
 			return open;
 		}
+	}
+
+	// Resumes run in order. An earlier request may have consumed this tab even
+	// when its CLI could not identify a conversation to match with liveTabOn.
+	if (
+		restoreRowId &&
+		!repo.listRestorableSessions(services.db, task.id).some((s) => s.id === restoreRowId)
+	) {
+		throw new Error("That session is not restorable");
 	}
 
 	const requestedEffort =
@@ -524,25 +539,6 @@ async function launchAgent(
 	const mintsId = Boolean(agent.sessionIdFlag) && !input.resume && !input.agentMode;
 	const agentSessionId = resumeSessionId ?? (mintsId ? terminalId : null);
 	const isResume = Boolean(input.resume || input.resumeSessionId || input.standIn);
-	repo.createSession(services.db, {
-		taskId: task.id,
-		agentId: agent.id,
-		terminalId,
-		agentSessionId,
-		cwd: task.worktreePath,
-		// A launch with something to do is work from the moment it spawns, which is
-		// what lets its box stay awake for it (isWorking). A resume, or a pane with
-		// nothing to do, sits idle at the prompt until someone types.
-		status: hasWork ? "running" : "idle",
-	});
-	// The tab this one is picking up is no longer waiting to be restored.
-	if (resumeSessionId) {
-		for (const prior of repo.listRestorableSessions(services.db, task.id)) {
-			if (prior.agentSessionId === resumeSessionId) {
-				repo.updateSession(services.db, prior.id, { exitReason: "restored" });
-			}
-		}
-	}
 
 	// Keep the prompt that started this task. It is the only full-sentence record
 	// of intent anywhere: `name` is a slug of its first six words, and the column
@@ -641,6 +637,17 @@ async function launchAgent(
 	// AgentExit). Quoted: on macOS the script lives under "Application Support".
 	const notify = `'${services.notifyScriptPath.replace(/'/g, `'\\''`)}'`;
 	const command = `${agentCmd}; sh ${notify} AgentExit; exec ${shell} -l`;
+	repo.createSession(services.db, {
+		taskId: task.id,
+		agentId: agent.id,
+		terminalId,
+		agentSessionId,
+		cwd: task.worktreePath,
+		// A launch with something to do is work from the moment it spawns, which is
+		// what lets its box stay awake for it (isWorking). A resume, or a pane with
+		// nothing to do, sits idle at the prompt until someone types.
+		status: hasWork ? "running" : "idle",
+	});
 	// Watch for the board tools reaching it (board-connections.ts), from before
 	// the agent can possibly connect. Agent mode carries none by design.
 	if (!(agent.id === "claude" && input.agentMode)) {
@@ -653,6 +660,18 @@ async function launchAgent(
 		cwd: task.worktreePath,
 		env,
 	});
+
+	// Retire the source tabs only after setup and spawn, before announcing the replacement.
+	if (restoreRowId || resumeSessionId) {
+		for (const prior of repo.listRestorableSessions(services.db, task.id)) {
+			if (
+				prior.id === restoreRowId ||
+				(resumeSessionId && prior.agentSessionId === resumeSessionId)
+			) {
+				repo.updateSession(services.db, prior.id, { exitReason: "restored" });
+			}
+		}
+	}
 
 	// Arm before the first turn can possibly end. The entry is consumed by the
 	// turn-end hook, or dropped if the pane dies first.

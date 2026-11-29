@@ -51,7 +51,7 @@ import { PtyClient } from "./pty/pty-client";
 import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
-import { boardToolsMissing, liveAgentIds, type Services, toTaskDTO } from "./services";
+import { boardToolsMissing, type Services, taskSessionAgents, toTaskDTO } from "./services";
 import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import {
 	adoptReportedConversation,
@@ -332,7 +332,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				toTaskDTO(
 					task,
 					pendingSeeds.has(taskId),
-					liveAgentIds(db, pty, taskId),
+					taskSessionAgents(db, pty, taskId),
 					boardToolsMissing(pty, boardConnections, taskId),
 				),
 			);
