@@ -3992,7 +3992,8 @@ export function TaskPanel({
 		},
 		[task.id],
 	);
-	const browserHostName = task.browserHost?.replace(/^wss?:\/\//, "");
+	const usesMacBrowser = task.browserHost?.startsWith("mac:");
+	const browserHostName = usesMacBrowser ? "the paired Mac" : task.browserHost?.replace(/^wss?:\/\//, "");
 	const loadBrowser = useCallback(
 		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
 			run(async () => {
@@ -4702,7 +4703,7 @@ export function TaskPanel({
 				    session hot-reloads this file while the preload stays behind. */}
 				{/* A task on a box drives the box's own Chrome, so there the button
 				    opens that browser in a panel instead of raising this Mac's. */}
-				{alias !== null ? (
+				{usesMacBrowser ? null : alias !== null ? (
 					<IconButton
 						icon={Globe}
 						active={browserOpen}

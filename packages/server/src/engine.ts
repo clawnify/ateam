@@ -583,7 +583,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	});
 	if (opts.browserRoute) {
 		const route = opts.browserRoute;
-		hooks.setBrowserRelay(async (terminalId, service, body) => {
+		hooks.setBrowserRelay(async (terminalId, service, body, signal) => {
 			const session = repo.getSessionByTerminal(db, terminalId);
 			const host = session && repo.getTask(db, session.taskId)?.browserHost;
 			if (
@@ -593,7 +593,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				session.exitReason != null
 			)
 				throw new Error("This browser session is no longer active.");
-			return route.request(host, service, body, { taskId: session.taskId, terminalId });
+			return route.request(host, service, body, { taskId: session.taskId, terminalId }, signal);
 		});
 	}
 	hooks.setPeerInbox({

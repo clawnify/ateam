@@ -16,6 +16,7 @@ export interface BrowserRoute {
 		service: BrowserService,
 		body: string,
 		session?: { taskId: string; terminalId: string },
+		signal?: AbortSignal,
 	): Promise<BrowserReply>;
 }
 

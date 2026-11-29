@@ -14,6 +14,7 @@ const raw = JSON.stringify({
 
 function fixture() {
 	let awake = true;
+	let connection = randomUUID();
 	const sent: string[] = [];
 	const host = new MacBrowser(
 		() => {},
@@ -22,6 +23,7 @@ function fixture() {
 			sent.push(scope);
 			return { body: "{}", status: 200 };
 		},
+		async () => connection,
 	);
 	const call = (who = a, body = raw) =>
 		host.call(
@@ -32,7 +34,7 @@ function fixture() {
 			() => true,
 		);
 	const pending = async (who = a) => {
-		await Promise.resolve();
+		await Bun.sleep(0);
 		const request = host.list().find((item) => item.terminalId === who.terminalId);
 		if (!request) throw new Error("Missing request");
 		return request.id;
@@ -40,6 +42,9 @@ function fixture() {
 	return {
 		host,
 		sent,
+		reconnect: () => {
+			connection = randomUUID();
+		},
 		call,
 		pending,
 		lock: () => {
@@ -114,7 +119,7 @@ test("expiry is enforced even if the OS delays timers", async () => {
 		assert(allowed);
 		setSystemTime(new Date(allowed.expiresAt + 1));
 		const after = call();
-		await Promise.resolve();
+		await Bun.sleep(0);
 		const [renewed] = host.list();
 		assert(renewed);
 		expect(renewed.state).toBe("pending");
@@ -154,6 +159,7 @@ test("Stop during dispatch aborts the request and suppresses a late reply", asyn
 			await dispatching;
 			return { status: 200, body: "late result" };
 		},
+		async () => "test-connection",
 	);
 	const operation = host.call(
 		"box",
@@ -162,7 +168,7 @@ test("Stop during dispatch aborts the request and suppresses a late reply", asyn
 		async () => "First",
 		() => true,
 	);
-	await Promise.resolve();
+	await Bun.sleep(0);
 	const [request] = host.list();
 	assert(request);
 	const id = request.id;
@@ -172,4 +178,26 @@ test("Stop during dispatch aborts the request and suppresses a late reply", asyn
 	expect(signal?.aborted).toBe(true);
 	finish();
 	await expect(operation).rejects.toThrow("ended");
+});
+
+test("cancelling the waiting read removes its prompt; changing Chrome requires new consent", async () => {
+	const { host, call, sent, pending, reconnect } = fixture();
+	const abandoned = call();
+	await pending();
+	const rejected = abandoned.then(() => "", (err) => err.message);
+	await call(
+		a,
+		JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }),
+	);
+	expect(await rejected).toContain("ended");
+	expect(host.list()).toHaveLength(0);
+	expect(sent).toHaveLength(0);
+	const first = call();
+	host.decide(await pending(), true);
+	await first;
+	reconnect();
+	const second = call();
+	host.decide(await pending(), false);
+	await expect(second).rejects.toThrow();
+	expect(sent).toHaveLength(1);
 });

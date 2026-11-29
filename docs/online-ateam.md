@@ -330,7 +330,9 @@ browser operations. Desktop control, shortcuts and batches are unavailable.
 
 Choose **Stop** in the task panel to end access. Access also ends when the terminal
 exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
-hour passes. A browser action already sent to Chrome can finish. Waking the
+hour passes. Changing the connected Chrome profile requires fresh approval. A
+cancelled request waiting for approval is discarded. A browser action already
+sent to Chrome can finish. Waking the
 Mac requires a fresh approval. Select **Use own browser** to turn off the route
 for that box. Lead fallback still takes messages while the Mac sleeps.
 

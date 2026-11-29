@@ -12,6 +12,7 @@ export interface BrowserCaller {
 interface Grant {
 	view: MacBrowserSession;
 	scope: string;
+	connection: string;
 	cancel: AbortController;
 	permission: Promise<boolean>;
 	answer: (allow: boolean) => void;
@@ -39,16 +40,22 @@ export async function checkMacBrowser() {
 	const health = (await res.json()) as {
 		extensionConnected?: boolean;
 		scopedSessions?: boolean;
+		scopedConnectionId?: string;
 	} | null;
 	if (health?.extensionConnected !== true)
 		throw new Error("Open Chrome with TaskWindow paired to your profile.");
-	if (health.scopedSessions !== true)
+	if (
+		health.scopedSessions !== true ||
+		!health.scopedConnectionId ||
+		!UUID.test(health.scopedConnectionId)
+	)
 		throw new Error(
 			"Update the TaskWindow daemon and Chrome extension for session-scoped sharing.",
 		);
+	return health.scopedConnectionId;
 }
 
-async function dispatch(scope: string, body: string, signal: AbortSignal) {
+async function dispatch(scope: string, body: string, signal: AbortSignal, connection?: string) {
 	const token =
 		process.env.TASKWINDOW_TOKEN ||
 		(
@@ -62,6 +69,7 @@ async function dispatch(scope: string, body: string, signal: AbortSignal) {
 		method: "POST",
 		headers: {
 			authorization: `Bearer ${token}`,
+			...(connection && { "x-taskwindow-connection": connection }),
 			"content-type": "application/json",
 			accept: "application/json, text/event-stream",
 		},
@@ -80,11 +88,16 @@ async function dispatch(scope: string, body: string, signal: AbortSignal) {
  * Each call captures its grant object, so Stop followed by Allow cannot revive it. */
 export class MacBrowser {
 	private readonly grants = new Map<string, Grant>();
+	private readonly calls = new Map<
+		string,
+		{ box: string; terminalId: string; cancel: AbortController; grant?: Grant }
+	>();
 
 	constructor(
 		private readonly changed: (request?: MacBrowserSession) => void,
 		private readonly available: () => boolean,
 		private readonly send = dispatch,
+		private readonly connection = checkMacBrowser,
 	) {}
 
 	list() {
@@ -100,6 +113,10 @@ export class MacBrowser {
 	}
 
 	end(box?: string, terminalId?: string) {
+		for (const op of this.calls.values()) {
+			if ((!box || op.box === box) && (!terminalId || op.terminalId === terminalId))
+				op.cancel.abort();
+		}
 		for (const g of this.grants.values()) {
 			if ((!box || g.view.box === box) && (!terminalId || g.view.terminalId === terminalId))
 				this.remove(g);
@@ -120,14 +137,14 @@ export class MacBrowser {
 		this.changed();
 	}
 
-	private request(box: string, caller: BrowserCaller, task: string): Grant {
+	private request(box: string, caller: BrowserCaller, task: string, connection: string): Grant {
 		for (const g of this.grants.values()) {
 			if (
 				g.view.box === box &&
 				g.view.taskId === caller.taskId &&
 				g.view.terminalId === caller.terminalId
 			) {
-				if (Date.now() < g.view.expiresAt) return g;
+				if (Date.now() < g.view.expiresAt && connection === g.connection) return g;
 				this.remove(g);
 			}
 		}
@@ -147,6 +164,7 @@ export class MacBrowser {
 				expiresAt: Date.now() + APPROVAL_MS,
 			},
 			scope: randomUUID(),
+			connection,
 			cancel: new AbortController(),
 			permission,
 			answer,
@@ -177,6 +195,11 @@ export class MacBrowser {
 			throw new Error("Invalid Mac browser request.");
 		const caller = { taskId: who.taskId, terminalId: who.terminalId };
 		const msg = JSON.parse(raw);
+		if (msg?.jsonrpc === "2.0" && msg.method === "notifications/cancelled") {
+			const key = JSON.stringify([box, caller.taskId, caller.terminalId, msg.params?.requestId]);
+			this.calls.get(key)?.cancel.abort();
+			return { status: 202, body: "" };
+		}
 		if (
 			!msg ||
 			msg.jsonrpc !== "2.0" ||
@@ -187,17 +210,49 @@ export class MacBrowser {
 		// Discovery runs before an agent has even asked to browse. The scoped
 		// endpoint only returns metadata here; a JSON-RPC batch is never accepted.
 		if (discovery.has(msg.method)) return this.send(randomUUID(), raw, AbortSignal.timeout(15_000));
-		const task = await verify(caller);
-		if (!linked() || !this.available()) throw new Error("Mac browser access ended.");
-		const g = this.request(box, caller, task);
-		const waited = g.view.state === "pending";
-		if (!(await g.permission)) throw new Error("Mac browser permission was declined or ended.");
-		if (waited) await verify(caller);
-		if (!linked() || !this.available() || g.cancel.signal.aborted || Date.now() >= g.view.expiresAt)
-			throw new Error("Mac browser access ended.");
-		const reply = await this.send(g.scope, raw, g.cancel.signal);
-		if (g.cancel.signal.aborted || !linked() || !this.available() || Date.now() >= g.view.expiresAt)
-			throw new Error("Mac browser access ended.");
-		return reply;
+		if (typeof msg.id !== "string" && typeof msg.id !== "number")
+			throw new Error("Missing browser request ID.");
+		const key = JSON.stringify([box, caller.taskId, caller.terminalId, msg.id]);
+		if (this.calls.has(key)) throw new Error("Browser request already in flight.");
+		if (this.calls.size >= 64) throw new Error("Too many browser requests in flight.");
+		const cancel = new AbortController();
+		const op: { box: string; terminalId: string; cancel: AbortController; grant?: Grant } = {
+			box,
+			terminalId: caller.terminalId,
+			cancel,
+		};
+		this.calls.set(key, op);
+		try {
+			const [task, connection] = await Promise.all([verify(caller), this.connection()]);
+			cancel.signal.throwIfAborted();
+			if (!linked() || !this.available()) throw new Error("Mac browser access ended.");
+			const g = this.request(box, caller, task, connection);
+			op.grant = g;
+			if (g.view.state === "pending") {
+				const stopped = new Promise<boolean>((resolve) => {
+					cancel.signal.addEventListener("abort", () => resolve(false), { once: true });
+				});
+				if (!(await Promise.race([g.permission, stopped])))
+					throw new Error("Mac browser permission was declined or ended.");
+				await verify(caller);
+			}
+			const signal = AbortSignal.any([cancel.signal, g.cancel.signal]);
+			const ended = () =>
+				signal.aborted || !linked() || !this.available() || Date.now() >= g.view.expiresAt;
+			if (ended()) throw new Error("Mac browser access ended.");
+			const reply = await this.send(g.scope, raw, signal, connection);
+			if (reply.status === 409 && this.grants.has(g.view.id)) this.remove(g);
+			if (ended()) throw new Error("Mac browser access ended.");
+			return reply;
+		} finally {
+			this.calls.delete(key);
+			const g = op.grant;
+			if (
+				g?.view.state === "pending" &&
+				this.grants.has(g.view.id) &&
+				![...this.calls.values()].some((other) => other.grant === g)
+			)
+				this.remove(g);
+		}
 	}
 }

@@ -396,6 +396,7 @@ export class BoxLinks implements PeerRelay {
 		service: BrowserService,
 		body: string,
 		session?: { taskId: string; terminalId: string },
+		signal?: AbortSignal,
 	): Promise<BrowserReply> {
 		if (!this.browserAllowed())
 			throw new Error("Make this box private before using a shared browser.");
@@ -404,11 +405,32 @@ export class BoxLinks implements PeerRelay {
 				throw new Error("Sharing this Mac browser is turned off.");
 			const rpc = this.browserMacs.get(url.slice(4));
 			if (!rpc) throw new Error("The Mac browser is offline. Open Ateam on the Mac.");
-			return withTimeout(
-				rpc.call(CH.macBrowserCall, [session, body]) as Promise<BrowserReply>,
-				BROWSER_TIMEOUT,
-				"the Mac browser",
-			);
+			signal?.throwIfAborted();
+			const cancel = () => {
+				let message;
+				try {
+					message = JSON.parse(body);
+				} catch {
+					return;
+				}
+				if (message?.method !== "tools/call") return;
+				const notification = JSON.stringify({
+					jsonrpc: "2.0",
+					method: "notifications/cancelled",
+					params: { requestId: message.id },
+				});
+				void rpc.call(CH.macBrowserCall, [session, notification]).catch(() => {});
+			};
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				return await withTimeout(
+					rpc.call(CH.macBrowserCall, [session, body]) as Promise<BrowserReply>,
+					BROWSER_TIMEOUT,
+					"the Mac browser",
+				);
+			} finally {
+				signal?.removeEventListener("abort", cancel);
+			}
 		}
 		const l = this.lives.get(url);
 		if (
