@@ -1673,7 +1673,9 @@ export function App() {
 	const [notificationTask, setNotificationTask] = useState<TaskDTO | null>(null);
 	useEffect(() => window.ateam.events.onOpenTask?.(setNotificationTask), []);
 	useEffect(() => {
-		if (!notificationTask || !projectsLoaded) return;
+		// A new dashboard can know its local projects before the box project
+		// arrives. openTask needs that project's card to switch to it.
+		if (!notificationTask || !projectsLoaded || !cardByProject.has(notificationTask.projectId)) return;
 		setNotificationTask(null);
 		openTask(notificationTask);
 	});

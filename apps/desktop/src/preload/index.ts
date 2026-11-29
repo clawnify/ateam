@@ -24,6 +24,15 @@ import {
 import { type AteamTheme, THEME_CH, themeOrDefault } from "../shared/theme";
 import { type AteamWindow, WINDOW_CH } from "../shared/window";
 
+// A notification can open a new window before React subscribes. Keep the
+// latest destination until the dashboard is ready to take it.
+let pendingOpenTask: TaskDTO | undefined;
+const openTaskListeners = new Set<(task: TaskDTO) => void>();
+ipcRenderer.on(CH.evtOpenTask, (_event, task: TaskDTO) => {
+	if (!openTaskListeners.size) pendingOpenTask = task;
+	for (const listen of openTaskListeners) listen(task);
+});
+
 const api: AteamApi = {
 	projects: {
 		issues: (repository, refresh) => ipcRenderer.invoke(CH.projectsIssues, repository, refresh),
@@ -160,9 +169,15 @@ const api: AteamApi = {
 			return () => ipcRenderer.off(CH.evtOpenSettings, handler);
 		},
 		onOpenTask: (cb: (task: TaskDTO) => void) => {
-			const handler = (_: unknown, task: TaskDTO) => cb(task);
-			ipcRenderer.on(CH.evtOpenTask, handler);
-			return () => ipcRenderer.off(CH.evtOpenTask, handler);
+			openTaskListeners.add(cb);
+			if (pendingOpenTask) {
+				const task = pendingOpenTask;
+				pendingOpenTask = undefined;
+				cb(task);
+			}
+			return () => {
+				openTaskListeners.delete(cb);
+			};
 		},
 		onTaskRemoved: (cb: (taskId: string) => void) => {
 			const handler = (_: unknown, taskId: string) => cb(taskId);

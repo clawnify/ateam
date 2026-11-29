@@ -243,15 +243,13 @@ function createWindow(projectId?: string): BrowserWindow {
 // dashboard spans every project, so it can show any task.
 function openTaskInItsWindow(task: TaskDTO): void {
 	const live = [...windowProject].filter(([w]) => !w.isDestroyed());
-	let win =
+	const existing =
 		live.find(([, pid]) => pid === task.projectId)?.[0] ??
 		live.find(([, pid]) => pid === null)?.[0];
-	if (!win) {
-		win = createWindow();
-		win.webContents.once("did-finish-load", () => win?.webContents.send(CH.evtOpenTask, task));
-	} else {
-		win.webContents.send(CH.evtOpenTask, task);
-	}
+	const win = existing ?? createWindow();
+	const open = () => win.webContents.send(CH.evtOpenTask, task);
+	if (!existing || win.webContents.isLoadingMainFrame()) win.webContents.once("did-finish-load", open);
+	else open();
 	if (win.isMinimized()) win.restore();
 	win.show();
 	win.focus();
