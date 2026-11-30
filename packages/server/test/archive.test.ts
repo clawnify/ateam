@@ -68,6 +68,16 @@ describe("archiveIdleTasks", () => {
 		makeTask(db, "merged", { ...old, column: "merged" });
 		const live = makeTask(db, "live", old);
 		makeTask(db, "waiting", { ...old, waitingReason: "review", waitingUntil: NOW + DAY });
+		makeTask(db, "question", {
+			...old,
+			question: {
+				id: "q",
+				text: "Release?",
+				askedAt: NOW - 90 * DAY,
+				options: [],
+				allowText: true,
+			},
+		});
 		const looped = makeTask(db, "looped", old);
 		repo.ensureLoop(db, {
 			id: "loop-1",
@@ -115,6 +125,20 @@ describe("archiveIdleTasks", () => {
 		repo.updateTask(db, t.id, { archivedAt: null, restoredAt: NOW + DAY });
 		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW + 2 * DAY)).toEqual([]);
 		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW + 31 * DAY)).toEqual([t.id]);
+	});
+
+	it("gives a task a message never reached a fresh stretch: its card just went to Needs You", () => {
+		const db = createTestDb();
+		const undelivered = {
+			state: "failed" as const,
+			from: ["lead" as const],
+			why: "its agent quit 7 s after Ateam started it",
+			opening: "who should know?",
+			at: NOW - DAY,
+		};
+		const t = makeTask(db, "month-old", { lastEventAt: NOW - 45 * DAY, undelivered });
+		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW)).toEqual([]);
+		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW + 30 * DAY)).toEqual([t.id]);
 	});
 
 	it("does not re-archive an archived task on the next pass", () => {

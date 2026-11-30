@@ -3,6 +3,7 @@
 // renderer, the Electron main process, and the (future) headless @ateam/server
 // over SSH — shares one definition without pulling in node/electron/db internals.
 
+import type { AgentEffort, Effort } from "./effort";
 import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 
 /**
@@ -184,7 +185,17 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // one address, and switches for the box's browser and for everything else its
 // engine starts. New methods only, served by a box's daemon: an older box
 // answers "Unknown method" (FEATURE_MIN_VERSION.proxy).
-export const PROTOCOL_VERSION = 39;
+// v40: this Mac joins its boxes' links. A box can't dial the Mac, so the Mac
+// offers itself down the connection it opened (links:offer, links:withdraw) and
+// the box calls back over it, in frames wrapped as `{ t: "back", frame }`
+// (duplex.ts): the box's agents and its Lead then list and message the Mac's
+// tasks, as they do a linked box's, and the Mac's agents reach the box's. New
+// methods and a frame an older end drops unread: a v39 box is left out of it
+// (FEATURE_MIN_VERSION.macLink). Settings gained `client.macLink`, read by the
+// desktop alone.
+// v41: model effort discovery and per-launch overrides for tasks and loops.
+// v42: installation and stored link IDs, and conditional links:remove.
+export const PROTOCOL_VERSION = 42;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -276,6 +287,30 @@ export interface TaskProposalDTO {
 	/** A loop's follow-up, sent once after each run's first reply. */
 	followUp?: string;
 	proposedAt: number;
+}
+
+/**
+ * A message from the Lead chat or the user (a reply, an answer to a question)
+ * that did not reach the task's agent: Ateam started an agent for it, and that
+ * agent could not start, quit before it started up, or has not started up for
+ * two minutes. The engine files the card in Needs You when it sets this. It is
+ * cleared once an agent of the task shows up again; a client tells the user
+ * once per (task, `at`).
+ */
+export interface TaskUndeliveredDTO {
+	/** "failed": the agent will never read it. "stalled": the agent is still
+	 *  there but has not started up, most likely held at a prompt in its
+	 *  terminal (a folder trust or hook review dialog, a sign-in); it reads the
+	 *  message once the user clears that. */
+	state: "failed" | "stalled";
+	/** Who sent what did not arrive: the Lead (of any machine), the user, or both. */
+	from: ("lead" | "user")[];
+	/** Why, as a clause: "its agent quit 7 s after Ateam started it, ...". */
+	why: string;
+	/** The first line of the Lead's first such message, or else the user's:
+	 *  what the Lead's agent is told it sent. */
+	opening: string;
+	at: number;
 }
 
 /**
@@ -420,12 +455,18 @@ export const FEATURE_MIN_VERSION = {
 	/** v30 added links between boxes (links:*, peers:list, peers:sendFromBox). An
 	 *  older box is left out of them until it is updated. */
 	crossBox: 30,
+	removeBoardLinks: 42,
 	/** v25 added githubAccess:*. An older box answers "Unknown method", so clients
 	 *  point at its terminal (gh auth login) and at Update box instead. */
 	githubAccess: 25,
 	/** v39 added proxy:* on a box. An older box answers "Unknown method", so the
 	 *  box page offers its update instead of a proxy form. */
 	proxy: 39,
+	/** v40 added links:offer and the session a box opens back to the Mac that
+	 *  holds it. An older box is left out of both directions until it is updated:
+	 *  a Mac task that reached it would get no answer back. */
+	macLink: 40,
+	agentEffort: 41,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;
@@ -515,6 +556,8 @@ export interface RegisterProjectOptions {
 }
 
 export interface GitStatusSnapshot {
+	/** HEAD has a commit outside the base branch. Absent on older snapshots or unknown bases. */
+	hasBranchCommits?: boolean;
 	ahead: number;
 	behind: number;
 	/** Files in the task's diff against its base that haven't landed there:
@@ -574,6 +617,8 @@ export interface CreateIssueTaskInput {
 }
 
 export interface TaskDTO {
+	/** Paired host URL for this task’s shared browser. */
+	browserHost?: string | null;
 	/** Canonical source issue URL; absent on older engines. */
 	issueUrl?: string | null;
 	id: string;
@@ -596,6 +641,8 @@ export interface TaskDTO {
 	 * the same as empty — a read-only addition, so no protocol bump.
 	 */
 	agentIds?: string[];
+	/** All live and restorable tab icons in launch order. Omitted when identical to agentIds. */
+	tabAgentIds?: string[];
 	/**
 	 * Why an agent live in this task can't use the board tools (ask_user,
 	 * send_message, show_page, proposals): a sentence for the user, set once the
@@ -646,6 +693,8 @@ export interface TaskDTO {
 	 *  waiting on; null when nothing is pending. Absent on an engine older than
 	 *  v19, which reads the same. */
 	question?: TaskQuestionDTO | null;
+	/** Later cards in filing order. Their contents arrive when they become current. */
+	queuedQuestions?: Pick<TaskQuestionDTO, "id" | "pageId">[];
 	/** When the agent last finished a turn with a reply (read it with
 	 *  tasks:lastReply); null until one has. Absent on an engine older than v19. */
 	lastReplyAt?: number | null;
@@ -660,6 +709,11 @@ export interface TaskDTO {
 	 *  a few minutes after its agent goes quiet; null until the first one, and
 	 *  absent on an engine older than v23. */
 	summary?: string | null;
+	/** The last message from the Lead or the user that did not reach this
+	 *  task's agent; null once an agent of the task has shown up since. Absent
+	 *  on an older engine, which reads the same: a read-only addition, so no
+	 *  protocol bump. */
+	undelivered?: TaskUndeliveredDTO | null;
 	/** Done-vs-ongoing verdict, derived from this row (no git/gh calls). */
 	triage: TaskTriage;
 }
@@ -844,12 +898,20 @@ export interface ClientSettings {
 	 * forgotten.
 	 */
 	leadBox: string | null;
+	leadPair?: import("./lead-role").LeadPair | null;
 	/**
 	 * Whether the boxes this Mac holds reach each other (cross-box, v30): each
 	 * pair gets a link, a pairing of kind "box", that reads the board and sends
 	 * messages. Off until the user turns it on in Settings → Boxes.
 	 */
 	crossBox: boolean;
+	/**
+	 * Whether this Mac is linked with the boxes it holds (v40): agents here list
+	 * and message the tasks on them, and their agents and Leads this Mac's, while
+	 * Ateam is open. A link reads the board and sends messages, as between boxes.
+	 * Off until the user turns it on in Settings → Boxes.
+	 */
+	macLink: boolean;
 }
 export type ThemeId = "dark" | "light" | "classic";
 
@@ -1023,6 +1085,8 @@ export interface LoopDTO {
 	prompt: string | null;
 	/** Which coding agent each run launches (agent-session loops). */
 	agentId: string | null;
+	/** The requested effort, resolved against the current model on each run. */
+	effort?: Effort | null;
 	/** Optional second turn, sent once after the agent's first reply. */
 	followUp: string | null;
 	/** Whether each run launches its agent permission-free (the composer's Auto mode). */
@@ -1139,7 +1203,14 @@ export interface CleanupReport {
  * version for the compatibility check, and which agents its box actually has.
  */
 export interface SystemInfo {
+	/** Identifies this engine database across routes and restarts (v42). */
+	installationId?: string | null;
+	/** This connection serves the shared browser routes. */
+	supportsSharedBrowser?: true;
 	protocolVersion: number;
+	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
+	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1152,6 +1223,8 @@ export interface SystemInfo {
 	/** How this connection may use the box (v29; absent from an older engine,
 	 *  which is always open). */
 	pairing?: PairingState;
+	/** Only for a paired box link, so it can discard stale browser selections on reconnect. */
+	browserAccess?: BrowserAccess | null;
 	/** The address the box's network port listens on (`<host>:<port>`), or null
 	 *  when it has none (v30; absent before). What other boxes link to. */
 	wsAddr?: string | null;
@@ -1186,7 +1259,10 @@ export const NO_GIT_IDENTITY =
 	"This box has no name and email for commits yet. Connect GitHub on it, which sets them from your account, or set them in its terminal: git config --global user.name and user.email.";
 
 /** One device paired with a box. */
+export type BrowserAccess = "browser" | "computer";
+
 export interface PairedDeviceDTO {
+	browserAccess?: BrowserAccess;
 	id: string;
 	/** What the user called it ("iPhone", "MacBook Pro"). */
 	label: string;
@@ -1218,6 +1294,10 @@ export interface PairingGrantDTO {
 
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
+	/** Default browser host for new tasks on this worker. */
+	browserAccess?: BrowserAccess;
+	/** Identifies this stored link across reconnects, including unpaired links (v42). */
+	id?: string;
 	/** What the Mac calls the other box (its alias). */
 	name: string;
 	/** Where it is reached: `ws://<host>:<port>`. */
@@ -1245,8 +1325,10 @@ export interface RemoteSenderDTO {
 	box: string;
 	taskId: string;
 	name: string;
-	/** The agent's label ("Claude Code"). */
+	/** Sender's display label, including its tab number when known. */
 	agent: string;
+	/** Paired with taskId to address a reply to this tab. Older boxes omit it. */
+	terminalId?: string;
 	/** The Lead chat on that box rather than a task's agent. Through a link it is
 	 *  weighed as a colleague's request, never as the user's own words. */
 	lead?: boolean;
@@ -1386,6 +1468,7 @@ export interface SessionHitDTO {
 // ---- IPC channel names (their own module: see channels.ts) ----
 export { CH } from "./channels";
 export * from "./dotfiles";
+export * from "./effort";
 export * from "./proxy";
 
 // ---- event payloads ----
@@ -1592,6 +1675,11 @@ export interface AteamApi {
 	};
 	agents: {
 		list(): Promise<AgentDTO[]>;
+		effort(input: {
+			projectId: string;
+			agentId: string;
+			loopId?: string;
+		}): Promise<AgentEffort | null>;
 		/**
 		 * Run this agent's official installer on the machine the engine is on, and
 		 * report what the machine looks like afterwards. `projectId` only says WHICH
@@ -1681,6 +1769,7 @@ export interface AteamApi {
 		spawnAgent(input: {
 			taskId: string;
 			agentId: string;
+			effort?: Effort;
 			yolo?: boolean;
 			resume?: boolean;
 			/** Launch the agent's own multi-agent board (e.g. `claude agents`) in the worktree. */
@@ -1695,7 +1784,7 @@ export interface AteamApi {
 			keepFiles?: string[];
 			/** Resume this exact conversation instead of starting a new one. */
 			resumeSessionId?: string;
-		}): Promise<{ terminalId: string }>;
+		}): Promise<{ terminalId: string; effort?: Effort | null }>;
 		spawnShell(input: { taskId: string }): Promise<{ terminalId: string }>;
 		/** The box's own shell, in its home folder and outside every project: the one
 		 *  already running, else a new one. One per box; it runs until it exits. */
@@ -1868,6 +1957,8 @@ export {
 } from "./connect-steps";
 // GitHub access on a box (v25): its DTOs and the wording both clients share.
 export * from "./github-access";
+// A message from the Lead or the user that did not reach a task's agent.
+export { undeliveredText } from "./undelivered";
 // The Lead chat: its items and events, the desktop's IPC channels and the
 // engine's RPC for a box's own Lead (v24).
 export * from "./lead";
@@ -1887,6 +1978,7 @@ export {
 	LeadCall,
 	UNDO_MS,
 } from "./lead-call";
+export * from "./lead-role";
 export * from "./lead-view";
 // Box providers as data: what a client asks the user for to wake a sleeping box.
 export {
@@ -1897,6 +1989,8 @@ export {
 } from "./providers";
 // How recently a task last changed, for the board and the Lead's get_board.
 export { byLatestActivity, relativeAge } from "./recency";
+// A second session, the other way, over one connection (a box calling back to the Mac).
+export * from "./duplex";
 // Transport-agnostic RPC framing + client (shared by every transport).
 export * from "./rpc";
 // Derived task tags (pure), shared by every client; icons are per-client.

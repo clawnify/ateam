@@ -52,6 +52,8 @@ export type LoopRunStatus = "ok" | "error" | "done";
 /** A question an agent asked the user (ask_user); mirrors @ateam/protocol's
  *  TaskQuestionDTO, which documents each field. */
 export interface TaskQuestion {
+	/** The authenticated tab that asked. Absent on older questions. */
+	askingTerminalId?: string;
 	id: string;
 	text: string;
 	options: string[];
@@ -61,6 +63,16 @@ export interface TaskQuestion {
 	select?: "one" | "many";
 	kind?: "permission" | "askUserQuestion";
 	pageId?: string;
+}
+
+/** A message from the Lead or the user that did not reach the task's agent;
+ *  mirrors @ateam/protocol's TaskUndeliveredDTO, which documents each field. */
+export interface TaskUndelivered {
+	state: "failed" | "stalled";
+	from: ("lead" | "user")[];
+	why: string;
+	opening: string;
+	at: number;
 }
 
 /** A task or loop an agent proposed (propose_task / propose_loop); mirrors
@@ -121,6 +133,8 @@ export interface QuestionChoice {
 }
 
 export interface GitStatusSnapshot {
+	/** HEAD has a commit outside the base branch. Absent on older snapshots or unknown bases. */
+	hasBranchCommits?: boolean;
 	ahead: number;
 	behind: number;
 	dirty: number;
@@ -200,6 +214,7 @@ export const tasks = sqliteTable(
 		/** When the task's agent first drove the box's browser (a TaskWindow tool
 		 *  call, see the BrowserUse hook); null while it never has. */
 		browserUsedAt: integer("browser_used_at"),
+		browserHost: text("browser_host"),
 		/**
 		 * Off the board: hidden from every task list (the board, the phone, the
 		 * agents' get_board and list_peers) but kept whole, worktree and branch
@@ -222,9 +237,10 @@ export const tasks = sqliteTable(
 		/** The `lastEventAt` the summary covers. Activity after it makes the
 		 *  summary stale, so the next quiet spell writes a new one. */
 		summaryAsOf: integer("summary_as_of"),
-		/** What the agent asked the user (ask_user) and waits on; null when
-		 *  nothing is pending. One at a time: a new ask replaces it. */
+		/** The question currently shown by every client. */
 		question: text("question", { mode: "json" }).$type<TaskQuestion>(),
+		/** Later questions on the same task, in the order they arrived. */
+		queuedQuestions: text("queued_questions", { mode: "json" }).$type<TaskQuestion[]>(),
 		/** The page the agent made for the user (show_page); its HTML is in
 		 *  task_pages, so listing the board never reads it. */
 		page: text("page", { mode: "json" }).$type<TaskPage>(),
@@ -234,6 +250,10 @@ export const tasks = sqliteTable(
 		/** What became of this task's decided proposals, newest last; server-side
 		 *  only (not in TaskDTO). */
 		proposalOutcomes: text("proposal_outcomes", { mode: "json" }).$type<ProposalOutcome[]>(),
+		/** The last message from the Lead or the user that did not reach the
+		 *  agent (peer-messages.ts in the server); null once an agent of the task
+		 *  has shown up since. */
+		undelivered: text("undelivered", { mode: "json" }).$type<TaskUndelivered>(),
 		lastReplyAt: integer("last_reply_at"),
 		lastEventAt: integer("last_event_at"),
 		isUnread: integer("is_unread", { mode: "boolean" }).default(false),
@@ -333,6 +353,7 @@ export const settings = sqliteTable("settings", {
 		mode: "boolean",
 	}).default(true),
 	hookPort: integer("hook_port"),
+	installationId: text("installation_id"),
 	terminalFontFamily: text("terminal_font_family"),
 	terminalFontSize: integer("terminal_font_size"),
 	notificationsMuted: integer("notifications_muted", { mode: "boolean" }),
@@ -432,6 +453,10 @@ export const peerMessages = sqliteTable(
 		/** An agent on another box (cross-box): JSON of RemoteSenderDTO, for the
 		 *  recipient's header. Its fromTerminalId is then `ateam:task:<its task id>`. */
 		fromRemote: text("from_remote"),
+		/** The sender's tab label at send time, before a sibling can close and renumber it. */
+		fromTabLabel: text("from_tab_label"),
+		/** Null for task-wide delivery. Otherwise identifies the addressed tab's session row. */
+		toTerminalId: text("to_terminal_id"),
 		toTaskId: text("to_task_id")
 			.notNull()
 			.references(() => tasks.id, { onDelete: "cascade" }),

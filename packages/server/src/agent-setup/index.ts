@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DesktopMcpConfig, TaskWindowMcpConfig } from "../browser";
 import { BOARD_INSTRUCTIONS } from "../hooks/board-mcp";
+import { writeAntigravityHelpers } from "./antigravity";
 
 /**
  * Per-PTY status hooks. We keep this NON-INVASIVE: instead of editing the
@@ -336,16 +337,18 @@ function later($, cfg, misses, ms) {
   $.clock.after(ms, () => poll($, cfg, misses))
 }
 
-function ack($, cfg, deliveryId, entered) {
+function ack($, cfg, deliveryId, entered, drop) {
+  // drop: Claude's reason for dropping the prompt, which decides what Ateam
+  // does next (a refusal after an Esc restarts the session with it).
   const url = cfg.base + '/ack?' + cfg.query + '&deliveryId=' + encodeURIComponent(deliveryId) +
-    '&entered=' + (entered ? '1' : '0')
+    '&entered=' + (entered ? '1' : '0') + (drop ? '&drop=' + encodeURIComponent(String(drop)) : '')
   return $.http.fetch(url, { method: 'POST', headers: cfg.headers }).catch(() => {})
 }
 
 function submit($, cfg, batch) {
   // Resolves when the turn starts (after any running one), or with a drop.
   $.prompt.submit({ text: batch.text, asUser: true })
-    .then((r) => ack($, cfg, batch.deliveryId, !(r && r.drop)))
+    .then((r) => ack($, cfg, batch.deliveryId, !(r && r.drop), r && r.drop))
     .catch(() => ack($, cfg, batch.deliveryId, false))
 }
 
@@ -422,6 +425,7 @@ export async function ensureNotifyScript(userDataDir: string): Promise<string> {
 	const codexPath = join(hooksDir, "codex-notify.sh");
 	await writeFile(codexPath, CODEX_NOTIFY_SCRIPT, "utf8");
 	await chmod(codexPath, 0o755);
+	await writeAntigravityHelpers(hooksDir);
 	const inboxPath = join(hooksDir, "inbox.sh");
 	await writeFile(inboxPath, INBOX_SCRIPT, "utf8");
 	await chmod(inboxPath, 0o755);
@@ -480,6 +484,15 @@ export async function ensureGhShim(userDataDir: string): Promise<void> {
 	await writeFile(shimPath, GH_SHIM, "utf8");
 	await chmod(shimPath, 0o755);
 }
+
+/**
+ * How long, in seconds, Claude Code lets the inbox listener run. Claude kills a
+ * hook at its `timeout`, 600 s when none is set (still so in 2.1.332), and an
+ * idle session arms no new one until its next turn: without this, an agent idle
+ * for ten minutes stops hearing messages. 20 days, because Bun runs a timer
+ * longer than 2^31-1 ms (about 24.8 days) at once.
+ */
+export const INBOX_HOOK_TIMEOUT_S = 20 * 24 * 60 * 60;
 
 interface ClaudeHookEntry {
 	matcher?: string;
@@ -576,12 +589,19 @@ export async function ensureClaudeHooks(
 	}
 
 	// The peer inbox listener (INBOX_SCRIPT): armed when the session starts and
-	// again after every turn, in the background, so a message can wake it.
+	// again after every turn, in the background, so a message can wake it. An
+	// entry written before it carried a timeout gains one here.
 	const inbox = `sh ${JSON.stringify(join(dirname(notifyScriptPath), "inbox.sh"))}`;
 	for (const claudeEvent of ["SessionStart", "Stop"]) {
 		const entries = settings.hooks[claudeEvent] ?? [];
-		if (!entries.some((e) => e.hooks.some((h) => h.command.includes("inbox.sh")))) {
-			entries.push({ hooks: [{ type: "command", command: inbox, asyncRewake: true }] });
+		const listeners = entries.flatMap((e) => e.hooks).filter((h) => h.command.includes("inbox.sh"));
+		for (const h of listeners) h.timeout = INBOX_HOOK_TIMEOUT_S;
+		if (listeners.length === 0) {
+			entries.push({
+				hooks: [
+					{ type: "command", command: inbox, asyncRewake: true, timeout: INBOX_HOOK_TIMEOUT_S },
+				],
+			});
 			settings.hooks[claudeEvent] = entries;
 		}
 	}
@@ -687,7 +707,7 @@ export async function removeAteamCodexHooks(worktreePath: string): Promise<void>
  * organizer, which is bound to no single task. Returns the file path to hand to
  * `claude --mcp-config`.
  */
-export async function ensureBoardMcpConfig(opts: {
+interface BoardMcpOptions {
 	desktop?: DesktopMcpConfig;
 	taskwindow?: TaskWindowMcpConfig;
 	hooksDir: string;
@@ -695,11 +715,19 @@ export async function ensureBoardMcpConfig(opts: {
 	terminalId: string;
 	/** The terminal's peer token (see peerToken); omitted for the organizer. */
 	token?: string;
-}): Promise<string> {
+}
+
+export async function ensureBoardMcpConfig(opts: BoardMcpOptions): Promise<string> {
 	const dir = join(opts.hooksDir, "mcp");
 	await mkdir(dir, { recursive: true });
 	const file = join(dir, `board-${opts.terminalId || "organizer"}.json`);
-	const config = {
+	await writeFile(file, JSON.stringify(boardConfig(opts), null, 2) + "\n", { mode: 0o600 });
+	await chmod(file, 0o600);
+	return file;
+}
+
+function boardConfig(opts: BoardMcpOptions) {
+	return {
 		mcpServers: {
 			...(opts.desktop
 				? {
@@ -729,10 +757,6 @@ export async function ensureBoardMcpConfig(opts: {
 			},
 		},
 	};
-	// 0600: the file carries the terminal's token.
-	await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-	await chmod(file, 0o600);
-	return file;
 }
 
 /** The board tools, named for `claude --allowedTools`. */
@@ -857,6 +881,12 @@ export function buildAgentEnv(opts: {
 		...(opts.desktop ? { ATEAM_DESKTOP_AUTH: `Bearer ${opts.desktop.token}` } : {}),
 		...(opts.taskwindow ? { ATEAM_TASKWINDOW_AUTH: `Bearer ${opts.taskwindow.token}` } : {}),
 		ATEAM_AGENT_ID: opts.agentId,
+		...(opts.agentId === "antigravity"
+			? {
+					ATEAM_RUNTIME: process.execPath,
+					ATEAM_MCP_CONFIG: JSON.stringify(boardConfig(opts).mcpServers),
+				}
+			: {}),
 		ATEAM_HOOK_PORT: String(opts.hookPort),
 		...(opts.token ? { ATEAM_TERMINAL_TOKEN: opts.token } : {}),
 		...(opts.agentId === "opencode"

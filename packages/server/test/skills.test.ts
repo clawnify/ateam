@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+	appendFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -333,7 +334,6 @@ describe("sessionCommands: what was sent in this conversation", () => {
 		]);
 
 		// The user sends two more, one typed without the plugin's namespace.
-		const { appendFileSync } = await import("node:fs");
 		appendFileSync(file, typed("research-topic") + typed("pressure-test"));
 		const second = await listSkills("claude", ctx);
 		expect(second.map((s) => [s.name, s.sessionUses])).toEqual([
@@ -342,16 +342,17 @@ describe("sessionCommands: what was sent in this conversation", () => {
 		]);
 	});
 
+	const codexMessage = (text: string) =>
+		`${JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } })}\n`;
+
 	test("codex: counts $mentions the user typed, not the instructions Codex injects", async () => {
 		const day = join(home, ".codex", "sessions", "2026", "10", "31");
-		const msg = (text: string) =>
-			`${JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } })}\n`;
 		write(
 			join(day, "rollout-2026-10-31T10-00-00-thread-9.jsonl"),
-			msg("# AGENTS.md instructions\nuse $research-topic for research") +
-				msg('<skill name="research-topic">body mentioning $research-topic</skill>') +
-				msg("$research-topic what do people pay for X") +
-				msg("then $research-topic again, and ignore $HOME"),
+			codexMessage("# AGENTS.md instructions\nuse $research-topic for research") +
+				codexMessage('<skill name="research-topic">body mentioning $research-topic</skill>') +
+				codexMessage("$research-topic what do people pay for X") +
+				codexMessage("then $research-topic again, and ignore $HOME"),
 		);
 		skill(join(home, ".agents", "skills"), "research-topic");
 		const skills = await listSkills("codex", {
@@ -362,6 +363,30 @@ describe("sessionCommands: what was sent in this conversation", () => {
 			sessionId: "thread-9",
 		});
 		expect(skills.map((s) => [s.name, s.sessionUses])).toEqual([["research-topic", 2]]);
+	});
+
+	test("codex: follows the same conversation into new rollout files on toolbar refresh", async () => {
+		const codexHome = join(home, ".codex");
+		skill(join(codexHome, "plugins/cache/greybeard/greybeard/local/skills"), "pressure-test");
+		write(join(codexHome, "config.toml"), '[plugins."greybeard@greybeard"]\nenabled = true\n');
+		const command = "$greybeard:pressure-test";
+		const sent = codexMessage(command);
+		const day = join(codexHome, "sessions/2026/10/31");
+		const nextDay = join(codexHome, "sessions/2026/11/01");
+		const ctx = { cwd: repo, root: repo, home, env: {}, sessionId: "thread-7" };
+		const count = async () =>
+			(await listSkills("codex", ctx)).find((s) => s.command === command)?.sessionUses;
+		write(join(day, "rollout-2026-10-31T10-00-00-thread-7.jsonl"), sent);
+		expect(await count()).toBe(1);
+
+		write(join(day, "rollout-2026-10-31T10-15-00-thread-7_part-2.jsonl"), sent);
+		const latest = join(nextDay, "rollout-2026-11-01T09-30-00-thread-7_part-3.jsonl");
+		write(latest, sent);
+		write(join(nextDay, "rollout-2026-11-01T09-31-00-other_thread-7.jsonl"), sent);
+		expect(await count()).toBe(3);
+		appendFileSync(latest, sent);
+		expect(await Promise.all([count(), count()])).toEqual([4, 4]);
+		expect(await count()).toBe(4);
 	});
 
 	test("no conversation id, or no transcript for it: nothing counted", async () => {

@@ -1,8 +1,11 @@
+import type { PinEdit } from "../../shared/task-pins";
+import { MacBrowserRequests, useMacBrowserSessions } from "./components/MacBrowserRequests";
 import type {
 	AgentDTO,
 	ConnectionDTO,
 	ConnectStep,
 	DiffResultDTO,
+	Effort,
 	GithubIssueDTO,
 	KanbanColumn,
 	LoopDTO,
@@ -17,17 +20,17 @@ import type {
 } from "@ateam/protocol";
 import {
 	type Alias,
-	aliasLabel,
 	BROWSER_NOT_INSTALLED_ERROR,
 	boxSupports,
 	byLatestActivity,
 	describeMergeResult,
+	effortLabel,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
 	PROTOCOL_VERSION,
 	TASK_REMOVING_ERROR,
+	undeliveredText,
 	unifyProjects,
-	wakeMachineName,
 } from "@ateam/protocol";
 import {
 	ArrowDownToLine,
@@ -40,6 +43,7 @@ import {
 	CircleAlert,
 	Columns2,
 	Copy,
+	Diff,
 	EllipsisVertical,
 	ExternalLink,
 	FileText,
@@ -48,6 +52,7 @@ import {
 	GitCommitVertical,
 	GitMerge,
 	GitPullRequest,
+	GitPullRequestClosed,
 	Globe,
 	Grid3x2,
 	History,
@@ -58,15 +63,19 @@ import {
 	LayoutPanelLeft,
 	Maximize2,
 	Minimize2,
+	Monitor,
 	PanelLeft,
 	PanelRight,
 	Pause,
+	Pin,
+	PinOff,
 	Play,
 	Plus,
 	RefreshCw,
 	Repeat,
 	RotateCw,
 	Rows2,
+	Server,
 	Settings,
 	SquareTerminal,
 	Trash2,
@@ -87,6 +96,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { BoxNameContext, boxName, useBoxName } from "./box-name";
 import { SessionGlyphs, SessionIcon } from "./components/AgentIcon";
 import { ChangesPane } from "./components/ChangeSteps";
 import { ChangesList, DiffStat } from "./components/Changes";
@@ -99,7 +109,7 @@ import { GithubIssueCard, GithubIssuePanel, NewIssueDialog } from "./components/
 import { IconButton } from "./components/IconButton";
 import { LeadChat, type LeadProposalItem } from "./components/LeadChat";
 import { LoopForm, LoopsPanel } from "./components/LoopsPanel";
-import { Menu } from "./components/Menu";
+import { Menu, type MenuItem } from "./components/Menu";
 import { PageFrame } from "./components/PageFrame";
 import { PanelRightFilled } from "./components/PanelRightFilled";
 import { ProjectPicker, ProjectSwitcher, ProjectTitle } from "./components/ProjectSwitcher";
@@ -124,12 +134,12 @@ import {
 	saveGetStarted,
 	showsGetStarted,
 } from "./get-started";
+import { leadCall } from "./lead-call";
 import { addTailscaleBox, installBox } from "./lib/box-actions";
 import {
 	bestMcShape,
 	fixedMcShape,
 	MC_RESIZE_SETTLE_MS,
-	MC_REORDER_DELAY_MS,
 	MC_PAGE_SIZE,
 	type McArea,
 	type McChoice,
@@ -139,16 +149,11 @@ import {
 	placeArrivals,
 } from "./mc-layout";
 import {
-	byMcPriority,
 	holdMcTile,
 	type McPins,
 	orderMcTiles,
-	pinMcArrival,
-	pinMcSwap,
-	readMcPins,
-	stabilizeMcPages,
-	undoMcPins,
 } from "./mc-order";
+import { watchMcSessions } from "./mc-sessions";
 import { bumpProject, orderProjects, readProjectOrder, saveProjectOrder } from "./project-order";
 import { panelOnScreen, proposalToOpen, shownWhileOpen } from "./proposal-open";
 import {
@@ -165,17 +170,19 @@ import {
 	type SidebarView,
 	STATUS_RANK,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	type TaskSortMode,
 	toggled,
 	unscopedView,
 } from "./sidebar-view";
 import { draggedTaskId, TASK_DRAG_MIME } from "./task-drag";
-import { matchesTagQuery, tagsFor, taskIcon } from "./task-tags";
+import { matchesTagQuery, taskIcon } from "./task-tags";
 import { byWhatsNext, relativeAge, waitingLabel, waitState } from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
+import { usePinnedTasks } from "./usePinnedTasks";
 
 const COLUMNS: { key: KanbanColumn; label: string }[] = [
 	{ key: "todo", label: "Backlog" },
@@ -185,6 +192,7 @@ const COLUMNS: { key: KanbanColumn; label: string }[] = [
 	{ key: "merged", label: "Done" },
 ];
 
+const MAX_MC_COUNT = 10;
 // The topbar's Mission Control layout buttons, in the order they sit.
 const MC_LAYOUTS = [
 	["grid", LayoutGrid, "Grid"],
@@ -273,6 +281,21 @@ type View = "board" | "mission" | "loops" | "settings" | "lead";
 // Where the app opens, in the main window and in a project window.
 const DEFAULT_VIEW: View = "lead";
 
+interface ProjectView {
+	taskId: string | null;
+	mode: "side" | "full";
+	view: View;
+	// A later action in this scope supersedes an unfinished request to open a task.
+	pending?: symbol;
+}
+const INITIAL_VIEW: ProjectView = { taskId: null, mode: "side", view: DEFAULT_VIEW };
+
+interface GridPosition {
+	page: number;
+	highlightId: string | null;
+}
+const FIRST_PAGE: GridPosition = { page: 0, highlightId: null };
+
 const FOCUS_COLLAPSE_LABEL: Record<View, string> = {
 	board: "Show beside the board",
 	lead: "Back to the Lead",
@@ -287,6 +310,7 @@ interface ComposeInput {
 	nameAuto: boolean;
 	prompt: string;
 	agentId: string;
+	effort?: Effort;
 	yolo: boolean;
 	files: string[];
 	// Chosen environment: null = this Mac; an alias = that box. A box is connected
@@ -351,15 +375,40 @@ export function App() {
 		localStorage.setItem("ateam.allProjects", on ? "1" : "0");
 		setAllProjectsState(on);
 	};
-	// What the per-project memories (layout, tile order, custom order, view) are
-	// kept under: the project, or one shared set for All.
+	// Group the merged projects into one card per repo (same GitHub owner/name across
+	// engines), remembering each engine's projectId — the routing key for its tasks.
+	const unifiedProjects = useMemo(() => unifyProjects(projects, origins), [projects, origins]);
+	// The repo card each project is in, for labels and the Project grouping.
+	const cardByProject = useMemo(() => {
+		const map = new Map<string, UnifiedProject>();
+		for (const card of unifiedProjects) for (const m of card.members) map.set(m.projectId, card);
+		return map;
+	}, [unifiedProjects]);
+	const activeCard = activeProjectId ? (cardByProject.get(activeProjectId) ?? null) : null;
+	const viewKey = allProjects ? "all" : (activeCard?.key ?? "none");
+	// Window-local navigation belongs to the switcher entry, including all copies of its repo.
+	const [views, setViews] = useState<Record<string, ProjectView>>({});
+	const { taskId: selectedTaskId, mode: panelMode, view } = views[viewKey] ?? INITIAL_VIEW;
+	// Startup and an engine disappearing can enter a project without a switcher click.
+	useEffect(() => {
+		setViews((prev) => (prev[viewKey] ? prev : { ...prev, [viewKey]: INITIAL_VIEW }));
+	}, [viewKey]);
+	const changeView = (patch: Partial<ProjectView>, key = viewKey, expected?: symbol) => {
+		setViews((prev) => {
+			const before = prev[key] ?? INITIAL_VIEW;
+			if (expected && before.pending !== expected) return prev;
+			return { ...prev, [key]: { ...before, pending: undefined, ...patch } };
+		});
+	};
+	const setPanelMode = (mode: ProjectView["mode"]) => changeView({ mode });
+	const closeTask = () => changeView({ taskId: null });
+	// The sidebar keeps its manual task order by engine project id or All.
 	const scopeKey = allProjects ? "all" : activeProjectId;
 	const [tasksByProject, setTasksByProject] = useState<Record<string, TaskDTO[]>>({});
 	// Tasks the user deleted that the engine hasn't removed yet: left out of every
 	// list, but still kept up to date underneath, so a delete that fails shows the
 	// task again as it is now (see deleteTask).
 	const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
-	const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 	const [selectedIssue, setSelectedIssue] = useState<GithubIssueDTO | null>(null);
 	const [composerIssue, setComposerIssue] = useState<GithubIssueDTO | null>(null);
 	// Files dropped on a project in the sidebar, attached to the composer it opens.
@@ -368,7 +417,6 @@ export function App() {
 	const [dropCardKey, setDropCardKey] = useState<string | null>(null);
 	const [newIssueOpen, setNewIssueOpen] = useState(false);
 	const [agents, setAgents] = useState<AgentDTO[]>([]);
-	const [view, setView] = useState<View>(DEFAULT_VIEW);
 	const needingBoxes = useBoxesNeedingYou();
 	const boxesNeedYou = needingBoxes.size > 0;
 	// Layout is per project: one project may run twice the terminals of another.
@@ -377,14 +425,47 @@ export function App() {
 	// the 3x2 rail). A project never set falls back to the old app-wide choice,
 	// and failing that to Auto.
 	const [mcLayoutSet, setMcLayoutSet] = useState<Record<string, McChoice>>({});
-	const mcChoice: McChoice =
-		(scopeKey && (mcLayoutSet[scopeKey] ?? storedMcChoice(`ateam.mcLayout.${scopeKey}`))) ||
-		storedMcLayout("ateam.mcLayout") ||
-		"auto";
+	// Older versions saved grid preferences by engine project id. The switcher card
+	// owns new choices; read older ones in the card's stable local-first order.
+	const gridPreferenceKeys = useMemo(
+		() =>
+			allProjects
+				? ["all"]
+				: activeCard
+					? [activeCard.key, ...activeCard.members.map((m) => m.projectId)]
+					: [],
+		[allProjects, activeCard],
+	);
+	const mcChoice = useMemo(() => {
+		const choice = mcLayoutSet[viewKey];
+		if (choice) return choice;
+		for (const key of gridPreferenceKeys) {
+			const saved = storedMcChoice(`ateam.mcLayout.${key}`);
+			if (saved) return saved;
+		}
+		return storedMcLayout("ateam.mcLayout") ?? "auto";
+	}, [mcLayoutSet, viewKey, gridPreferenceKeys]);
 	const setMcLayout = (l: McChoice) => {
 		if (!scopeKey) return;
-		localStorage.setItem(`ateam.mcLayout.${scopeKey}`, l);
-		setMcLayoutSet((m) => ({ ...m, [scopeKey]: l }));
+		localStorage.setItem(`ateam.mcLayout.${viewKey}`, l);
+		setMcLayoutSet((m) => ({ ...m, [viewKey]: l }));
+	};
+	// The count override belongs to the same project as the layout choice.
+	const [mcCounts, setMcCounts] = useState<Record<string, number | null>>({});
+	const countKey = `ateam.mcCount.${viewKey}`;
+	const mcCount = useMemo(() => {
+		if (viewKey in mcCounts) return mcCounts[viewKey];
+		const saved = Number(localStorage.getItem(countKey));
+		return Number.isInteger(saved) && saved >= 1 && saved <= MAX_MC_COUNT ? saved : null;
+	}, [countKey, mcCounts, viewKey]);
+	const [mcFitCount, setMcFitCount] = useState(1);
+	const displayedCount = mcCount ?? mcFitCount;
+	const nextCount = displayedCount >= MAX_MC_COUNT ? 1 : displayedCount + 1;
+	const saveMcCount = (count: number | null) => {
+		if (!scopeKey) return;
+		if (count === null) localStorage.removeItem(countKey);
+		else localStorage.setItem(countKey, String(count));
+		setMcCounts((counts) => ({ ...counts, [viewKey]: count }));
 	};
 	// Bumped by Refresh: discard manual placement and reapply the grid's order.
 	const [mcSyncSeq, setMcSyncSeq] = useState(0);
@@ -393,7 +474,14 @@ export function App() {
 	const [mcMode, setMcModeState] = useState<"tasks" | "loops">(() =>
 		localStorage.getItem("ateam.mcMode") === "loops" ? "loops" : "tasks",
 	);
+	const cancelPendingOpen = useCallback(() => {
+		setViews((prev) => {
+			const saved = prev[viewKey];
+			return saved?.pending ? { ...prev, [viewKey]: { ...saved, pending: undefined } } : prev;
+		});
+	}, [viewKey]);
 	const setMcMode = (m: "tasks" | "loops") => {
+		cancelPendingOpen();
 		localStorage.setItem("ateam.mcMode", m);
 		setMcModeState(m);
 	};
@@ -401,9 +489,29 @@ export function App() {
 	// sidebar or by clicking into a tile. A sidebar click also sends a jump (seq
 	// makes a repeat click on the same task a fresh request) so the grid pages to
 	// that tile and focuses its terminal.
-	const [mcHighlightId, setMcHighlightId] = useState<string | null>(null);
+	const mcGridKey = `${viewKey}:${mcMode}`;
+	const [positions, setPositions] = useState<Record<string, GridPosition>>({});
+	const position = positions[mcGridKey] ?? FIRST_PAGE;
+	const mcHighlightId = position.highlightId;
+	const setMcHighlightId = (highlightId: string) => {
+		cancelPendingOpen();
+		setPositions((prev) => {
+			const current = prev[mcGridKey];
+			if (current?.highlightId === highlightId) return prev;
+			return { ...prev, [mcGridKey]: { page: current?.page ?? 0, highlightId } };
+		});
+	};
+	const setMcPage = useCallback(
+		(update: SetStateAction<number>) => {
+			setPositions((prev) => {
+				const current = prev[mcGridKey] ?? FIRST_PAGE;
+				const page = typeof update === "function" ? update(current.page) : update;
+				return page === current.page ? prev : { ...prev, [mcGridKey]: { ...current, page } };
+			});
+		},
+		[mcGridKey],
+	);
 	const [mcJump, setMcJump] = useState<{ id: string; seq: number } | null>(null);
-	const [panelMode, setPanelMode] = useState<"side" | "full">("side");
 	const [tasksCollapsed, setTasksCollapsed] = useState(false);
 	const [loopsCollapsed, setLoopsCollapsed] = useState(false);
 	// The open loop dialog: `editId: null` creates, an id edits that loop. Owned
@@ -421,6 +529,14 @@ export function App() {
 	// layout. Mission Control's 3x2 grid used to tuck it away for wider tiles;
 	// the sidebar vanishing on its own cost more than the extra columns gave.
 	const [rail, setRail] = useState(() => localStorage.getItem("ateam.sidebarRail") === "1");
+	const [activityNow, setActivityNow] = useState(Date.now);
+	useEffect(() => {
+		if (allProjects || (view !== "board" && (rail || tasksCollapsed))) return;
+		const tick = () => setActivityNow(Date.now());
+		tick();
+		const timer = window.setInterval(tick, 60_000);
+		return () => window.clearInterval(timer);
+	}, [allProjects, rail, tasksCollapsed, view]);
 	const toggleRail = () => {
 		setRail((r) => {
 			localStorage.setItem("ateam.sidebarRail", r ? "0" : "1");
@@ -506,12 +622,15 @@ export function App() {
 	const autoOpenedProposals = useRef(new Set<string>());
 	// A task or loop the Lead proposed, open in its dialog. Its card in the
 	// chat opens it again; creating it or Dismiss decides it.
-	const [leadProposal, setLeadProposal] = useState<LeadProposalItem | null>(null);
+	const [leadProposal, setLeadProposal] = useState<
+		(LeadProposalItem & { source: string | null }) | null
+	>(null);
 	// Free-text task filter driven by the centered search bar in the topbar.
 	// Filters the sidebar list and the board by task name; the selected task
 	// stays open even when it doesn't match, so searching never yanks it away.
 	const [taskQuery, setTaskQuery] = useState("");
 	const [error, setError] = useState<string | null>(null);
+	const { pinnedIds, setPinned, mcPins, edit, clearPositions } = usePinnedTasks(mcGridKey, setError);
 	const [info, setInfo] = useState<string | null>(null);
 	// A task just created in the background (⌘⏎ in the composer, the default).
 	// The toast is the way into it, and its sidebar row and board card pulse once
@@ -584,8 +703,9 @@ export function App() {
 		// origins() then reports which engine owns each, learned during that same read.
 		const list = await window.ateam.projects.list();
 		const scoped = boundProjectId ? list.filter((p) => p.id === boundProjectId) : list;
+		const nextOrigins = await window.ateamHost.origins();
 		setProjects(scoped);
-		setOrigins(await window.ateamHost.origins());
+		setOrigins(nextOrigins);
 		setActiveProjectId((cur) => {
 			if (boundProjectId) return boundProjectId;
 			// Keep the current project only if it still exists (a box may have dropped).
@@ -646,7 +766,13 @@ export function App() {
 				next.delete(taskId);
 				return next;
 			});
-			setSelectedTaskId((cur) => (cur === taskId ? null : cur));
+			setViews((prev) => {
+				const next = { ...prev };
+				for (const [key, saved] of Object.entries(prev)) {
+					if (saved.taskId === taskId) next[key] = { ...saved, taskId: null };
+				}
+				return next;
+			});
 		});
 		return () => {
 			offLoops();
@@ -728,9 +854,6 @@ export function App() {
 		? (projects.find((p) => p.id === boundProjectId) ?? null)
 		: null;
 
-	// Group the merged projects into one card per repo (same GitHub owner/name across
-	// engines), remembering each engine's projectId — the routing key for its tasks.
-	const unifiedProjects = useMemo(() => unifyProjects(projects, origins), [projects, origins]);
 	const recheckAgents = useCallback(() => void window.ateam.agents.list().then(setAgents), []);
 	// The switcher lists them most recently switched to first (project-order.ts).
 	// `switchedTo` holds a switch until its card is on the board: a project just
@@ -755,12 +878,6 @@ export function App() {
 		setProjectOrder(next);
 		saveProjectOrder(next);
 	}, [switchedTo, unifiedProjects, projectOrder]);
-	// The card the active project belongs to, and every engine holding that repo.
-	const activeCard = useMemo(
-		() =>
-			unifiedProjects.find((c) => c.members.some((m) => m.projectId === activeProjectId)) ?? null,
-		[unifiedProjects, activeProjectId],
-	);
 	const activeMembers = activeCard?.members ?? [];
 	// Under All the board shows tasks only: an issue backlog is one repo's.
 	const issueRepository =
@@ -773,12 +890,6 @@ export function App() {
 		() => (allProjects ? unifiedProjects.flatMap((c) => c.members) : activeMembers),
 		[allProjects, unifiedProjects, activeMembers],
 	);
-	// The repo card each project is in, for labels and the Project grouping.
-	const cardByProject = useMemo(() => {
-		const map = new Map<string, UnifiedProject>();
-		for (const card of unifiedProjects) for (const m of card.members) map.set(m.projectId, card);
-		return map;
-	}, [unifiedProjects]);
 	const issueSync = useGithubIssues(view === "board" ? issueRepository : null);
 	// Session search runs on each engine that holds this repo: the transcripts
 	// live on the machine that ran the agent, so a box searches its own disk.
@@ -794,8 +905,17 @@ export function App() {
 	// Which engine a task runs on = the engine that owns its project (tasks never
 	// migrate between engines, so origin is intrinsic to the projectId).
 	const originOf = useCallback((projectId: string): Alias => origins[projectId] ?? null, [origins]);
+	// What a machine is called, the same everywhere (box-name.ts).
+	const boxNameOf = useCallback((alias: Alias) => boxName(alias, connections), [connections]);
 	// Where the main Lead chat lives, and what a box's Lead can reach (its own tasks).
 	const leadHome = useLeadHome();
+	const callHome = leadHome.role?.active === null ? undefined : leadHome.box;
+	const previousCallHome = useRef(callHome);
+	useEffect(() => {
+		if (previousCallHome.current !== callHome && leadCall.state !== "off")
+			leadCall.hangUp("The active Lead changed, so the call ended.");
+		previousCallHome.current = callHome;
+	}, [callHome]);
 	const onLeadBox = useCallback(
 		(t: TaskDTO) => leadHome.box !== null && originOf(t.projectId) === leadHome.box,
 		[leadHome.box, originOf],
@@ -827,14 +947,14 @@ export function App() {
 			return true;
 		} catch (e) {
 			setError(
-				`Couldn't reach ${aliasLabel(alias)}: ${e instanceof Error ? e.message : String(e)}`,
+				`Couldn't reach ${boxNameOf(alias)}: ${e instanceof Error ? e.message : String(e)}`,
 			);
 			return false;
 		} finally {
 			wakingRef.current = null;
 			setWakingAlias(null);
 		}
-	}, []);
+	}, [boxNameOf]);
 	const wakeIfOffline = (task: TaskDTO | undefined) => {
 		const alias = task ? offlineAliasOf(task) : null;
 		if (alias) void wakeBox(alias);
@@ -904,7 +1024,7 @@ export function App() {
 				alias: c.alias,
 				// A box a provider wakes goes by its machine name there, as on the phone;
 				// its address moves to the row's subtitle.
-				label: wakeMachineName(c.wake) ?? c.alias,
+				label: boxNameOf(c.alias),
 				disabled: !memberAliases.has(c.alias) && !canRemote,
 				transport: c.transport,
 				// `known` is only set by a successful connect, so a config alias we've
@@ -933,6 +1053,7 @@ export function App() {
 	}, [
 		needingBoxes,
 		connections,
+		boxNameOf,
 		canRemote,
 		hasLocalMember,
 		activeMembers,
@@ -943,8 +1064,10 @@ export function App() {
 
 	// Every loaded task, for the Lead chat to name and open the ones it touches.
 	// A task being deleted is already gone from all of these.
-	const shown = (list: TaskDTO[]) =>
-		deletingIds.size ? list.filter((t) => !deletingIds.has(t.id)) : list;
+	const shown = useCallback(
+		(list: TaskDTO[]) => (deletingIds.size ? list.filter((t) => !deletingIds.has(t.id)) : list),
+		[deletingIds],
+	);
 	const allTasks = useMemo(
 		() =>
 			Object.values(tasksByProject)
@@ -975,12 +1098,36 @@ export function App() {
 
 	// The active card's board unions tasks from every engine that has the repo;
 	// under All, every card's.
-	const activeTasks = shown(
-		allProjects || activeCard
-			? scopeMembers.flatMap((m) => tasksByProject[m.projectId] ?? [])
-			: activeProjectId
-				? (tasksByProject[activeProjectId] ?? [])
-				: [],
+	const { sessions: browserSessions } = useMacBrowserSessions();
+	const scopedTasks = useMemo(
+		() =>
+			shown(
+				allProjects || activeCard
+					? scopeMembers.flatMap((m) => tasksByProject[m.projectId] ?? [])
+					: activeProjectId
+						? (tasksByProject[activeProjectId] ?? [])
+						: [],
+			),
+		[allProjects, activeCard, scopeMembers, tasksByProject, activeProjectId, shown],
+	);
+	const withBrowserRequest = useCallback(
+		(task: TaskDTO): TaskDTO => {
+			const request = browserSessions.find(
+				(s) => s.state === "pending" && s.taskId === task.id && s.box === originOf(task.projectId),
+			);
+			return request
+				? {
+						...task,
+						column: "needs_attention",
+						triage: { ...task.triage, reason: "Asks to use Chrome on this Mac" },
+					}
+				: task;
+		},
+		[browserSessions, originOf],
+	);
+	const activeTasks = useMemo(
+		() => scopedTasks.map(withBrowserRequest),
+		[scopedTasks, withBrowserRequest],
 	);
 	// Archived tasks of the project Clean up opens on, which is where they are
 	// shown and brought back.
@@ -1112,9 +1259,13 @@ export function App() {
 				...(created ? { created } : {}),
 			});
 		});
-	const decideLeadProposal = (id: string, outcome: "created" | "dismissed", taskId?: string) =>
+	const decideLeadProposal = (
+		item: LeadProposalItem & { source: string | null },
+		outcome: "created" | "dismissed",
+		taskId?: string,
+	) =>
 		run(async () => {
-			await window.ateamLead.proposal(id, outcome, taskId);
+			await window.ateamLead.proposal(item.id, outcome, taskId, item.source);
 		});
 	// The Lead's proposal, in the New task or New loop dialog. Arriving while
 	// another dialog is up (`auto`), it waits as its card in the chat.
@@ -1129,30 +1280,13 @@ export function App() {
 		// active one. The view stays: the Lead tab, or the sidebar beside it.
 		if (!activeCard?.members.some((m) => m.projectId === item.projectId)) {
 			if (allProjects) setActiveProjectId(item.projectId);
-			else {
-				const stay = view;
-				selectProject(item.projectId);
-				setView(stay);
-			}
+			else selectProject(item.projectId, view);
 		}
-		setLeadProposal(item);
-	};
-	// Which grid Mission Control shows: the project's (or repo card's) tasks
-	// or loops. A new key is a new set of tiles.
-	const mcGridKey = `${allProjects ? "all" : (activeCard?.key ?? activeProjectId)}:${mcMode}`;
-	const [mcPinsSet, setMcPinsSet] = useState<Record<string, McPins>>({});
-	const mcPins = useMemo(
-		() => mcPinsSet[mcGridKey] ?? readMcPins(`ateam.mcPins.${mcGridKey}`),
-		[mcGridKey, mcPinsSet],
-	);
-	const saveMcPins = (update: SetStateAction<McPins>) => {
-		const pins =
-			typeof update === "function" ? update(readMcPins(`ateam.mcPins.${mcGridKey}`)) : update;
-		setMcPinsSet((m) => ({ ...m, [mcGridKey]: pins }));
-		localStorage.setItem(`ateam.mcPins.${mcGridKey}`, JSON.stringify(pins));
+		setLeadProposal({ ...item, source: leadHome.box });
 	};
 	// The Auto button. The grid fits itself (see MissionControl).
 	const chooseAutoLayout = () => {
+		if (mcGridShown && mcChoice === "auto" && mcCount != null) saveMcCount(null);
 		setMcLayout("auto");
 		goToView("mission");
 	};
@@ -1182,6 +1316,16 @@ export function App() {
 		for (const l of loops) if (l.taskId) ids.add(l.taskId);
 		return ids;
 	}, [loops]);
+	const pinAction = (id: string): MenuItem => {
+		const pinned = pinnedIds.has(id);
+		return {
+			label: pinned ? "Unpin task" : "Pin task",
+			icon: pinned ? PinOff : Pin,
+			onClick: () => setPinned(id, !pinned),
+		};
+	};
+	const selectedPinAction =
+		selectedTask && !loopTaskIds.has(selectedTask.id) ? pinAction(selectedTask.id) : undefined;
 	// Sidebar list shows all non-loop tasks, including merged/done ones, and the
 	// archived ones while the Archived filter is on.
 	const sidebarTasks = useMemo(
@@ -1245,26 +1389,21 @@ export function App() {
 				listView.grouping,
 				{
 					machineOf,
+					machineLabel: boxNameOf,
 					projectOf,
 					statusLabel: (c) => COLUMNS.find((col) => col.key === c)?.label ?? c,
 					now: Date.now(),
 				},
+				pinnedIds,
 			),
-		[orderedSidebarTasks, listView, machineOf, projectOf],
+		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds],
 	);
-	// The order Mission Control's Sync takes: the list as displayed, group by
-	// group, then what the filters hide. Archived tasks never have a tile.
-	// Stable identity, so the Mission Control order memoized on it doesn't
-	// recompute on every App render.
-	const sidebarOrderIds = useMemo(() => {
-		const shown = sidebarGroups.flatMap((g) => g.tasks);
-		const seen = new Set(shown.map((t) => t.id));
-		return [...shown, ...orderedSidebarTasks.filter((t) => !seen.has(t.id))]
-			.filter((t) => t.archivedAt == null)
-			.map((t) => t.id);
-	}, [sidebarGroups, orderedSidebarTasks]);
+	const sidebarOrderIds = useMemo(
+		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
+		[sidebarGroups, orderedSidebarTasks],
+	);
 	// Mission Control's own tile order, per project, independent of the
-	// sidebar's. Fixed layouts hold still; Auto derives its live order below.
+	// sidebar's. Fixed layouts hold still; Auto follows the sidebar.
 	// It records the tiles as Mission Control last laid them out; the first
 	// visit seeds it from the sidebar, new tiles join the end, a tile drag swaps two, and only
 	// Sync re-applies the sidebar's order. Read during render (like mcLayout) so
@@ -1272,26 +1411,28 @@ export function App() {
 	// frame of the last one's.
 	const [mcOrderSet, setMcOrderSet] = useState<Record<string, string[]>>({});
 	const mcOrder = useMemo(() => {
-		if (!scopeKey) return [];
-		const set = mcOrderSet[scopeKey];
-		if (set) return set;
-		try {
-			return JSON.parse(localStorage.getItem(`ateam.mcOrder.${scopeKey}`) ?? "[]") as string[];
-		} catch {
-			return [];
+		const savedOrder = mcOrderSet[viewKey];
+		if (savedOrder) return savedOrder;
+		for (const key of gridPreferenceKeys) {
+			const saved = localStorage.getItem(`ateam.mcOrder.${key}`);
+			if (!saved) continue;
+			try {
+				const ids: unknown = JSON.parse(saved);
+				if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) return ids as string[];
+			} catch {
+				// An invalid preference can still fall back to a member's saved order.
+			}
 		}
-	}, [scopeKey, mcOrderSet]);
+		return [];
+	}, [mcOrderSet, viewKey, gridPreferenceKeys]);
 	// Loops mode follows the sidebar's LOOPS list the way Tasks mode follows TASKS.
 	const loopOrderIds = useMemo(
 		() => sortedLoops.flatMap((l) => (l.taskId ? [l.taskId] : [])),
 		[sortedLoops],
 	);
 	const missionTasks = useMemo(
-		() =>
-			mcMode === "loops"
-				? activeTasks.filter((t) => loopTaskIds.has(t.id))
-				: activeTasks.filter((t) => !loopTaskIds.has(t.id)),
-		[mcMode, activeTasks, loopTaskIds],
+		() => scopedTasks.filter((t) => loopTaskIds.has(t.id) === (mcMode === "loops")),
+		[scopedTasks, loopTaskIds, mcMode],
 	);
 	const missionBaseIds = mcMode === "loops" ? loopOrderIds : sidebarOrderIds;
 	// The rank Mission Control lays tiles out by when it mounts or syncs: its
@@ -1303,8 +1444,8 @@ export function App() {
 	}, [mcOrder, missionBaseIds]);
 	const saveMcOrder = (ids: string[]) => {
 		if (!scopeKey) return;
-		setMcOrderSet((m) => ({ ...m, [scopeKey]: ids }));
-		localStorage.setItem(`ateam.mcOrder.${scopeKey}`, JSON.stringify(ids));
+		setMcOrderSet((m) => ({ ...m, [viewKey]: ids }));
+		localStorage.setItem(`ateam.mcOrder.${viewKey}`, JSON.stringify(ids));
 	};
 	// Mission Control reports the tiles' order whenever it changes; they lead
 	// the saved order and everything else keeps its relative place behind them.
@@ -1317,7 +1458,7 @@ export function App() {
 	// Sync: the sidebar's current order replaces Mission Control's. Deleted
 	// tasks are dropped here so the saved order doesn't grow forever.
 	const syncMission = () => {
-		saveMcPins({});
+		clearPositions();
 		const inBase = new Set(missionBaseIds);
 		const live = new Set(activeTasks.map((t) => t.id));
 		saveMcOrder([...missionBaseIds, ...mcOrder.filter((id) => !inBase.has(id) && live.has(id))]);
@@ -1369,49 +1510,62 @@ export function App() {
 		[activeTasks, matchesQuery],
 	);
 
-	// Each project remembers its last view (selected task, side/full, board vs
-	// mission) so switching back lands exactly where you left off.
-	const viewMemRef = useRef<
-		Record<
-			string,
-			{
-				taskId: string | null;
-				mode: "side" | "full";
-				view: View;
-			}
-		>
-	>({});
-	const rememberView = () => {
-		if (scopeKey) viewMemRef.current[scopeKey] = { taskId: selectedTaskId, mode: panelMode, view };
+	// A first visit inherits the current tab, except that Settings opens onto the Lead.
+	const visit = (key: string, tab?: View) => {
+		setViews((prev) => {
+			if (prev[key] && !tab) return prev;
+			const saved = prev[key] ?? {
+				...INITIAL_VIEW,
+				view: view === "settings" ? DEFAULT_VIEW : view,
+			};
+			return { ...prev, [key]: tab ? { ...saved, view: tab, pending: undefined } : saved };
+		});
 	};
-	// A project not opened yet this session opens in the view you're on, so a
-	// pick never moves you off the Lead, the Board or Mission Control. Settings
-	// belongs to no project, so a pick from there lands on the Lead.
-	const unvisitedView: View = view === "settings" ? DEFAULT_VIEW : view;
-	// One project picked in the switcher (or a rail tile): All ends.
-	const selectProject = (id: string) => {
+	const selectProject = (id: string, tab?: View, key = cardByProject.get(id)?.key) => {
 		if (id === activeProjectId && !allProjects) return;
-		rememberView();
-		const mem = viewMemRef.current[id];
+		if (key) visit(key, tab);
 		setAllProjects(false);
 		setActiveProjectId(id);
 		setSwitchedTo(id);
-		setSelectedTaskId(mem?.taskId ?? null);
-		setPanelMode(mem?.mode ?? "side");
-		setView(mem?.view ?? unvisitedView);
 	};
 	const selectAll = () => {
 		if (allProjects) return;
-		rememberView();
-		const mem = viewMemRef.current.all;
+		visit("all");
 		setAllProjects(true);
-		setSelectedTaskId(mem?.taskId ?? null);
-		setPanelMode(mem?.mode ?? "side");
-		setView(mem?.view ?? unvisitedView);
-		// New work goes to the project of the task in front of you.
-		const back = mem?.taskId ? allTasks.find((t) => t.id === mem.taskId) : undefined;
+		const id = views.all?.taskId;
+		const back = id && allTasks.find((t) => t.id === id);
 		if (back) setActiveProjectId(back.projectId);
 	};
+	// A card stands for its repo on every machine; picking it shows this Mac's copy.
+	const selectCard = (card: UnifiedProject) => {
+		const primary = card.members.find((m) => m.alias === null) ?? card.members[0];
+		if (primary) selectProject(primary.projectId);
+	};
+	// The scope shown before this one (a card key, or "all"), so a double-click on
+	// the switcher goes back and forth between two projects without the menu.
+	// Every way of switching counts, a task opened from the Lead or a
+	// notification too.
+	const scope = allProjects ? "all" : (activeCard?.key ?? null);
+	const [previousScope, setPreviousScope] = useState<string | null>(null);
+	const shownScope = useRef(scope);
+	useEffect(() => {
+		// No card for a moment (a switch to a project still loading) isn't a scope.
+		if (!scope) return;
+		const was = shownScope.current;
+		shownScope.current = scope;
+		if (was && was !== scope) setPreviousScope(was);
+	}, [scope]);
+	// Gone when its project was removed.
+	const previousCard =
+		previousScope && previousScope !== "all"
+			? unifiedProjects.find((c) => c.key === previousScope)
+			: undefined;
+	const back =
+		previousScope === "all"
+			? { name: "All projects", go: selectAll }
+			: previousCard
+				? { name: previousCard.name, go: () => selectCard(previousCard) }
+				: undefined;
 	// Where new work goes. Under All only that changes and the lists stay put;
 	// with one project shown, it switches to that project.
 	const targetProject = (id: string) => (allProjects ? setActiveProjectId(id) : selectProject(id));
@@ -1438,17 +1592,17 @@ export function App() {
 	const openTask = (t: TaskDTO) => {
 		// With one project shown, another project's task (from the Lead, a
 		// notification) switches to its project. Under All the lists stay put.
+		const key = allProjects ? "all" : cardByProject.get(t.projectId)?.key;
+		if (!key) return;
 		if (!allProjects && t.projectId !== activeProjectId) setSwitchedTo(t.projectId);
 		setActiveProjectId(t.projectId);
-		setSelectedTaskId(t.id);
+		changeView({ taskId: t.id, mode: "full", view }, key);
 		markRead(t.id);
-		setPanelMode("full");
 		wakeIfOffline(t);
 	};
 	const selectFromBoard = (id: string) => {
-		setSelectedTaskId(id);
+		changeView({ taskId: id, mode: "side" });
 		markRead(id);
-		setPanelMode("side");
 		const task = activeTasks.find((t) => t.id === id);
 		follow(task);
 		wakeIfOffline(task);
@@ -1460,9 +1614,8 @@ export function App() {
 	const openFromMission = (task: TaskDTO, terminalId: string) => {
 		setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
 		follow(task);
-		setSelectedTaskId(task.id);
+		changeView({ taskId: task.id, mode: "full" });
 		markRead(task.id);
-		setPanelMode("full");
 	};
 	// Over the Mission Control grid a click on a task (a sidebar row, a Lead
 	// chat pill) points at the task's tile (white edge, keyboard focus) rather
@@ -1521,11 +1674,14 @@ export function App() {
 	// refresh is enough), and a removal closes the open panel.
 	const openRow = (t: TaskDTO) => {
 		if (t.archivedAt == null) return openFromSidebar(t);
-		void window.ateam.tasks
-			.setArchived(t.id, false)
-			.then(openTask, (e) =>
+		const pending = Symbol();
+		changeView({ pending });
+		setActiveProjectId(t.projectId);
+		void window.ateam.tasks.setArchived(t.id, false).then(
+			(task) => changeView({ taskId: task.id, mode: "full" }, viewKey, pending),
+			(e) =>
 				setError(`Couldn't bring back ${t.name}: ${e instanceof Error ? e.message : String(e)}`),
-			);
+		);
 	};
 	// Mark all as read: every unread task the list shows, folded groups too.
 	// Straight to the engine, since an archived task isn't on the board markRead
@@ -1541,8 +1697,13 @@ export function App() {
 	const openSessionHit = (hit: SessionHitDTO) => {
 		const task = activeTasks.find((t) => t.id === hit.taskId);
 		if (!task) return;
-		if (hit.terminalId) setTermByTask((m) => ({ ...m, [task.id]: hit.terminalId }));
-		openTask(task);
+		const terminalId = hit.terminalId;
+		if (terminalId) {
+			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
+			if (mcGridShown)
+				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
+		}
+		openFromSidebar(task);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -1552,8 +1713,7 @@ export function App() {
 			setPanelMode("side");
 			return;
 		}
-		setSelectedTaskId(null);
-		setPanelMode("side");
+		changeView({ taskId: null, mode: "side" });
 	};
 	// Tabs mean "show me this view". The focused task covers the view it belongs
 	// to, so switching tabs — including clicking the lit one — closes it.
@@ -1567,8 +1727,7 @@ export function App() {
 	const openLeadSettings = () => openSettingsAt("boxes");
 	const openCallKey = () => openSettingsAt("ai", "credentials.openAi");
 	const goToView = (v: View) => {
-		if (panelMode === "full") setSelectedTaskId(null);
-		setView(v);
+		changeView({ view: v, ...(panelMode === "full" && { taskId: null }) });
 	};
 	// The menu's Settings… (⌘,) arrives from the main process. Held in a ref so
 	// the one subscription always calls the goToView of the latest render.
@@ -1576,9 +1735,15 @@ export function App() {
 	goToViewRef.current = goToView;
 	useEffect(() => window.ateam.events.onOpenSettings?.(() => goToViewRef.current("settings")), []);
 	// A wait's notification was clicked (main/wait-notify.ts): open that task.
-	const openTaskRef = useRef(openTask);
-	openTaskRef.current = openTask;
-	useEffect(() => window.ateam.events.onOpenTask?.((t) => openTaskRef.current(t)), []);
+	const [notificationTask, setNotificationTask] = useState<TaskDTO | null>(null);
+	useEffect(() => window.ateam.events.onOpenTask?.(setNotificationTask), []);
+	useEffect(() => {
+		// A new dashboard can know its local projects before the box project
+		// arrives. openTask needs that project's card to switch to it.
+		if (!notificationTask || !projectsLoaded || !cardByProject.has(notificationTask.projectId)) return;
+		setNotificationTask(null);
+		openTask(notificationTask);
+	});
 
 	const addProject = () =>
 		run(async () => {
@@ -1599,7 +1764,7 @@ export function App() {
 				proj = await window.ateam.projects.register(path, { init: true });
 			}
 			await loadProjects();
-			selectProject(proj.id);
+			selectProject(proj.id, undefined, unifyProjects([proj], {})[0]?.key);
 		});
 
 	const newTask = () => {
@@ -1644,14 +1809,21 @@ export function App() {
 		run(async () => {
 			const ok = await confirm(
 				"Remove project?",
-				`Remove "${member.project.name}" from Ateam on ${aliasLabel(member.alias)}? Its task history and loops will be removed from Ateam. Repository files, branches, and worktrees will stay on disk.`,
+				`Remove "${member.project.name}" from Ateam on ${boxNameOf(member.alias)}? Its task history and loops will be removed from Ateam. Repository files, branches, and worktrees will stay on disk.`,
 			);
 			if (!ok) return;
 			await window.ateam.projects.remove(member.projectId);
-			delete viewMemRef.current[member.projectId];
-			setSelectedTaskId((cur) =>
-				tasksByProject[member.projectId]?.some((t) => t.id === cur) ? null : cur,
-			);
+			const card = cardByProject.get(member.projectId);
+			const removed = new Set(tasksByProject[member.projectId]?.map((t) => t.id));
+			setViews((prev) => {
+				const next = { ...prev };
+				for (const [key, saved] of Object.entries(prev)) {
+					if (key === card?.key && card.members.length === 1) delete next[key];
+					else if (saved.taskId && removed.has(saved.taskId))
+						next[key] = { ...saved, taskId: null };
+				}
+				return next;
+			});
 			setLoops((prev) => prev.filter((loop) => loop.projectId !== member.projectId));
 			await loadProjects();
 		});
@@ -1689,14 +1861,15 @@ export function App() {
 		if (deletingIds.has(t.id)) return;
 		const wasOpen = selectedTaskId === t.id;
 		setDeletingIds((s) => new Set(s).add(t.id));
-		if (wasOpen) setSelectedTaskId(null);
+		const pending = Symbol();
+		if (wasOpen) changeView({ taskId: null, pending });
 		const showAgain = () => {
 			setDeletingIds((s) => {
 				const next = new Set(s);
 				next.delete(t.id);
 				return next;
 			});
-			if (wasOpen) setSelectedTaskId((cur) => cur ?? t.id);
+			if (wasOpen) changeView({ taskId: t.id }, viewKey, pending);
 		};
 		void run(async () => {
 			try {
@@ -1717,6 +1890,7 @@ export function App() {
 				showAgain();
 				throw e;
 			}
+			setPinned(t.id, false);
 		});
 	};
 
@@ -1727,13 +1901,16 @@ export function App() {
 	// `panelMode` survives deselection, so "full" only counts while a task is
 	// really on screen, otherwise the board would jump to a full-width panel
 	// the user never opened.
-	const landTask = (id: string) => {
-		if (view === "lead") setPanelMode("full");
-		else if (!(selectedTaskId && panelMode === "full")) setPanelMode("side");
-		setSelectedTaskId(id);
-		// Loops shows only loop-owned tasks, so a new task would land
-		// somewhere it can't be seen; every other view keeps its place.
-		if (view === "loops") setView("board");
+	const landTask = (id: string, pending?: symbol) => {
+		changeView(
+			{
+				taskId: id,
+				mode: view === "lead" || (selectedTaskId && panelMode === "full") ? "full" : "side",
+				view: view === "loops" ? "board" : view,
+			},
+			viewKey,
+			pending,
+		);
 	};
 
 	// Create the task and launch the chosen agent with the prompt as its first
@@ -1769,6 +1946,9 @@ export function App() {
 			const card = activeCard;
 			if (!card) return;
 			const sourceIssue = composerIssue;
+			const pending = input.open ? Symbol() : undefined;
+			if (pending) changeView({ pending });
+			setSelectedIssue(null);
 			// Still on screen (not a closed task's, nor a hidden tab's): back to it.
 			const term = lastTerminalRef.current;
 			if (!input.open && term?.isConnected && term.offsetParent !== null) term.focus();
@@ -1781,7 +1961,6 @@ export function App() {
 					(task) => task.issueUrl?.toLowerCase() === sourceIssue.url.toLowerCase(),
 				);
 				if (existing) {
-					setSelectedIssue(null);
 					if (input.open) selectFromBoard(existing.id);
 					else announceStarted(existing.id, `#${sourceIssue.number} already has a task`);
 					return;
@@ -1806,7 +1985,7 @@ export function App() {
 					// Its project is on the board from the box's last-seen board: wake
 					// it, and the engine takes over the same ids (host.ts connect).
 					if (!heldAliases?.has(input.alias)) {
-						setInfo(`Waking ${aliasLabel(input.alias)}…`);
+						setInfo(`Waking ${boxNameOf(input.alias)}…`);
 						setProvisioning(input.alias);
 						try {
 							await window.ateamHost.connect(input.alias, { wake: true });
@@ -1876,19 +2055,19 @@ export function App() {
 			// The task exists: what a proposal asked for is done, even if its agent
 			// then fails to start (that error shows, and the task can be resumed).
 			onCreated?.(task);
-			setSelectedIssue(null);
 			// The created task's project is a member of the active card, so its tasks
 			// are already unioned into the board once loaded.
 			await loadTasks(task.projectId);
-			if (input.open) landTask(task.id);
+			if (input.open) landTask(task.id, pending);
 			else setPulseId(task.id);
 			if (!created) {
 				if (!input.open) announceStarted(task.id, `${task.name} already has a task`);
 				return;
 			}
-			const { terminalId } = await window.ateam.pty.spawnAgent({
+			const { terminalId, effort } = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
 				files: input.files.length ? input.files : undefined,
@@ -1896,7 +2075,9 @@ export function App() {
 			});
 			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
 			// Only once the agent is really up: a failed launch shows its error instead.
-			if (!input.open) announceStarted(task.id, `Started ${task.name}`);
+			if (input.effort && effort !== input.effort) {
+				announceStarted(task.id, `Started ${task.name} · Effort: ${effortLabel(effort ?? null)}`);
+			} else if (!input.open) announceStarted(task.id, `Started ${task.name}`);
 		});
 
 	// Cleanup reads a shape that changed in v6, so an older box would not degrade
@@ -1929,7 +2110,7 @@ export function App() {
 		if (activeProjectId && !allProjects && cleanupBlockedBy === null) setCleanupOpen(true);
 	};
 
-	return (
+	const page = (
 		<div
 			className={`app ${rail ? "rail" : ""} ${leadShown ? "lead-open" : ""}`}
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
@@ -1972,10 +2153,8 @@ export function App() {
 									cards={switcherCards}
 									activeKey={activeCard?.key ?? null}
 									all={allProjects}
-									onSelect={(card) => {
-										const primary = card.members.find((m) => m.alias === null) ?? card.members[0];
-										if (primary) selectProject(primary.projectId);
-									}}
+									back={back}
+									onSelect={selectCard}
 									onSelectAll={selectAll}
 									onAdd={addProject}
 									onOpenWindow={(card) => {
@@ -2051,7 +2230,7 @@ export function App() {
 						</RailTile>
 						{visibleSidebarTasks.map((t) => {
 							const Icon = taskIcon(t.name);
-							// One tile, one glyph: the first live session, and a count when
+							// One tile, one glyph: the first session tab, and a count when
 							// there are more — the row and the card have room to show them all.
 							const [glyph, ...rest] = taskGlyphs(t);
 							return (
@@ -2165,10 +2344,15 @@ export function App() {
 												const row = (t: TaskDTO) => (
 													<TaskRow
 														task={t}
+														machine={machineOf(t)}
+														now={activityNow}
+														project={allProjects ? cardByProject.get(t.projectId) : undefined}
 														offline={offlineAliasOf(t) !== null}
 														selected={t.id === sidebarSelectedId}
 														pulse={t.id === pulseId}
 														onClick={() => openRow(t)}
+														pinned={pinnedIds.has(t.id)}
+														pinAction={pinAction(t.id)}
 														onDelete={() => deleteTask(t)}
 													/>
 												);
@@ -2376,12 +2560,12 @@ export function App() {
 								allProjects && cardByProject.get(t.projectId)?.name,
 								COLUMNS.find((c) => c.key === t.column)?.label,
 								age && (age === "just now" ? age : `${age} ago`),
-								box && aliasLabel(box),
+								box && boxNameOf(box),
 							]
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openTask}
+						onOpenTask={openFromSidebar}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
@@ -2416,13 +2600,29 @@ export function App() {
 							<button
 								type="button"
 								className={`navbtn icon ${view === "mission" && mcChoice === "auto" ? "active" : ""}`}
-								title="Mission Control: Auto layout (brings Needs You and recent activity into view after a 5-second pause; drag a tile to pin its position)"
+								title={
+									mcGridShown && mcChoice === "auto" && mcCount != null
+										? "Restore automatic terminals per page"
+										: "Auto layout follows the sidebar order. Drag a tile to pin its position."
+								}
 								aria-label="Mission Control: Auto layout"
 								aria-pressed={view === "mission" && mcChoice === "auto"}
 								onClick={chooseAutoLayout}
 							>
 								<LayoutDashboard size={14} strokeWidth={1.75} />
 							</button>
+							{mcGridShown && mcChoice === "auto" && (
+								<button
+									type="button"
+									className="navbtn icon"
+									title={`Terminals per page: ${displayedCount}. Click for ${nextCount}.`}
+									aria-label={`Terminals per page: ${displayedCount}. Set to ${nextCount}`}
+									disabled={!scopeKey}
+									onClick={() => saveMcCount(nextCount)}
+								>
+									{displayedCount}
+								</button>
+							)}
 							{MC_LAYOUTS.map(([mode, Icon, label]) => (
 								<button
 									key={mode}
@@ -2442,11 +2642,7 @@ export function App() {
 							<button
 								type="button"
 								className="navbtn icon"
-								title={
-									mcChoice === "auto"
-										? "Refresh Mission Control: clear pinned positions and sort by Needs You, then recent activity"
-										: "Refresh Mission Control: clear pinned positions and sync with the sidebar"
-								}
+								title="Clear pinned positions and sync with the sidebar"
 								aria-label="Refresh Mission Control order"
 								disabled={!scopeKey}
 								onClick={syncMission}
@@ -2503,13 +2699,13 @@ export function App() {
 					{selectedTask && panelMode === "full" && selectedOffline ? (
 						<OfflineTaskPanel
 							task={selectedTask}
-							label={aliasLabel(selectedOffline)}
+							alias={selectedOffline}
 							asleep={connections.some((c) => c.alias === selectedOffline && c.asleep)}
 							waking={wakingAlias === selectedOffline}
 							steps={connectSteps[selectedOffline]}
 							mode={panelMode}
 							onWake={() => void wakeBox(selectedOffline)}
-							onClose={() => setSelectedTaskId(null)}
+							onClose={closeTask}
 						/>
 					) : selectedTask && panelMode === "full" ? (
 						<TaskPanel
@@ -2528,8 +2724,9 @@ export function App() {
 							run={run}
 							ask={ask}
 							confirm={confirm}
+							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
-							onClose={() => setSelectedTaskId(null)}
+							onClose={closeTask}
 						/>
 					) : (view === "board" || view === "lead") && showGetStarted ? (
 						<GetStarted
@@ -2594,7 +2791,7 @@ export function App() {
 								}
 								selectedIssueNumber={visibleIssue?.number ?? null}
 								onSelectIssue={(issue) => {
-									setSelectedTaskId(null);
+									closeTask();
 									setSelectedIssue(issue);
 								}}
 								selectedId={selectedTaskId}
@@ -2604,22 +2801,19 @@ export function App() {
 									selectFromBoard(id);
 								}}
 								onDeselect={() => {
-									setSelectedTaskId(null);
+									closeTask();
 									setSelectedIssue(null);
 								}}
-								// Badge a card only when it runs on a box — Local is the default, so
-								// tagging it would be noise. Under All every card names its project
-								// first. `null` = no badge.
-								originLabel={(t) => {
-									const a = originOf(t.projectId);
-									const project = allProjects ? cardByProject.get(t.projectId)?.name : undefined;
-									if (!a) return project ?? null;
-									const box = offlineAliasOf(t)
-										? `${aliasLabel(a)} · ${connections.find((c) => c.alias === a)?.asleep ? "asleep" : "offline"}`
-										: aliasLabel(a);
-									return project ? `${project} · ${box}` : box;
+								projects={allProjects ? cardByProject : undefined}
+								now={activityNow}
+								machineOf={machineOf}
+								offlineState={(t) => {
+									const alias = offlineAliasOf(t);
+									if (!alias) return null;
+									return connections.some((c) => c.alias === alias && c.asleep)
+										? "asleep"
+										: "out of reach";
 								}}
-								isOffline={(t) => offlineAliasOf(t) !== null}
 							/>
 							{visibleIssue && (
 								<GithubIssuePanel
@@ -2634,13 +2828,13 @@ export function App() {
 							{selectedTask && selectedOffline ? (
 								<OfflineTaskPanel
 									task={selectedTask}
-									label={aliasLabel(selectedOffline)}
+									alias={selectedOffline}
 									asleep={connections.some((c) => c.alias === selectedOffline && c.asleep)}
 									waking={wakingAlias === selectedOffline}
 									steps={connectSteps[selectedOffline]}
 									mode={panelMode}
 									onWake={() => void wakeBox(selectedOffline)}
-									onClose={() => setSelectedTaskId(null)}
+									onClose={closeTask}
 								/>
 							) : selectedTask ? (
 								<TaskPanel
@@ -2658,8 +2852,9 @@ export function App() {
 									run={run}
 									ask={ask}
 									confirm={confirm}
+									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
-									onClose={() => setSelectedTaskId(null)}
+									onClose={closeTask}
 								/>
 							) : null}
 						</>
@@ -2672,15 +2867,24 @@ export function App() {
 							// until some agent happened to emit an event. Same for the
 							// Tasks/Loops switch: a new mode is a new set of tiles.
 							key={mcGridKey}
+							page={position.page}
+							onFlip={cancelPendingOpen}
+							setPage={setMcPage}
+							tasksReady={scopeMembers.every((m) => m.projectId in tasksByProject)}
 							mode={mcMode}
 							shownByTask={mcShownByTask}
 							setShownByTask={setMcShownByTask}
 							tasks={missionTasks}
+							withBrowserRequest={withBrowserRequest}
 							agents={agents}
 							order={missionOrderIds}
+							sidebarOrder={missionBaseIds}
 							pins={mcPins}
-							onPinsChange={saveMcPins}
+							gridKey={mcGridKey}
+							onPinEdit={edit}
 							layout={mcChoice}
+							autoCount={mcCount}
+							onFitCount={setMcFitCount}
 							syncSeq={mcSyncSeq}
 							onExpand={openFromMission}
 							highlightId={mcHighlightId}
@@ -2700,6 +2904,7 @@ export function App() {
 						<SettingsPanel agents={agents} boxesNeedYou={boxesNeedYou} jumpTo={settingsJump} />
 					) : view === "lead" ? (
 						<LeadChat
+							key={JSON.stringify([leadHome.box, leadHome.role?.active === null])}
 							tasks={allTasks}
 							projects={projects}
 							onOpenTask={openFromLead}
@@ -2736,11 +2941,15 @@ export function App() {
 					/>
 					<aside className="lead-side" aria-label="Lead">
 						<LeadChat
+							key={JSON.stringify([leadHome.box, leadHome.role?.active === null])}
 							tasks={allTasks}
 							projects={projects}
 							onOpenTask={openFromLead}
 							onOpenProposal={openLeadProposal}
 							onHide={() => setLeadSide(false)}
+							// The Lead tab: the sidebar steps aside while it shows, and
+							// comes back on the other views.
+							onExpand={() => goToView("lead")}
 							scope={boundProject?.name}
 							home={leadHome}
 							onLeadBox={onLeadBox}
@@ -2753,6 +2962,7 @@ export function App() {
 
 			{cleanupOpen && activeProjectId && (
 				<CleanupDialog
+					onDeleted={(id) => setPinned(id, false)}
 					projectId={activeProjectId}
 					confirm={confirm}
 					reload={() => activeProjectId && loadTasks(activeProjectId)}
@@ -2768,7 +2978,7 @@ export function App() {
 					onClose={() => setNewIssueOpen(false)}
 					onCreated={(issue) => {
 						setNewIssueOpen(false);
-						setSelectedTaskId(null);
+						closeTask();
 						setSelectedIssue(issue);
 						void issueSync.refresh();
 					}}
@@ -2790,6 +3000,8 @@ export function App() {
 					initialFiles={composerSeed?.files ?? composerFiles}
 					defaultAgentId={composerSeed?.agentId}
 					initialYolo={composerSeed?.yolo}
+					initialEffort={composerSeed?.effort}
+					effortMembers={activeMembers}
 					initialAlias={composerSeed?.alias}
 					project={projectPill}
 					environments={composerEnvs}
@@ -2906,6 +3118,7 @@ export function App() {
 							initialPrompt={p.prompt}
 							defaultAgentId={p.agentId}
 							initialYolo={false}
+							effortMembers={activeMembers}
 							// Where the proposing agent runs: what it knows holds there.
 							initialAlias={originOf(task.projectId)}
 							header={note}
@@ -2964,7 +3177,7 @@ export function App() {
 							proposal={p}
 							onDismiss={() => {
 								setLeadProposal(null);
-								void decideLeadProposal(item.id, "dismissed");
+								void decideLeadProposal(item, "dismissed");
 							}}
 						/>
 					);
@@ -2977,6 +3190,7 @@ export function App() {
 							initialFiles={item.files}
 							defaultAgentId={p.agentId}
 							initialYolo={false}
+							effortMembers={activeMembers}
 							initialAlias={originOf(item.projectId)}
 							header={note}
 							environments={composerEnvs}
@@ -2990,19 +3204,19 @@ export function App() {
 								// Files attached in the chat of a Lead on a box are kept on that
 								// box: they go with a task started there, and nowhere else.
 								const kept =
-									leadHome.box && item.files?.length
+									item.source && item.files?.length
 										? item.files.filter((f) => input.files.includes(f))
 										: [];
-								if (kept.length && input.alias !== leadHome.box) {
+								if (kept.length && input.alias !== item.source) {
 									setError(
-										`Its files are on ${leadHome.box}, where the Lead runs: start it there, or attach them again.`,
+										`Its files are on ${item.source}, where the Lead runs: start it there, or attach them again.`,
 									);
 									return;
 								}
 								setLeadProposal(null);
 								void composeTask(
 									input,
-									(task) => void decideLeadProposal(item.id, "created", task.id),
+									(task) => void decideLeadProposal(item, "created", task.id),
 									kept,
 								);
 							}}
@@ -3026,7 +3240,7 @@ export function App() {
 							onInstallAgent={installAgentOn}
 							onCancel={() => setLeadProposal(null)}
 							onSaved={() => {
-								void decideLeadProposal(item.id, "created");
+								void decideLeadProposal(item, "created");
 								refreshLoops();
 								setLoopsCollapsed(false);
 								setLeadProposal(null);
@@ -3073,6 +3287,7 @@ export function App() {
 			)}
 		</div>
 	);
+	return <BoxNameContext.Provider value={boxNameOf}>{page}</BoxNameContext.Provider>;
 }
 
 // The status pill's colour per column: the columns that want your eyes take
@@ -3142,7 +3357,7 @@ function TriageGlyph({ triage }: { triage: TaskTriage }) {
  */
 function OfflineTaskPanel({
 	task,
-	label,
+	alias,
 	asleep,
 	waking,
 	steps,
@@ -3151,7 +3366,8 @@ function OfflineTaskPanel({
 	onClose,
 }: {
 	task: TaskDTO;
-	label: string;
+	/** The box it is on, not held right now. */
+	alias: string;
 	asleep: boolean;
 	waking: boolean;
 	steps: ConnectStep[] | undefined;
@@ -3159,6 +3375,7 @@ function OfflineTaskPanel({
 	onWake: () => void;
 	onClose: () => void;
 }) {
+	const label = useBoxName()(alias);
 	return (
 		<section className={`panel ${mode === "full" ? "full" : ""}`}>
 			<div className="head">
@@ -3167,7 +3384,7 @@ function OfflineTaskPanel({
 					<IconButton icon={X} label="Close" onClick={onClose} />
 				</div>
 				<TaskSummary task={task} />
-				<BranchLine task={task} />
+				<BranchLine task={task} machine={alias} />
 			</div>
 			<div className="empty">
 				{waking ? (
@@ -3188,60 +3405,139 @@ function OfflineTaskPanel({
 	);
 }
 
+/**
+ * A task's mark where it is listed by name: one glyph per session tab, or the
+ * icon inferred from its name while no agent has touched it. The sidebar row
+ * and the Mission Control tile draw this same one, so a tile is found by the
+ * look of its row.
+ */
+function TaskMark({ task }: { task: TaskDTO }) {
+	const glyphs = taskGlyphs(task);
+	if (glyphs.length > 0)
+		return (
+			<span className="ticon glyphs">
+				<SessionGlyphs ids={glyphs} size={14} />
+			</span>
+		);
+	const Icon = taskIcon(task.name);
+	return <Icon className="ticon" size={14} strokeWidth={1.75} />;
+}
+
+function TaskMachineIcon({ machine }: { machine: Alias }) {
+	const name = useBoxName()(machine);
+	const Icon = machine === null ? Monitor : Server;
+	return <Icon size={12} strokeWidth={1.75} role="img" aria-label={name} />;
+}
+
+function TaskRowGitIcons({ task }: { task: TaskDTO }) {
+	const { prNumber, prState, prUrl, triage } = task;
+	if (prNumber == null && !prState && !prUrl) return <TriageGlyph triage={triage} />;
+
+	const Icon =
+		prState === "merged" ? GitMerge : prState === "closed" ? GitPullRequestClosed : GitPullRequest;
+	const label = [prNumber != null ? `PR #${prNumber}` : "Pull request", prState]
+		.filter(Boolean)
+		.join(" · ");
+	const triageShowsPr = ["open_pr", "merged_done", "merged_unfinished"].includes(triage.bucket);
+	return (
+		<>
+			<span className={`tstate ${prState === "open" ? "open" : ""}`} title={label}>
+				<Icon size={12} role="img" aria-label={label} />
+			</span>
+			{!triageShowsPr && <TriageGlyph triage={triage} />}
+		</>
+	);
+}
+
+function TaskSubtitle({
+	task,
+	project,
+	now,
+}: {
+	task: TaskDTO;
+	project?: UnifiedProject;
+	now: number;
+}) {
+	if (project) {
+		const repo =
+			project.githubOwner && project.githubName
+				? `${project.githubOwner}/${project.githubName}`
+				: project.name;
+		return (
+			<span className="task-subtitle" title={repo}>
+				{repo}
+			</span>
+		);
+	}
+	if (task.lastEventAt == null) return null;
+	const age = relativeAge(task.lastEventAt, now);
+	return (
+		<span className="task-subtitle" title={new Date(task.lastEventAt).toLocaleString()}>
+			{age === "just now" ? age : `${age} ago`}
+		</span>
+	);
+}
+
 function TaskRow({
 	task: t,
+	machine,
+	now,
+	project,
 	offline,
 	selected,
 	pulse,
+	pinned,
+	pinAction,
 	onClick,
 	onDelete,
 }: {
 	task: TaskDTO;
+	/** The machine it runs on (null: this Mac). The peek always names it. */
+	machine: Alias;
+	now: number;
+	/** The owning project, shown when browsing All projects. */
+	project?: UnifiedProject;
 	/** Its box isn't held: the row is its last-seen state, not a live one. */
 	offline: boolean;
 	selected: boolean;
 	/** Just created in the background: blink once so it can be found. */
 	pulse: boolean;
+	pinned: boolean;
+	pinAction: MenuItem;
 	onClick: () => void;
 	onDelete: () => void;
 }) {
-	const Icon = taskIcon(t.name);
-	const tags = tagsFor(t);
-	const glyphs = taskGlyphs(t);
-	// The row is a grid (icon | name | git glyph | status) that the row button
-	// shares as a subgrid. The menu is the button's sibling, so its click can't
-	// nest inside the row button, and it sits in the glyph's column: glyph at
-	// rest, menu on hover, swapped in place just left of the status.
 	return (
 		<div className="tasknode-row">
 			<TaskPeek
 				task={t}
+				machine={machine}
 				note={offline ? "Its box is asleep or out of reach. Open it to wake the box." : undefined}
 			>
 				<button
 					type="button"
-					className={`tasknode ${selected ? "selected" : ""} ${offline ? "offline" : ""} ${pulse ? "just-started" : ""}`}
+					className={`tasknode two-line ${selected ? "selected" : ""} ${offline ? "offline" : ""} ${pulse ? "just-started" : ""}`}
 					onClick={onClick}
 				>
-					{glyphs.length > 0 ? (
-						<span className="ticon glyphs">
-							<SessionGlyphs ids={glyphs} size={14} />
-						</span>
-					) : (
-						<Icon className="ticon" size={14} strokeWidth={1.75} />
-					)}
-					{/* The status stays put; on hover the tags slide in beside it, like
-				    the card's. They share one line with the name, so the name only
-				    gives up the room the tags that fit really take. */}
-					<span className="tmain">
-						<span className={`tname ${t.isUnread ? "unread-row" : ""}`}>{t.name}</span>
-						{tags.map((tag) => (
-							<span className="pill row-tag" key={tag}>
-								{tag}
-							</span>
-						))}
+					<span className={`tname ${t.isUnread ? "unread-row" : ""}`}>{t.name}</span>
+					<TaskMark task={t} />
+					<TaskSubtitle task={t} project={project} now={now} />
+					<span className="row-icons">
+						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
+						<TaskRowGitIcons task={t} />
+						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
+						{((t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0) ||
+							(t.gitStatus?.uncommitted ?? 0) > 0) && (
+							<Diff
+								className="row-commits"
+								size={12}
+								strokeWidth={2.5}
+								role="img"
+								aria-label="Branch has changes not on its base"
+							/>
+						)}
+						<TaskMachineIcon machine={machine} />
 					</span>
-					<TriageGlyph triage={t.triage} />
 					{/* Listed under the Archived filter: it says so in the status's spot. */}
 					{t.archivedAt != null ? (
 						<span className="pill" title="Archived. Opening it brings it back to the board.">
@@ -3252,14 +3548,13 @@ function TaskRow({
 					)}
 				</button>
 			</TaskPeek>
-			{/* Vertical, so it's narrow enough to swap in beside the status without
-			    moving it. Wait on someone lives in the open task's ··· menu. */}
-			<span className="row-menu">
+			<span className="row-menu flex self-stretch">
 				<Menu
 					label={`Actions for ${t.name}`}
 					icon={EllipsisVertical}
-					className="size-5 [&_svg:not([class*='size-'])]:size-3.5"
+					className="h-full w-5 [&_svg:not([class*='size-'])]:size-3.5"
 					items={[
+						pinAction,
 						{
 							label: "Delete task",
 							icon: Trash2,
@@ -3354,8 +3649,10 @@ function Board({
 	pulseId,
 	onSelect,
 	onDeselect,
-	originLabel,
-	isOffline,
+	projects,
+	now,
+	machineOf,
+	offlineState,
 }: {
 	tasks: TaskDTO[];
 	issues: GithubIssueDTO[];
@@ -3368,10 +3665,12 @@ function Board({
 	pulseId: string | null;
 	onSelect: (id: string) => void;
 	onDeselect: () => void;
-	/** Engine badge for a task (e.g. a box alias), or null to show none (Local). */
-	originLabel: (t: TaskDTO) => string | null;
+	projects?: ReadonlyMap<string, UnifiedProject>;
+	now: number;
+	/** The machine a task runs on (null: this Mac), for its peek. */
+	machineOf: (t: TaskDTO) => Alias;
 	/** Its box isn't held: the card is its last-seen state, not a live one. */
-	isOffline: (t: TaskDTO) => boolean;
+	offlineState: (t: TaskDTO) => "asleep" | "out of reach" | null;
 }) {
 	// The side panel is sticky over the right edge of the board (the board keeps
 	// its full width rather than reflowing), so a selected card in a right-hand
@@ -3428,11 +3727,16 @@ function Board({
 								</>
 							)}
 							{items.map((t) => {
-								const tags = tagsFor(t);
-								const glyphs = taskGlyphs(t);
+								const machine = machineOf(t);
+								const offline = offlineState(t);
 								const isSelected = t.id === selectedId;
 								return (
-									<TaskPeek task={t} key={t.id}>
+									<TaskPeek
+										task={t}
+										machine={machine}
+										key={t.id}
+										note={offline ? `Its box is ${offline}. Open it to wake the box.` : undefined}
+									>
 										<motion.div
 											layout
 											transition={springy}
@@ -3441,45 +3745,20 @@ function Board({
 											// carrying the card to another column, or cards above it coming
 											// and going. Re-check from the card's final resting box.
 											onLayoutAnimationComplete={isSelected ? revealSelected : undefined}
-											className={`card ${isSelected ? "selected" : ""} ${isOffline(t) ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
+											className={`card ${isSelected ? "selected" : ""} ${offline ? "offline" : ""} ${t.id === pulseId ? "just-started" : ""}`}
 											onClick={(e) => {
 												e.stopPropagation();
 												onSelect(t.id);
 											}}
 										>
-											{/* A stalled agent must not wear the live "running" ring — the card
-								    would contradict its own caption. */}
-											{t.agentStatus && (
-												<span
-													className={`ring ${t.triage.bucket === "stalled" ? "stalled" : t.agentStatus}`}
-												/>
-											)}
-											{/* No branch line: the branch is the name as a slug, so the card
-								    carries state instead and the branch lives in the open task.
-								    Tags show on hover inside the name's line, the sidebar row's
-								    treatment, so hovering never reflows the board. */}
-											<div className="name">
-												<span className="name-text">
-													{t.isUnread && (
-														<span className="unread" title="New since you last looked" />
-													)}
-													{t.name}
-												</span>
-												{tags.length > 0 && (
-													<span className="card-tags">
-														{tags.map((tag) => (
-															<span className="pill" key={tag}>
-																{tag}
-															</span>
-														))}
-													</span>
-												)}
+											<div className={`name card-title ${t.isUnread ? "unread-row" : ""}`}>
+												{t.name}
 											</div>
-											{originLabel(t) && (
-												<span className="card-env muted" style={{ fontSize: 10 }}>
-													{originLabel(t)}
-												</span>
-											)}
+											<div className="card-context">
+												<TaskMark task={t} />
+												<TaskSubtitle task={t} project={projects?.get(t.projectId)} now={now} />
+												<TaskMachineIcon machine={machine} />
+											</div>
 											{/* Why this card is where it is — the triage verdict that until now
 								    was computed on every refresh and shown only to the MCP tool. */}
 											{/* Parked on an outside party: the wait IS why the card is where it
@@ -3494,6 +3773,10 @@ function Board({
 											</div>
 											<div className="meta">
 												<WorkSize task={t} files />
+												<span className="card-git">
+													<TriageGlyph triage={t.triage} />
+													{t.prNumber && <span>PR #{t.prNumber}</span>}
+												</span>
 												{t.issueUrl && (
 													<a
 														className="issue-link"
@@ -3505,24 +3788,11 @@ function Board({
 														Issue #{t.issueUrl.split("/").pop()}
 													</a>
 												)}
-												{t.prNumber && <span>PR #{t.prNumber}</span>}
 												{t.mergeStatus && (
 													<span className={`merge-status ${t.mergeStatus}`}>
 														{t.mergeStatus === "conflict" ? "merge conflict" : t.mergeStatus}
 													</span>
 												)}
-												{/* Age and agent icon share one right-aligned group: the icon used to
-									    be absolutely positioned and sat on top of the age label. */}
-												<span className="meta-end">
-													{relativeAge(t.lastEventAt, Date.now()) && (
-														<span className="age">{relativeAge(t.lastEventAt, Date.now())}</span>
-													)}
-													{glyphs.length > 0 && (
-														<span className="glyphs">
-															<SessionGlyphs ids={glyphs} size={15} />
-														</span>
-													)}
-												</span>
 											</div>
 										</motion.div>
 									</TaskPeek>
@@ -3564,9 +3834,11 @@ function WorkSize({ task, files = false }: { task: TaskDTO; files?: boolean }) {
 /**
  * The open task's branch, the one place it shows: here is where you act on
  * git, so a click copies it. Commits ahead of / behind the pushed branch ride
- * along when there are any.
+ * along when there are any. It leads with the machine the task runs on,
+ * Local included.
  */
-function BranchLine({ task }: { task: TaskDTO }) {
+function BranchLine({ task, machine }: { task: TaskDTO; machine: Alias }) {
+	const box = useBoxName()(machine);
 	const [copied, setCopied] = useState(false);
 	const ahead = task.gitStatus?.ahead ?? 0;
 	const behind = task.gitStatus?.behind ?? 0;
@@ -3581,6 +3853,14 @@ function BranchLine({ task }: { task: TaskDTO }) {
 	};
 	return (
 		<div className="branch-line muted">
+			<span className="branch-machine" title={`Runs on ${box}`}>
+				{machine === null ? (
+					<Monitor size={12} strokeWidth={1.75} aria-hidden />
+				) : (
+					<Server size={12} strokeWidth={1.75} aria-hidden />
+				)}
+				<span className="machine-name">{box}</span>
+			</span>
 			<button
 				type="button"
 				className="branch-copy"
@@ -3631,6 +3911,21 @@ function BoardToolsNote({ task }: { task: TaskDTO }) {
 	);
 }
 
+/**
+ * A message from the Lead or the user that did not reach the open task's agent
+ * (TaskDTO.undelivered, server/peer-messages.ts), which filed it in Needs You.
+ * It goes once an agent of the task shows up again.
+ */
+function UndeliveredNote({ task }: { task: TaskDTO }) {
+	if (!task.undelivered) return null;
+	const text = undeliveredText(task.undelivered);
+	return (
+		<p className={`undelivered-note ${task.undelivered.state}`} title={text}>
+			{text}
+		</p>
+	);
+}
+
 // Whether an artifact tab was opened or hidden. Hiding keeps the saved artifact;
 // the + menu can reopen it. Choices survive panel remounts and app restarts.
 const PAGE_CHOICES_KEY = "ateam.pageChoices";
@@ -3666,6 +3961,9 @@ const PAGE_SPLIT_MIN = 880;
 
 type TaskCompanion = { taskId: string; kind: "page" | "terminal"; id: string };
 const taskCompanions = new Map<string, TaskCompanion>();
+// Remember the open pane across task switches and remounts. Resolve a fresh
+// browser URL on each visit, since the box connection may have changed.
+const openTaskBrowsers = new Set<string>();
 
 export function TaskPanel({
 	task,
@@ -3683,6 +3981,7 @@ export function TaskPanel({
 	run,
 	ask,
 	confirm,
+	pinAction,
 	onDelete,
 	onClose,
 }: {
@@ -3708,12 +4007,14 @@ export function TaskPanel({
 	run: (fn: () => Promise<void>) => Promise<void>;
 	ask: (title: string, initial?: string) => Promise<string | null>;
 	confirm: (title: string, body?: string) => Promise<boolean>;
+	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
 	onClose: () => void;
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
 	// task, else the first installed. Picking a different one is the composer's job.
+	const browser = useMacBrowserSessions();
 	const fallbackAgentId = task.agentId ?? agents.find((a) => a.available)?.id ?? "claude";
 	// The Skills menu's "Add skill…": link a skill folder into this Mac's agent
 	// skill folders. Shows where the link really lands first, since a skills
@@ -3751,15 +4052,75 @@ export function TaskPanel({
 	// The browser on the task's box (its Chrome in noVNC). Kept mounted once
 	// loaded, like the editor, so hiding it doesn't drop the VNC session.
 	const [browserSrc, setBrowserSrc] = useState<string | null>(null);
-	const [browserOpen, setBrowserOpen] = useState(false);
+	const [browserOpen, setBrowserOpenState] = useState(false);
 	const [browserBusy, setBrowserBusy] = useState<string | null>(null);
-	// The task on screen now. This panel is reused across tasks, not remounted,
-	// and a browser open can outlive a switch (an install takes minutes): its
-	// result must not land in the next task's panel.
-	const shownTaskId = useRef(task.id);
-	useEffect(() => {
-		shownTaskId.current = task.id;
-	}, [task.id]);
+	const browserVisit = useRef<{ taskId: string; signal: AbortSignal } | null>(null);
+	const setBrowserOpen = useCallback(
+		(open: boolean) => {
+			if (open) openTaskBrowsers.add(task.id);
+			else openTaskBrowsers.delete(task.id);
+			if (browserVisit.current?.taskId === task.id) setBrowserOpenState(open);
+		},
+		[task.id],
+	);
+	const usesMacBrowser = task.browserHost?.startsWith("mac:");
+	const browserHostName = usesMacBrowser ? "the paired Mac" : task.browserHost?.replace(/^wss?:\/\//, "");
+	const loadBrowser = useCallback(
+		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
+			run(async () => {
+				setBrowserBusy("Opening the browser…");
+				try {
+					let view: { url: string };
+					try {
+						view = await window.ateam.browser.view(task.id);
+					} catch (e) {
+						if (signal.aborted) return;
+						// Only clicking the globe can prompt for an install.
+						if (
+							task.browserHost ||
+							!offerInstall ||
+							!String(e).includes(BROWSER_NOT_INSTALLED_ERROR)
+						)
+							throw e;
+						const ok = await offerInstall();
+						if (signal.aborted) return;
+						if (!ok) {
+							setBrowserOpen(false);
+							return;
+						}
+						setBrowserBusy(`Installing the browser on "${alias}". This takes a few minutes…`);
+						await window.ateam.browser.install(task.id).catch((err) => {
+							// Older boxes include the manual install command in the original error.
+							throw /Unknown method/.test(String(err)) ? e : err;
+						});
+						if (signal.aborted) return;
+						view = await window.ateam.browser.view(task.id);
+					}
+					if (!signal.aborted) setBrowserSrc(view.url);
+				} catch (e) {
+					if (signal.aborted) return;
+					if (offerInstall) setBrowserOpen(false);
+					else setBrowserOpenState(false);
+					if (/Unknown method/.test(String(e)))
+						throw new Error(`Update Ateam on "${alias}" to open its browser here.`);
+					throw e;
+				} finally {
+					if (!signal.aborted) setBrowserBusy(null);
+				}
+			}),
+		[alias, run, setBrowserOpen, task.id, task.browserHost],
+	);
+	useLayoutEffect(() => {
+		const visit = new AbortController();
+		browserVisit.current = { taskId: task.id, signal: visit.signal };
+		const open = alias !== null && openTaskBrowsers.has(task.id);
+		// Discard the previous task's iframe before the panel paints.
+		setBrowserSrc(null);
+		setBrowserBusy(null);
+		setBrowserOpenState(open);
+		if (open) void loadBrowser(visit.signal);
+		return () => visit.abort();
+	}, [alias, task.id, loadBrowser]);
 	// Dock the agent terminal as a right sidebar while the editor or the changes
 	// view owns the main area — the agent keeps working in view instead of
 	// vanishing behind it. Default on; the left-sidebar variant was left out.
@@ -3810,8 +4171,12 @@ export function TaskPanel({
 		if (at < 0) pages.push(task.page);
 		else pages[at] = task.page;
 	}
+	const questionPages = new Set([
+		task.question?.pageId,
+		...(task.queuedQuestions ?? []).map((q) => q.pageId),
+	]);
 	const pageTabs = pages.filter(
-		(page) => page.id !== task.question?.pageId && pageChoices.get(page.id) !== false,
+		(page) => !questionPages.has(page.id) && pageChoices.get(page.id) !== false,
 	);
 	const side = companion?.taskId === task.id ? companion : null;
 
@@ -3843,9 +4208,6 @@ export function TaskPanel({
 		setEditorOpen(false);
 		setEditorSrc(null);
 		setEditorBusy(null);
-		setBrowserOpen(false);
-		setBrowserSrc(null);
-		setBrowserBusy(null);
 	}, [task.id]);
 
 	const refreshSessions = useCallback(async () => {
@@ -3934,7 +4296,7 @@ export function TaskPanel({
 		const newest = [...restorable].reverse().find((s) => s.agentId !== "shell");
 		if (newest) void restoreTab(newest);
 		else void launch(false, true);
-	}, [restorable, restoreTab, launch]);
+	}, [restorable, restoreTab, launch, setBrowserOpen]);
 
 	// Keep the active tab pointed at something real. Covers (re)opening a task
 	// with surviving daemon sessions, and a session ending — its tab disappears
@@ -4184,10 +4546,11 @@ export function TaskPanel({
 				</div>
 				<TaskSummary task={task} />
 				<BoardToolsNote task={task} />
-				<BranchLine task={task} />
+				<UndeliveredNote task={task} />
+				<BranchLine task={task} machine={alias} />
 			</div>
 
-			<div className="actions">
+			<div className="actions group/tab-row">
 				{/* Left: this task's sessions and saved docs, and the `+` for another tab. What kind
 				    of agent session you get is the composer's question, not a row of
 				    buttons — so the row stays legible however many tabs are open. */}
@@ -4296,29 +4659,28 @@ export function TaskPanel({
 							</button>
 						</div>
 					))}
-					<Menu
-						icon={Plus}
-						label="New tab"
-						items={[
-							{
-								label: "New agent session…",
-								icon: Play,
-								onClick: () => setSessionComposerOpen(true),
-							},
-							{ label: "Terminal", icon: SquareTerminal, onClick: shell },
-							{ label: "Resume last conversation", icon: History, onClick: resumeLast },
-							...pages
-								.filter(
-									(page) => pageChoices.get(page.id) === false && page.id !== task.question?.pageId,
-								)
-								.map((page) => ({
-									label: `Reopen ${page.title}`,
-									icon: FileText,
-									onClick: () => openPage(page),
-								})),
-						]}
-					/>
 				</div>
+				<Menu
+					icon={Plus}
+					label="New tab"
+					className="ml-2 opacity-0 group-hover/tab-row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+					items={[
+						{
+							label: "New agent session…",
+							icon: Play,
+							onClick: () => setSessionComposerOpen(true),
+						},
+						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
+						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
+						...pages
+							.filter((page) => pageChoices.get(page.id) === false && !questionPages.has(page.id))
+							.map((page) => ({
+								label: `Reopen ${page.title}`,
+								icon: FileText,
+								onClick: () => openPage(page),
+							})),
+					]}
+				/>
 
 				<span className="spacer" />
 
@@ -4415,65 +4777,29 @@ export function TaskPanel({
 				    session hot-reloads this file while the preload stays behind. */}
 				{/* A task on a box drives the box's own Chrome, so there the button
 				    opens that browser in a panel instead of raising this Mac's. */}
-				{alias !== null ? (
+				{usesMacBrowser ? null : alias !== null ? (
 					<IconButton
 						icon={Globe}
 						active={browserOpen}
-						label={browserOpen ? "Back to terminal" : `Open the browser on "${alias}"`}
+						label={
+							browserOpen ? "Back to terminal" : `Open the browser on "${browserHostName ?? alias}"`
+						}
 						onClick={() => {
 							if (browserOpen) {
 								setBrowserOpen(false);
 								return;
 							}
-							void run(async () => {
-								setBrowserOpen(true);
-								setEditorOpen(false);
-								setChangesOpen(false);
-								// A loaded view stays connected (noVNC reconnects on its own),
-								// so only the first open asks the box.
-								if (browserSrc) return;
-								// After each await, touch the panel only if it still shows
-								// this task. An error still reaches the toast either way.
-								const forTask = task.id;
-								const stillShown = () => shownTaskId.current === forTask;
-								setBrowserBusy("Opening the browser…");
-								try {
-									let view: { url: string };
-									try {
-										view = await window.ateam.browser.view(task.id);
-									} catch (e) {
-										// A box without the browser: offer it, as the editor does.
-										// Nothing is installed without a yes.
-										if (!String(e).includes(BROWSER_NOT_INSTALLED_ERROR)) throw e;
-										const ok = await confirm(
-											`Install a browser on "${alias}"?`,
-											`The agents on "${alias}" get a Chrome of their own, which you can watch and take over in this panel. Ateam installs Chrome, a virtual desktop and noVNC there with apt, so the box needs passwordless sudo and x86_64 Debian or Ubuntu. It takes a few minutes.`,
-										);
-										if (!ok) {
-											if (stillShown()) setBrowserOpen(false);
-											return;
-										}
-										if (stillShown())
-											setBrowserBusy(
-												`Installing the browser on "${alias}". This takes a few minutes…`,
-											);
-										await window.ateam.browser.install(task.id).catch((err) => {
-											// A box from before browser:install: its own not-installed
-											// message carries the command to run there instead.
-											throw /Unknown method/.test(String(err)) ? e : err;
-										});
-										view = await window.ateam.browser.view(task.id);
-									}
-									if (stillShown()) setBrowserSrc(view.url);
-								} catch (e) {
-									if (stillShown()) setBrowserOpen(false);
-									if (/Unknown method/.test(String(e)))
-										throw new Error(`Update Ateam on "${alias}" to open its browser here.`);
-									throw e;
-								} finally {
-									if (stillShown()) setBrowserBusy(null);
-								}
-							});
+							setBrowserOpen(true);
+							setEditorOpen(false);
+							setChangesOpen(false);
+							const visit = browserVisit.current;
+							if (!visit || browserSrc || browserBusy) return;
+							void loadBrowser(visit.signal, () =>
+								confirm(
+									`Install a browser on "${alias}"?`,
+									`The agents on "${alias}" get a Chrome of their own, which you can watch and take over in this panel. Ateam installs Chrome, a virtual desktop and noVNC there with apt, so the box needs passwordless sudo and x86_64 Debian or Ubuntu. It takes a few minutes.`,
+								),
+							);
 						}}
 					/>
 				) : (
@@ -4531,6 +4857,7 @@ export function TaskPanel({
 							icon: Hourglass,
 							onClick: onWait,
 						},
+						...(pinAction ? [pinAction] : []),
 						{
 							label: "Remove task & worktree",
 							icon: Trash2,
@@ -4544,9 +4871,18 @@ export function TaskPanel({
 				<DiffStat diff={diff} open={changesOpen} onToggle={toggleChanges} />
 			</div>
 
+			<MacBrowserRequests
+				sessions={browser.sessions.filter((s) => s.taskId === task.id && s.box === alias)}
+				loadError={browser.error}
+			/>
 			{task.question && (
 				<div className="panel-question">
-					<QuestionCard task={task} folded={questionFolded} onFold={toggleQuestion} />
+					<QuestionCard
+						key={task.question.id}
+						task={task}
+						folded={questionFolded}
+						onFold={toggleQuestion}
+					/>
 				</div>
 			)}
 			{!!task.proposals?.length && (
@@ -4626,7 +4962,8 @@ export function TaskPanel({
 				)}
 
 				{(browserSrc || browserBusy) && (
-					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none" }}>
+					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none", flexDirection: "column" }}>
+						{browserHostName && <div className="muted">Shared browser on {browserHostName}</div>}
 						{/* The box's Chrome, on its virtual desktop, in noVNC. */}
 						{browserSrc ? (
 							<iframe className="editor-frame" src={browserSrc} title="Browser" />
@@ -4710,15 +5047,24 @@ export function TaskPanel({
 type TileTab = { terminalId: string; pinned: boolean };
 
 export function MissionControl({
+	page,
+	onFlip,
+	setPage,
+	tasksReady,
 	mode,
 	shownByTask,
 	setShownByTask,
 	tasks,
+	withBrowserRequest,
 	agents,
 	order,
+	sidebarOrder,
 	pins,
-	onPinsChange,
+	gridKey,
+	onPinEdit,
 	layout,
+	autoCount,
+	onFitCount,
 	syncSeq,
 	onExpand,
 	highlightId,
@@ -4729,6 +5075,10 @@ export function MissionControl({
 	onWake,
 	onNewTask,
 }: {
+	page: number;
+	onFlip?: () => void;
+	setPage: Dispatch<SetStateAction<number>>;
+	tasksReady: boolean;
 	/** Which list `tasks` was drawn from; only the empty state and the New
 	 *  task slot differ. */
 	mode: "tasks" | "loops";
@@ -4737,15 +5087,21 @@ export function MissionControl({
 	shownByTask: Record<string, TileTab>;
 	setShownByTask: Dispatch<SetStateAction<Record<string, TileTab>>>;
 	tasks: TaskDTO[];
+	withBrowserRequest?: (task: TaskDTO) => TaskDTO;
 	/** Agent catalog, for naming a session's tab the way the task panel does. */
 	agents: AgentDTO[];
 	/** The rank tiles take on mount and on Sync; read at no other time. */
 	order: string[];
+	/** Current Tasks or Loops sidebar order for Auto. */
+	sidebarOrder: string[];
 	/** Manually placed slots, retained across visits until Refresh. */
 	pins: McPins;
-	onPinsChange: Dispatch<SetStateAction<McPins>>;
+	gridKey: string;
+	onPinEdit: (edit: PinEdit) => void;
 	/** A fixed layout, or "auto": each page shaped to the grid's own size. */
 	layout: McChoice;
+	autoCount?: number | null;
+	onFitCount?: (count: number) => void;
 	/** Bumped by the Sync button: re-sort the tiles to `order` once. */
 	syncSeq: number;
 	onExpand: (task: TaskDTO, terminalId: string) => void;
@@ -4777,77 +5133,13 @@ export function MissionControl({
 		const current = new Map(tasks.map((t) => [t.id, t]));
 		return placedTiles.flatMap((tile) => {
 			const task = current.get(tile.task.id);
-			return task ? [task === tile.task ? tile : { ...tile, task }] : [];
+			if (!task) return [];
+			const displayed = withBrowserRequest?.(task) ?? task;
+			return [displayed === tile.task ? tile : { ...tile, task: displayed }];
 		});
-	}, [placedTiles, tasks]);
-	// Debounce changes in priority ranking. Background metadata
-	// and session refreshes must not keep restarting the quiet period.
-	const priorityOrder = useMemo(
-		() =>
-			[...freshTiles]
-				.sort((a, b) => byMcPriority(a.task, b.task))
-				.map((t) => t.task.id)
-				.join(" "),
-		[freshTiles],
-	);
-	// The requested priority can differ from the displayed order: ordering
-	// terminals already on the same page gives no extra visibility.
-	const [settled, setSettled] = useState({ requested: priorityOrder, order: priorityOrder });
-	const priorityOrderRef = useRef(priorityOrder);
-	priorityOrderRef.current = priorityOrder;
-	const pinsRef = useRef(pins);
-	pinsRef.current = pins;
-	const highlightRef = useRef(highlightId);
-	highlightRef.current = highlightId;
-	// Explicit Refresh and layout selection always use the latest priority.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh/layout requests flush the pending order, independently of activity changes.
-	useLayoutEffect(() => {
-		const order = priorityOrderRef.current;
-		setSettled({ requested: order, order });
-	}, [syncSeq, layout]);
-	useEffect(() => {
-		if (layout !== "auto" || settled.requested === priorityOrder) return;
-		if (!settled.order || !priorityOrder) {
-			setSettled({ requested: priorityOrder, order: priorityOrder });
-			return;
-		}
-		const timer = window.setTimeout(() => {
-			const current = tilesRef.current;
-			const ids = current.map((t) => t.task.id);
-			const priority = new Map(priorityOrder.split(" ").map((id, i) => [id, i]));
-			// The selected tile on the page in view keeps its slot, like a pin.
-			const held = holdMcTile(
-				pinsRef.current,
-				ids,
-				highlightRef.current,
-				pageRef.current,
-				pageSizeRef.current,
-			);
-			const next = orderMcTiles(current, held, priority).map((t) => t.task.id);
-			const stable = stabilizeMcPages(next, ids, pageSizeRef.current);
-			setSettled({ requested: priorityOrder, order: stable.join(" ") });
-		}, MC_REORDER_DELAY_MS);
-		return () => window.clearTimeout(timer);
-	}, [priorityOrder, settled, layout]);
-	const priorityRank = useMemo(
-		() => new Map((settled.order || priorityOrder).split(" ").map((id, i) => [id, i])),
-		[settled.order, priorityOrder],
-	);
-	const tiles = useMemo(() => {
-		if (layout !== "auto") return freshTiles;
-		if (dragOrder) {
-			// Keep drop targets steady while the pointer is holding a tile.
-			const rank = new Map(dragOrder.map((id, i) => [id, i]));
-			return [...freshTiles].sort(
-				(a, b) => (rank.get(a.task.id) ?? Infinity) - (rank.get(b.task.id) ?? Infinity),
-			);
-		}
-		return orderMcTiles(freshTiles, pins, priorityRank);
-	}, [freshTiles, layout, pins, dragOrder, priorityRank]);
-	const onPinsChangeRef = useRef(onPinsChange);
-	onPinsChangeRef.current = onPinsChange;
+	}, [placedTiles, tasks, withBrowserRequest]);
 	const pendingFocusRef = useRef<string | null>(null);
-	const pinUndosRef = useRef(new Map<string, { before: McPins; after: McPins }[]>());
+	const wakeTokens = useRef(new Map<string, string>());
 	// Only a tab the viewer clicked outlives this grid. The ones it resolved by
 	// itself are re-read when the next grid's tiles arrive, and left in place
 	// they would paint the old tab for a frame before that.
@@ -4858,8 +5150,6 @@ export function MissionControl({
 	);
 	const tasksRef = useRef(tasks);
 	tasksRef.current = tasks;
-	const tilesRef = useRef(tiles);
-	tilesRef.current = tiles;
 
 	// Auto shapes each page to the grid's size, so the grid measures itself:
 	// once before the first paint, so no terminal mounts at a size Auto is
@@ -4895,18 +5185,54 @@ export function MissionControl({
 	}, []);
 
 	// Pages instead of a scroll area: each layout shows a fixed number of tiles
-	// at once (Auto, as many as its grid fits), and the rest live on further
-	// pages. "In view" is then a crisp set — exactly what the reorder-skip
-	// below needs.
-	const [page, setPage] = useState(0);
-	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
-	const pageCount = Math.max(1, Math.ceil(tiles.length / pageSize));
+	// at once (Auto, as many as its grid fits), and the rest live on further pages.
+	const taskIds = useMemo(() => tasks.map((t) => t.id).sort().join(" "), [tasks]);
+	const [loadedIds, setLoadedIds] = useState<string | null>(null);
+	const loaded = loadedIds !== null;
+	const pageReady = tasksReady && loadedIds === taskIds && (layout !== "auto" || fit !== null);
+	const fitCount = Math.min(fit?.capacity ?? 1, MAX_MC_COUNT);
+	useLayoutEffect(() => {
+		onFitCount?.(fitCount);
+	}, [fitCount, onFitCount]);
+	const pageSize = layout === "auto" ? (autoCount ?? fitCount) : MC_PAGE_SIZE[layout];
+	const pageCount = Math.max(1, Math.ceil(freshTiles.length / pageSize));
 	// Clamp in-render (sessions can die, the layout can change page size) so a
 	// stale page never shows an empty grid, then sync the state.
 	const clampedPage = Math.min(page, pageCount - 1);
 	useEffect(() => {
-		if (page !== clampedPage) setPage(clampedPage);
-	}, [page, clampedPage]);
+		if (pageReady && page !== clampedPage) setPage(clampedPage);
+	}, [pageReady, page, clampedPage, setPage]);
+	// Capture the committed slots so a sidebar change can hold the terminal
+	// selected on this page. Refresh and switching layouts start a fresh order.
+	const previousGrid = useRef({ ids: [] as string[], layout, syncSeq, pins });
+	const tiles = useMemo(() => {
+		if (layout !== "auto") return freshTiles;
+		if (dragOrder) return orderMcTiles(freshTiles, {}, dragOrder);
+		const prev = previousGrid.current;
+		// Explicitly releasing the selected tile also releases its temporary focus hold.
+		const released =
+			highlightId && prev.pins[highlightId] !== undefined && pins[highlightId] === undefined;
+		const held =
+			prev.layout === layout && prev.syncSeq === syncSeq && !released
+				? holdMcTile(pins, prev.ids, highlightId, clampedPage, pageSize)
+				: pins;
+		return orderMcTiles(freshTiles, held, sidebarOrder);
+	}, [
+		freshTiles,
+		layout,
+		dragOrder,
+		syncSeq,
+		pins,
+		highlightId,
+		clampedPage,
+		pageSize,
+		sidebarOrder,
+	]);
+	useLayoutEffect(() => {
+		previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq, pins };
+	}, [tiles, layout, syncSeq, pins]);
+	const tilesRef = useRef(tiles);
+	tilesRef.current = tiles;
 	const pageRef = useRef(clampedPage);
 	pageRef.current = clampedPage;
 	const pageSizeRef = useRef(pageSize);
@@ -4916,10 +5242,14 @@ export function MissionControl({
 	// Last flip direction, read by the page transition so it slides the way a
 	// scroll would have gone.
 	const dirRef = useRef(0);
-	const flip = useCallback((d: number) => {
-		dirRef.current = d;
-		setPage((p) => Math.max(0, Math.min(pageCountRef.current - 1, p + d)));
-	}, []);
+	const flip = useCallback(
+		(d: number) => {
+			dirRef.current = d;
+			onFlip?.();
+			setPage((p) => Math.max(0, Math.min(pageCountRef.current - 1, p + d)));
+		},
+		[setPage, onFlip],
+	);
 	// Ctrl+Up/Down flips pages, and Cmd+Up/Down too: a PC keyboard's "ctrl" is
 	// macOS Control, but people read it as Cmd, so either works. Capture phase
 	// so it wins over the focused xterm textarea, which means a tile's shell
@@ -4939,9 +5269,7 @@ export function MissionControl({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [flip]);
 
-	// The base order for fixed layouts. Auto derives priority from live tasks
-	// above instead. `order` is read only when we land here
-	// and when Sync is pressed; between those, tiles hold their slots however
+	// The base order for fixed layouts. Read on mount and when Sync is pressed; between those, tiles hold their slots however
 	// the sidebar shuffles (agents finishing, statuses changing), so the tile
 	// you are reaching for is the one you get. Tasks not in the rank sort last.
 	const [rank, setRank] = useState(() => new Map(order.map((id, i) => [id, i])));
@@ -4956,9 +5284,6 @@ export function MissionControl({
 	// Latest unsorted tile list, kept so a re-sort (Sync) doesn't need a fresh
 	// round of listForTask calls.
 	const sessionsRef = useRef<{ task: TaskDTO; sessions: SessionDTO[] }[]>([]);
-	// False until the first session fetch lands, so a fresh mount shows an empty
-	// grid for that moment rather than flashing "No live agents yet".
-	const [loaded, setLoaded] = useState(false);
 	const rankRef = useRef(rank);
 	// Where the tile of a task dropped here with no tile goes once its agent is
 	// up: before this tile, or at the end for null. Cleared when it arrives.
@@ -5005,7 +5330,6 @@ export function MissionControl({
 	useEffect(() => {
 		rankRef.current = rank;
 		placeRef.current.clear();
-		pinUndosRef.current.clear();
 		pendingFocusRef.current = null;
 		resort(true);
 	}, [rank, resort]);
@@ -5019,50 +5343,26 @@ export function MissionControl({
 		for (const t of tiles) placeRef.current.delete(t.task.id);
 	}, [tiles, loaded]);
 
-	// Sessions announce themselves, so this listens instead of polling. Both spawn
-	// paths broadcast taskUpdated and a dying PTY broadcasts ptyExit — including from
-	// a box, whose events the host forwards — so a timer could never learn anything
-	// first. It could only cost: listForTask is routed per task, so for box-owned
-	// tasks every pass was one SSH round-trip PER TASK, and the old 2.5s tick issued
-	// them in a serial await chain that could outlast its own interval.
-	const taskIds = tasks.map((t) => t.id).join(" ");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: membership changes must refetch sessions, independently of the event subscription's stable refs.
+	// App already receives task updates, and reloads the task lists after a box
+	// reconnects. Use those same DTOs for discovery so both paths stay in sync.
+	const discovery = useRef<ReturnType<typeof watchMcSessions> | null>(null);
 	useEffect(() => {
-		let cancelled = false;
-		let inFlight = false;
-		const refresh = async (): Promise<void> => {
-			if (inFlight) return; // a slow box must not let passes pile up on each other
-			inFlight = true;
-			try {
-				const perTask = await Promise.all(
-					tasksRef.current.map(async (task) => ({
-						task,
-						sessions: await window.ateam.pty.listForTask(task.id),
-					})),
-				);
-				if (cancelled) return;
-				// listForTask hands sessions back latest-first; reverse so the tabs
-				// read oldest to newest, exactly as they do in the task panel. A task
-				// with no live agent gets no tile (tileSessions); the task panel
-				// still has its shells.
-				sessionsRef.current = perTask
-					.map(({ task, sessions }) => ({ task, sessions: tileSessions(sessions).reverse() }))
-					.filter(({ sessions }) => sessions.length > 0);
-				resort();
-				setLoaded(true);
-			} finally {
-				inFlight = false;
-			}
-		};
-		void refresh();
-		const offUpdated = window.ateam.events.onTaskUpdated(() => void refresh());
-		const offExit = window.ateam.pty.onExit(() => void refresh());
+		const watcher = watchMcSessions(window.ateam.pty.listForTask, (tiles, ready) => {
+			sessionsRef.current = tiles;
+			resort();
+			if (ready !== null) setLoadedIds(ready);
+		});
+		discovery.current = watcher;
+		const offExit = window.ateam.pty.onExit(({ terminalId }) => watcher.exit(terminalId));
 		return () => {
-			cancelled = true;
-			offUpdated();
 			offExit();
+			watcher.dispose();
+			discovery.current = null;
 		};
-	}, [resort, taskIds]);
+	}, [resort]);
+	useEffect(() => {
+		discovery.current?.sync(tasks, taskIds);
+	}, [tasks, taskIds]);
 
 	// The tiles this page actually shows. Computed before the empty-state return
 	// so the arrival effect below runs on every render, as hooks must.
@@ -5170,7 +5470,7 @@ export function MissionControl({
 		dirRef.current = Math.sign(target - pageRef.current);
 		setPage(target);
 		pendingFocusRef.current = jump.id;
-	}, [jump]);
+	}, [jump, setPage]);
 	// Every render, cheaply: runs after the flipped page's terminals mounted
 	// (children's effects run first, and each focuses itself on mount), so this
 	// focus is the one that sticks.
@@ -5192,14 +5492,7 @@ export function MissionControl({
 		const tb = tiles.find((t) => t.task.id === b);
 		if (!ta || !tb || ta === tb) return;
 		if (layout === "auto")
-			onPinsChange(
-				pinMcSwap(
-					pins,
-					tiles.map((t) => t.task.id),
-					a,
-					b,
-				),
-			);
+			onPinEdit({ type: "swap", grid: gridKey, ids: tiles.map((t) => t.task.id), id: a, onto: b });
 		setTiles(tiles.map((t) => (t === ta ? tb : t === tb ? ta : t)));
 	};
 	// Dragging across pages: while a tile is dragged, strips along the grid's
@@ -5266,16 +5559,9 @@ export function MissionControl({
 		}
 		placeRef.current.set(id, onto);
 		if (layout === "auto") {
-			const after = pinMcArrival(
-				pins,
-				tiles.map((t) => t.task.id),
-				id,
-				onto,
-			);
-			const undos = pinUndosRef.current.get(id) ?? [];
-			undos.push({ before: pins, after });
-			pinUndosRef.current.set(id, undos);
-			onPinsChange(after);
+			const token = wakeTokens.current.get(id) ?? crypto.randomUUID();
+			wakeTokens.current.set(id, token);
+			onPinEdit({ type: "reserve", grid: gridKey, token, id, onto, ids: tiles.map((t) => t.task.id) });
 		}
 		// Its agent is already waking from an earlier drop: this one only moves
 		// the spot. A second wake could start a second agent on the same
@@ -5285,17 +5571,10 @@ export function MissionControl({
 		wakingTasksRef.current.add(id);
 		void onWake(task).then((woke) => {
 			wakingTasksRef.current.delete(id);
-			const undos = pinUndosRef.current.get(id) ?? [];
-			pinUndosRef.current.delete(id);
+			const token = wakeTokens.current.get(id);
+			if (token) onPinEdit({ type: "settle", token, success: woke });
+			wakeTokens.current.delete(id);
 			if (woke) return;
-			if (placeRef.current.has(id)) {
-				onPinsChangeRef.current((current) => {
-					let next = current;
-					for (const { before, after } of [...undos].reverse())
-						next = undoMcPins(next, before, after);
-					return next;
-				});
-			}
 			placeRef.current.delete(id);
 			if (pendingFocusRef.current === id) pendingFocusRef.current = null;
 		});
@@ -5467,7 +5746,9 @@ export function MissionControl({
 								draggable
 								title={
 									layout === "auto"
-										? "Drag onto another tile to pin this position until Refresh"
+										? mode === "tasks"
+											? "Drag onto another tile to pin this task in the sidebar and keep its grid position"
+											: "Drag onto another tile to pin this position until Refresh"
 										: "Drag onto another tile to swap them"
 								}
 								onDragStart={(e) => {
@@ -5483,7 +5764,20 @@ export function MissionControl({
 									setDropTarget(null);
 								}}
 							>
-								<span className="bar-name">{task.name}</span>
+								{/* The task as its sidebar row lists it: the row's mark, and
+								    the name in the row's type, bold while unread. A loop's
+								    row leads with the loop icon, so its tile does too. */}
+								{mode === "loops" ? (
+									<span className="ticon">
+										<Repeat size={14} strokeWidth={1.75} />
+									</span>
+								) : (
+									<TaskMark task={task} />
+								)}
+								<span className={`tname ${task.isUnread ? "unread-row" : ""}`}>{task.name}</span>
+								{layout === "auto" && pins[task.id] !== undefined && (
+									<Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned position" />
+								)}
 								{/* What the terminal below can't show: whether it has a PR (its
 								    size is the +N -M on the right). The branch used to sit here,
 								    but it is the name again as a slug. */}

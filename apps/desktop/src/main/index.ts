@@ -1,19 +1,24 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { CH, type TaskDTO } from "@ateam/protocol";
-import { createEngine, type Engine, readSettings } from "@ateam/server";
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { BoxLinks, createEngine, type Engine, readSettings } from "@ateam/server";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
+import { HOST_CH } from "../shared/host";
 import { windowBackground } from "../shared/theme";
 import { WINDOW_CH } from "../shared/window";
 import { APP_NAME } from "./app-name";
 import { startCrossBox } from "./cross-box";
-import { createHost, registerHostIpc } from "./host";
+import { createHost, macLabel, registerHostIpc } from "./host";
 import { registerIpc } from "./ipc";
 import { type Lead, startLead } from "./lead";
+import { checkMacBrowser, MacBrowser } from "./mac-browser";
+import { startMacLink } from "./mac-link";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
 import { showStartupFailure } from "./startup-failure";
+import { registerTaskPins } from "./task-pins";
 import { registerThemeIpc, savedTheme } from "./theme";
 import { createUpdateFlow } from "./update-flow";
 import { createWaitNotifier } from "./wait-notify";
@@ -239,15 +244,13 @@ function createWindow(projectId?: string): BrowserWindow {
 // dashboard spans every project, so it can show any task.
 function openTaskInItsWindow(task: TaskDTO): void {
 	const live = [...windowProject].filter(([w]) => !w.isDestroyed());
-	let win =
+	const existing =
 		live.find(([, pid]) => pid === task.projectId)?.[0] ??
 		live.find(([, pid]) => pid === null)?.[0];
-	if (!win) {
-		win = createWindow();
-		win.webContents.once("did-finish-load", () => win?.webContents.send(CH.evtOpenTask, task));
-	} else {
-		win.webContents.send(CH.evtOpenTask, task);
-	}
+	const win = existing ?? createWindow();
+	const open = () => win.webContents.send(CH.evtOpenTask, task);
+	if (!existing || win.webContents.isLoadingMainFrame()) win.webContents.once("did-finish-load", open);
+	else open();
 	if (win.isMinimized()) win.restore();
 	win.show();
 	win.focus();
@@ -270,6 +273,7 @@ app
 	.whenReady()
 	.then(async () => {
 		app.setName(APP_NAME);
+		registerTaskPins();
 		ipcMain.on(WINDOW_CH.fullScreen, (event) => {
 			event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
 		});
@@ -290,12 +294,18 @@ app
 			}
 		}
 
+		// The boxes this Mac's agents reach, once it is linked with them (mac-link.ts):
+		// none until then, so nothing changes for its engine.
+		let lead: Lead | null = null;
+		const macLinks = new BoxLinks({ dataDir: app.getPath("userData"), self: macLabel() });
 		engine = await createEngine({
 			dataDir: app.getPath("userData"),
 			// The detached PTY daemon (out/main/daemon.js) is run via the Electron
 			// binary as node (ELECTRON_RUN_AS_NODE) so node-pty's ABI matches.
 			daemonPath: join(__dirname, "daemon.js"),
 			execPath: process.execPath,
+			peerRelay: macLinks,
+			leadRole: () => lead?.role() ?? Promise.resolve(null),
 		});
 		// The local engine is the default backend; the host swaps in a remote one (over
 		// SSH) on connect and re-points the IPC bridge + event forwarding at it. Binding
@@ -314,8 +324,6 @@ app
 		app.on("browser-window-blur", (_e, win) => {
 			if (windowProject.get(win)) notifyWait.release();
 		});
-		// The Lead starts below, once the host exists; until then no task reports back to it.
-		let lead: Lead | null = null;
 		const host = createHost({
 			localEngine: engine,
 			broadcast: (channel, ...args) => {
@@ -333,7 +341,104 @@ app
 		});
 		registerHostIpc(host);
 		// The boxes reaching each other, when the user turns it on (cross-box.ts).
-		startCrossBox(host, (line) => console.log(line));
+		const crossBox = startCrossBox(host, engine.services.db, engine.services.userDataDir, (line) => console.log(line));
+		ipcMain.handle(HOST_CH.crossBoxStatus, () => crossBox.status());
+		ipcMain.handle(HOST_CH.sharedBrowserSet, (_e, worker, owner, access) => crossBox.setBrowser(worker, owner, access));
+		ipcMain.handle(HOST_CH.sharedBrowserRevoke, (_e, owner, id) => crossBox.revokeBrowser(owner, id));
+		ipcMain.handle(HOST_CH.crossBoxSet, (_e, on: unknown) => crossBox.set(on === true));
+		// This Mac's tasks and its boxes' reaching each other, when turned on (mac-link.ts).
+		let locked = powerMonitor.getSystemIdleState(1) === "locked";
+		let sleeping = false;
+		const notices = new Map<string, Notification>();
+		const macBrowser = new MacBrowser(
+			(request) => {
+				broadcast(HOST_CH.evtMacBrowserSessions);
+				for (const [id, notice] of notices) {
+					if (macBrowser.list().some((s) => s.id === id && s.state === "pending")) continue;
+					notices.delete(id);
+					notice.close();
+				}
+				if (request && Notification.isSupported()) {
+					const notice = new Notification({
+						title: `${request.box} requests Mac Chrome`,
+						body: `${request.task} could use accounts signed in to Chrome. Review in Needs You.`,
+					});
+					notice.on("click", () => {
+						void host
+							.boxLink(request.box)
+							?.rpc.call(CH.tasksGet, [request.taskId])
+							.then((task) => openTaskInItsWindow(task as TaskDTO))
+							.catch(() => {});
+					});
+					notices.set(request.id, notice);
+					notice.on("close", () => {
+						notices.delete(request.id);
+					});
+					notice.show();
+				}
+			},
+			() => !locked && !sleeping && powerMonitor.getSystemIdleState(1) !== "locked",
+		);
+		powerMonitor.on("lock-screen", () => {
+			locked = true;
+			macBrowser.end();
+		});
+		powerMonitor.on("suspend", () => {
+			sleeping = true;
+			macBrowser.end();
+		});
+		powerMonitor.on("unlock-screen", () => {
+			locked = false;
+		});
+		powerMonitor.on("resume", () => {
+			sleeping = false;
+		});
+		const macLink = startMacLink(
+			host,
+			engine,
+			macLinks,
+			macLabel(),
+			(line) => console.log(line),
+			process.platform === "darwin" ? macBrowser : undefined,
+			async (alias, id, request) => {
+				if (!lead) throw new Error("The main Lead is starting.");
+				return lead.mainChat(alias, id, request);
+			},
+		);
+		const boardUrl = new URL(
+			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),
+		);
+		const fromBoard = (event: Electron.IpcMainInvokeEvent) => {
+			const win = BrowserWindow.fromWebContents(event.sender);
+			const url = new URL(event.sender.getURL());
+			if (
+				event.senderFrame !== event.sender.mainFrame ||
+				!win ||
+				!windowProject.has(win) ||
+				url.origin !== boardUrl.origin ||
+				url.protocol !== boardUrl.protocol ||
+				url.pathname !== boardUrl.pathname
+			)
+				throw new Error("Review this request in the Ateam window.");
+		};
+		ipcMain.handle(HOST_CH.macBrowserSelect, async (e, box, on) => {
+			fromBoard(e);
+			if (typeof on !== "boolean") throw new Error("Invalid browser selection.");
+			if (on) await checkMacBrowser();
+			return macLink.selectBrowser(box, on);
+		});
+		ipcMain.handle(HOST_CH.macBrowserSessions, (e) => {
+			fromBoard(e);
+			return macBrowser.list();
+		});
+		ipcMain.handle(HOST_CH.macBrowserDecide, (e, id, allow) => {
+			fromBoard(e);
+			if (typeof allow !== "boolean") throw new Error("Invalid browser decision.");
+			macBrowser.decide(id, allow);
+		});
+		app.on("will-quit", () => macBrowser.end());
+		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
+		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
 		registerThemeIpc(async () => {
 			const [projects, boxes] = await Promise.all([
 				host.router.handle(CH.projectsList, []) as Promise<unknown[]>,

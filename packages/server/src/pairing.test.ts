@@ -375,6 +375,20 @@ describe("a connection to a box's network port", () => {
 		expect(mac.closed()).toBe(false);
 	});
 
+	it("rechecks idle sleep when the owner grants browser access over an existing connection", async () => {
+		const guard = guardIn();
+		const owner = guard.store.lock("Mac", "desktop");
+		const id = guard.store.redeem(guard.store.invite().code, "Box", "box").device.id;
+		const mac = connect(fakeEngine(), guard);
+		await mac.call(CH.systemHello, { token: owner.token });
+		const sharing: boolean[] = [];
+		guard.onBrowserGrant = () => sharing.push(guard.store.sharesBrowser());
+		await mac.call(CH.sharedBrowserGrant, { id, access: "browser" });
+		await mac.call(CH.sharedBrowserGrant, { id, access: null });
+		expect(sharing).toEqual([true]);
+		expect(guard.store.sharesBrowser()).toBe(false);
+	});
+
 	it("drops a connection after five wrong codes, and stops taking codes after many", async () => {
 		const box = fakeEngine();
 		const guard: PairingGuard = {

@@ -18,6 +18,7 @@ import type {
 	MergeStrategy,
 	PtyDataEvent,
 	PtyExitEvent,
+	RemoteSenderDTO,
 	TaskDTO,
 } from "@ateam/protocol";
 import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
@@ -38,13 +39,22 @@ import { ensureLoginEnv } from "./login-env";
 import { applySetStatus, buildBoardView } from "./loops/board-signals";
 import { LoopRunner } from "./loops/runner";
 import { MergeQueue } from "./merge-queue";
-import { type PeerSearch, type PeerView, PeerMessenger, type SendResult } from "./peer-messages";
+import {
+	capPeers,
+	peerAddress,
+	PEER_SEARCH_LIMIT,
+	type PeerSearch,
+	type PeerView,
+	PeerMessenger,
+	type SendResult,
+} from "./peer-messages";
 import { applyAgentQuit, columnAfterExit } from "./pty/agent-quit";
 import { PtyClient } from "./pty/pty-client";
 import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
-import { boardToolsMissing, liveAgentIds, type Services, toTaskDTO } from "./services";
+import { boardToolsMissing, type Services, taskSessionAgents, toTaskDTO } from "./services";
+import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import {
 	adoptReportedConversation,
 	createSessionInCallerTask,
@@ -62,7 +72,7 @@ import {
 	proposalsOfTask,
 	takeProposalNote,
 } from "./proposals";
-import { answerQuestion, applyAskUser, CLEAR_QUESTION } from "./questions";
+import { answerQuestion, applyAskUser } from "./questions";
 import { readSettings } from "./settings-file";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
@@ -74,6 +84,7 @@ import { WorktreeGuard } from "./worktree-guard";
 import { createWorktreeSweep, type WorktreeSweep } from "./worktree-sweep";
 
 export interface EngineOptions {
+	browserRoute?: BrowserRoute;
 	/** Where the SQLite db, hooks, and notify script live (app userData or ~/.ateam). */
 	dataDir: string;
 	/** Path to the built PTY daemon entry (out/main/daemon.js). */
@@ -85,8 +96,10 @@ export interface EngineOptions {
 	sockPath?: string;
 	log?: (line: string) => void;
 	/** The boxes this one links to (cross-box, links.ts): its agents' list_peers
-	 *  and send_message reach their tasks too. Absent on the desktop's engine. */
+	 *  and send_message reach their tasks too. On the desktop's engine, the boxes
+	 *  the Mac holds once it is linked with them (v40, mac-link.ts). */
 	peerRelay?: PeerRelay;
+	leadRole?: () => Promise<import("@ateam/protocol").LeadRole | null>;
 }
 
 /** What an engine's agents reach on linked boxes through (links.ts). */
@@ -110,7 +123,7 @@ export interface PeerRelay {
 			to: string;
 			body: string;
 			hop: number;
-			from: { taskId: string; name: string; agent: string };
+			from: Omit<RemoteSenderDTO, "box">;
 		},
 	): Promise<SendResult>;
 }
@@ -134,6 +147,7 @@ const CONNECT_ATTEMPT_MS = 2_500;
 /** Abstract engine events — the transport-neutral superset of what used to be
  *  `win.webContents.send(...)` calls. */
 export interface EngineEventMap {
+	agentQuit: [{ terminalId: string }];
 	taskUpdated: [TaskDTO];
 	taskRemoved: [string];
 	loopsUpdated: [LoopDTO[]];
@@ -221,10 +235,13 @@ function mapEventToStatus(eventType: string): AgentStatus {
  * A session's status after `eventType`. A Start is the process coming up (a
  * `--resume`, or compaction mid-turn), not work, so the session keeps what it
  * was. isWorking() reads this: a resume written as "running" held its box awake
- * for as long as the idle pane lived, because only a Stop clears it.
+ * for as long as the idle pane lived, because only a Stop clears it. The one
+ * exception is a pane whose agent quit (`stopped`, pty/agent-quit.ts): a Start
+ * there is an agent the user ran again by hand, at its prompt, so it is `idle`.
  */
 export function sessionStatusAfter(eventType: string, current: AgentStatus): AgentStatus {
-	return eventType === "Start" ? current : mapEventToStatus(eventType);
+	if (eventType !== "Start") return mapEventToStatus(eventType);
+	return current === "stopped" ? "idle" : current;
 }
 
 function mapEventToColumn(eventType: string): KanbanColumn {
@@ -321,7 +338,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				toTaskDTO(
 					task,
 					pendingSeeds.has(taskId),
-					liveAgentIds(db, pty, taskId),
+					taskSessionAgents(db, pty, taskId),
 					boardToolsMissing(pty, boardConnections, taskId),
 				),
 			);
@@ -389,33 +406,46 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		get: async (callerTerminalId) => {
 			const view = await buildBoardView(db);
 			const session = callerTerminalId ? repo.getSessionByTerminal(db, callerTerminalId) : undefined;
-			const mine = session ? proposalsOfTask(db, session.taskId) : [];
-			return mine.length > 0 ? { ...view, proposalsFromYourTask: mine } : view;
+			if (!session) return view;
+			const task = repo.getTask(db, session.taskId);
+			const mine = proposalsOfTask(db, session.taskId);
+			return {
+				...view,
+				pendingQuestionsFromYourTask: task?.question
+					? [task.question, ...(task.queuedQuestions ?? [])].map(({ id, text }) => ({ id, text }))
+					: [],
+				...(mine.length ? { proposalsFromYourTask: mine } : {}),
+			};
 		},
 		createSession: (req) => createSessionInCallerTask(services, sendTaskUpdated, req),
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
 		setWaiting: async (req) => applySetWaiting(db, req, waits, sendTaskUpdated),
 		listPeers: async (callerTerminalId, search) => {
+			// Unsearched, the head of this machine's board: a busy one is more than an
+			// agent can read in one answer, and search finds the rest.
 			const here = search
 				? peers.searchPeers(callerTerminalId, search)
-				: peers.listPeers(callerTerminalId);
+				: capPeers(peers.listPeers(callerTerminalId), PEER_SEARCH_LIMIT);
 			const relay = opts.peerRelay;
-			if (!relay?.active()) return here;
-			// The linked boxes' tasks too, each with its box (cross-box).
+			const role = await opts.leadRole?.();
+			const lead = role ? { lead: role } : {};
+			if (!relay?.active()) return { ...here, ...lead };
+			// The linked machines' tasks too, each with its machine (cross-box).
 			const there = await relay.list(search);
 			const gone = there.unreachable.length > 0 ? { unreachable: there.unreachable } : {};
-			if (search) {
-				const found = here as PeerSearch;
-				return { peers: [...found.peers, ...there.peers], more: found.more || there.more, ...gone };
-			}
-			const all = [...(here as PeerView[]), ...there.peers];
-			return there.unreachable.length > 0 ? { peers: all, ...gone } : all;
+			return {
+				peers: [...here.peers, ...there.peers],
+				more: here.more || there.more,
+				...gone,
+				...lead,
+			};
 		},
 		sendMessage: async (req) => {
 			const relay = opts.peerRelay;
-			if (!relay?.active() || !peers.missing(req.to)) return peers.send(req);
+			const address = peerAddress(req.to);
+			if (!relay?.active() || !peers.missing(address.task)) return peers.send(req);
 			// No such task here: the linked box that has it takes the message.
-			const found = await relay.find(req.to.trim());
+			const found = await relay.find(address.task);
 			if (found.box === null) return { ok: false, reason: found.reason };
 			const out = peers.outgoing({
 				fromTerminalId: req.fromTerminalId,
@@ -424,7 +454,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			});
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {
-				to: found.taskId,
+				to: address.terminalId ? req.to.trim() : found.taskId,
 				body: out.body,
 				hop: out.hop,
 				from: out.from,
@@ -459,6 +489,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	});
 
 	const services: Services = {
+		browserRoute: opts.browserRoute,
+		sharedBrowser: opts.browserRoute ? SharedBrowserHost.onBox(dataDir) : undefined,
 		db,
 		pty,
 		hooks,
@@ -511,39 +543,73 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			pty.kill(session.terminalId);
 			await exited;
 		},
-		launch: async (task, prompt) => {
+		launch: async (task, prompt, opts) => {
 			// The conversation the task last had, resumed by id when known; a task
 			// that never had an agent gets a fresh one on the default. If a client
 			// is already bringing that conversation back (it saw the agent stop),
 			// this is refused (ResumeInFlightError): the batch stays pending, and
 			// the new tab's listener takes it once it is up (the sweep, for an
 			// agent without one).
-			const last = repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
+			const last =
+				opts?.target ?? repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
 			const agentId =
 				last?.agentId ?? task.agentId ?? readSettings().settings.engine.defaultAgentId;
+			// `fresh`: that conversation would not reopen, so a new one stands in
+			// for it. The next message resumes the new one, now the task's last.
+			const resume =
+				!last || opts?.fresh
+					? null
+					: last.agentSessionId
+						? { resumeSessionId: last.agentSessionId }
+						: { resume: true };
 			try {
-				return await spawnAgentInTask(services, sendTaskUpdated, {
+				const started = await spawnAgentInTask(services, sendTaskUpdated, {
 					taskId: task.id,
 					agentId,
 					prompt,
-					...(last
-						? last.agentSessionId
-							? { resumeSessionId: last.agentSessionId }
-							: { resume: true }
-						: {}),
+					...(resume ?? (opts?.fresh ? { standIn: true } : {})),
 				});
+				return { ...started, resumed: resume != null };
 			} catch (e) {
 				if (e instanceof ResumeInFlightError) return null;
 				throw e;
 			}
+		},
+		discard: async (terminalId) => {
+			// A closed tab, exactly (pty:kill): stamped before the exit lands, so
+			// the conversation its CLI refused is never offered back as a tab.
+			const session = repo.getSessionByTerminal(db, terminalId);
+			if (session && session.exitedAt == null) {
+				repo.updateSession(db, session.id, { exitReason: "closed" });
+			}
+			if (!pty.has(terminalId)) return;
+			const exited = waitForExit(terminalId, 10_000);
+			pty.kill(terminalId);
+			await exited;
 		},
 		// A live Codex takes a message through its own queue (codex-queue.ts).
 		queue: (session, text) =>
 			session.agentSessionId
 				? queueCodexMessage(session.agentSessionId, text, session.cwd)
 				: Promise.resolve(false),
+		notify: (taskId) => sendTaskUpdated(taskId),
 		log: opts.log ?? ((line) => console.log(line)),
 	});
+	if (opts.browserRoute) {
+		const route = opts.browserRoute;
+		hooks.setBrowserRelay(async (terminalId, service, body, signal) => {
+			const session = repo.getSessionByTerminal(db, terminalId);
+			const host = session && repo.getTask(db, session.taskId)?.browserHost;
+			if (
+				!host ||
+				session.exitedAt != null ||
+				session.status === "stopped" ||
+				session.exitReason != null
+			)
+				throw new Error("This browser session is no longer active.");
+			return route.request(host, service, body, { taskId: session.taskId, terminalId }, signal);
+		});
+	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.
@@ -555,7 +621,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			boardConnections.up(terminalId, false);
 			return peers.waitUser(terminalId);
 		},
-		ackUser: (terminalId, deliveryId, entered) => peers.ackUser(terminalId, deliveryId, entered),
+		ackUser: (terminalId, deliveryId, entered, drop) =>
+			peers.ackUser(terminalId, deliveryId, entered, drop),
 	});
 
 	// Record an agent's exit: close the session and file its card. Shared by the
@@ -692,6 +759,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		if (!session) return;
 		// Codex's side threads report their turns from this terminal too.
 		if (isCodexSideThreadEvent(session, e.sessionId)) return;
+		if (
+			session.agentId === "antigravity" &&
+			e.sessionId &&
+			session.agentSessionId &&
+			e.sessionId !== session.agentSessionId
+		)
+			return;
 		// Before anything below can act on this event: the peer messenger
 		// restarts an agent at its Stop, and that restart must resume by id.
 		adoptReportedConversation(db, session, e.sessionId);
@@ -702,7 +776,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			permissions.settle(e.terminalId, e.eventType);
 		// Any sign of life from an agent started to take a message: it is up.
 		if (e.eventType !== "AgentExit") {
-			peers.agentEvent(e.terminalId);
+			peers.agentEvent(e.terminalId, session.taskId);
 			boardConnections.up(e.terminalId);
 		}
 		// The agent called a browser tool. Its Working fires alongside and drives
@@ -712,8 +786,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			return;
 		}
 		if (e.eventType === "AgentExit") {
-			// Before any other event: an agent started to take a message never read it.
-			peers.agentQuit(e.terminalId);
+			// Before any other event: an agent started to take a message never read
+			// it. It left on its own, which for a resume means its CLI no longer has
+			// the conversation.
+			peers.agentQuit(e.terminalId, true);
 			// Its pane is a shell now: an agent run there next was started by hand.
 			boardConnections.quit(e.terminalId, session.taskId, session.agentId);
 			repo.recordEvent(db, {
@@ -726,6 +802,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// Its follow-up can never be delivered now.
 			followUps.discard(e.terminalId);
 			const taskId = applyAgentQuit(db, pty, session);
+			emitter.emit("agentQuit", { terminalId: e.terminalId });
 			if (taskId) sendTaskUpdated(taskId);
 			peers.kick(session.taskId);
 			return;
@@ -750,7 +827,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// A fresh launch already filed the card as running when it spawned, and
 		// its first Working follows within seconds; a resume sits idle at the
 		// prompt and must not move the card or refresh its "last activity".
-		if (e.eventType === "Start") return;
+		if (e.eventType === "Start") {
+			// A pane drawn as a shell holds an agent again (sessionStatusAfter):
+			// the card's tab glyphs follow (liveAgentIds).
+			if (session.status === "stopped") sendTaskUpdated(session.taskId);
+			return;
+		}
 		const task = repo.getTask(db, session.taskId);
 		if (task) {
 			// Activity brings an archived task back, whatever the event: the early
@@ -760,8 +842,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				repo.updateTask(db, task.id, { archivedAt: null, restoredAt: Date.now() });
 				sendTaskUpdated(task.id);
 			}
-			// A pending question holds the card in Needs You whatever this says
-			// (repo.updateTask), so a Stop cannot bury it in Review.
+			// Even UserReply can be about something else. Hook activity updates the
+			// task's status, while its open board question holds it in Needs You.
 			const column = mapEventToColumn(e.eventType);
 			// Subagents fire PreToolUse too, so a Working event must never mask a
 			// pending question — only an explicit user reply (UserReply), Stop, or
@@ -790,8 +872,6 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				// unless the Stop is just a loop's tick ending on schedule.
 				isUnread: mapEventToUnread(e.eventType, ownedByLoop),
 				...(cameBack ? CLEAR_WAIT : {}),
-				// The user typed into the task: that is their answer to its question.
-				...(e.eventType === "UserReply" && task.question ? CLEAR_QUESTION : {}),
 				// What the Lead chat reads back (tasks:lastReply).
 				...(e.eventType === "Stop" && e.lastAssistantMessage
 					? { lastReply: e.lastAssistantMessage, lastReplyAt: Date.now() }
@@ -924,7 +1004,11 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		answerQuestion: (req) => {
 			// A permission prompt is answered by resolving the hook that holds it,
 			// not by a message: the agent is mid-turn, waiting on exactly this.
-			if (permissions.holds(req.questionId)) return permissions.answer(req.questionId, req.answer);
+			if (permissions.holds(req.questionId)) {
+				if (repo.getTask(db, req.taskId)?.question?.id !== req.questionId)
+					throw new Error("That prompt is not the current question on this task.");
+				return permissions.answer(req.questionId, req.answer);
+			}
 			return answerQuestion(db, (sender, r) => peers.sendFrom(sender, r), req, sendTaskUpdated);
 		},
 		clearProposal: (req) => clearProposal(db, req, sendTaskUpdated),

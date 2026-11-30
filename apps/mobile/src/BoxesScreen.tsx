@@ -100,7 +100,7 @@ export function BoxesScreen({
 	onSetProvider: (box: SavedBox) => void;
 	onRemove: (box: SavedBox) => void;
 	/** Make this the box whose Lead the phone talks to. */
-	onLeadBox: (box: SavedBox) => void;
+	onLeadBox?: (box: SavedBox) => void;
 	onAdd: () => void;
 	onDemo: () => void;
 	/** Open a connected box's own terminal (outside every project). */
@@ -182,7 +182,7 @@ export function BoxesScreen({
 								onEdit={() => onEdit(box)}
 								onSetProvider={needsProvider(box, link) ? () => onSetProvider(box) : undefined}
 								onRemove={() => onRemove(box)}
-								onLead={choosingLead && !isLead ? () => onLeadBox(box) : undefined}
+								onLead={choosingLead && onLeadBox && !isLead ? () => onLeadBox(box) : undefined}
 								onTerminal={live ? () => onBoxTerminal(box) : undefined}
 								onPreview={live ? () => onPreview(box) : undefined}
 								onSettings={() => onSettings(box)}
@@ -193,7 +193,7 @@ export function BoxesScreen({
 					})}
 
 					<Text style={styles.hint}>
-						{choosingLead
+						{choosingLead && onLeadBox
 							? "Swipe left on a box for preview, edit, remove, or its Lead."
 							: "Swipe left on a box for preview, edit, and remove."}
 					</Text>

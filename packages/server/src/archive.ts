@@ -27,7 +27,7 @@ export interface ArchiveDeps {
 
 /**
  * Whether `task` should be archived at `now`. Kept out: merged tasks (Done is
- * not this sweep's business), a task with a live terminal, a task parked on a
+ * not this sweep's business), a task with an open question or live terminal, a task parked on a
  * wait that has not come due, and a loop's task, which sits idle between ticks
  * by design.
  */
@@ -39,9 +39,17 @@ export function isArchivable(
 ): boolean {
 	if (afterDays <= 0 || task.archivedAt != null) return false;
 	if (task.column === "merged") return false;
+	if (task.question) return false;
 	if (exempt.live || exempt.loopOwned) return false;
 	if (task.waitingUntil != null && task.waitingFiredAt == null) return false;
-	const idleSince = Math.max(task.lastEventAt ?? task.createdAt ?? 0, task.restoredAt ?? 0);
+	// A message from the Lead or the user that never reached the agent files the
+	// card in Needs You without a hook event, often on a task idle for a month
+	// (the age at which Claude Code drops a conversation): it counts as activity.
+	const idleSince = Math.max(
+		task.lastEventAt ?? task.createdAt ?? 0,
+		task.restoredAt ?? 0,
+		task.undelivered?.at ?? 0,
+	);
 	return now - idleSince >= afterDays * DAY_MS;
 }
 

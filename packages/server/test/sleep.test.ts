@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Pairings } from "../src/pairing";
 import { boxdMachineName, boxdSleepDriver, loopWakeScript, RELEASE_S } from "../src/sleep/boxd";
 import {
 	HELD_NOTE_MS,
@@ -569,7 +570,13 @@ describe("what keeps a box awake", () => {
 	const at = (minute: number) => new Date(T0 + minute * MIN).toISOString().replace(".000Z", "Z");
 
 	/** A box under sleep control with a recording driver; calls read "hold@<minute>". */
-	async function box(opts: { release?: () => Promise<void>; idleMinutes?: number } = {}) {
+	async function box(
+		opts: {
+			release?: () => Promise<void>;
+			idleMinutes?: number;
+			sharesBrowser?: () => boolean;
+		} = {},
+	) {
 		let t = T0;
 		const minute = () => (t - T0) / MIN;
 		let working = false;
@@ -592,6 +599,7 @@ describe("what keeps a box awake", () => {
 		};
 		const deps: SleepControlDeps = {
 			working: () => working,
+			sharesBrowser: opts.sharesBrowser,
 			lastInputAt: () => typedAt,
 			lead: () => ({ ...lead }),
 			nextLoopAt: () => null,
@@ -633,6 +641,39 @@ describe("what keeps a box awake", () => {
 	}
 
 	const settle = () => new Promise((r) => setTimeout(r, 0));
+
+	it("holds the idle browser host across restarts until the last box loses access", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ateam-sharing-sleep-"));
+		const store = new Pairings(dir);
+		store.lock("Owner", "desktop");
+		const first = store.redeem(store.invite().code, "First box", "box").device.id;
+		const second = store.redeem(store.invite().code, "Second box", "box").device.id;
+		const start = () => {
+			const pairing = new Pairings(dir);
+			return box({ idleMinutes: 2, sharesBrowser: () => pairing.sharesBrowser() });
+		};
+		let b = await start();
+		try {
+			await b.until(2);
+			expect(b.calls).toEqual(["hold@0", "release@2"]);
+			store.setBrowserAccess(first, "browser");
+			await b.control.tick();
+			expect(b.calls).toEqual(["hold@0", "release@2", "hold@2"]);
+			store.setBrowserAccess(second, "computer");
+			b.control.stop();
+			b = await start();
+			await b.until(5);
+			store.setBrowserAccess(first, null);
+			await b.until(10);
+			expect(b.calls).toEqual(["hold@0"]);
+			store.revoke(second);
+			await b.until(15);
+			expect(b.calls).toEqual(["hold@0", "release@12"]);
+		} finally {
+			b.control.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("a client reconnecting every 15 minutes to a held box with no work: released after the window", async () => {
 		const b = await box();

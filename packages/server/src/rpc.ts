@@ -5,8 +5,10 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "@ateam/git-core";
 import {
+	type BrowserAccess,
 	CH,
 	type ClientFrame,
+	LEAD_ROLE,
 	NEEDS_PAIRING,
 	type PairingState,
 	type ProviderReport,
@@ -23,6 +25,7 @@ import type { Pairings } from "./pairing";
  * list once left taskRemoved off, so no client ever heard a box drop a task.
  */
 const FORWARDED: Record<keyof EngineEventMap, true> = {
+	agentQuit: true,
 	taskUpdated: true,
 	taskRemoved: true,
 	loopsUpdated: true,
@@ -40,6 +43,7 @@ const BOX_EVENTS: readonly (keyof EngineEventMap)[] = ["taskUpdated", "taskRemov
  *  agent's question, which can approve a permission prompt: a box that is
  *  compromised must not speak, or approve, as the user on the boxes it links to. */
 const BOX_METHODS = new Set<string>([
+	LEAD_ROLE.authority,
 	CH.systemHello,
 	CH.projectsList,
 	CH.tasksList,
@@ -50,7 +54,7 @@ const BOX_METHODS = new Set<string>([
 ]);
 
 /** What a link from another box is told when it calls anything else. */
-export const BOX_REFUSED = "A link from another box may only read the board and send messages.";
+export const BOX_REFUSED = "This action is unavailable over a box link.";
 
 /** The server's view of a bidirectional, whole-frame message channel. */
 export interface ServerTransport {
@@ -67,10 +71,23 @@ export interface ServerTransport {
 export class LiveConnections {
 	private readonly conns = new Map<
 		string,
-		{ trusted: boolean; device: string | null; close: () => void }
+		{
+			trusted: boolean;
+			device: string | null;
+			close: () => void;
+			browserAccess?: (access: BrowserAccess | null) => void;
+		}
 	>();
-	add(id: string, trusted: boolean, close: () => void): void {
-		this.conns.set(id, { trusted, device: null, close });
+	add(
+		id: string,
+		trusted: boolean,
+		close: () => void,
+		browserAccess?: (access: BrowserAccess | null) => void,
+	): void {
+		this.conns.set(id, { trusted, device: null, close, browserAccess });
+	}
+	browserAccessChanged(device: string, access: BrowserAccess | null): void {
+		for (const c of this.conns.values()) if (c.device === device) c.browserAccess?.(access);
 	}
 	pair(id: string, device: string): void {
 		const c = this.conns.get(id);
@@ -141,9 +158,13 @@ export interface PairingGuard {
 	limiter: RedeemLimiter;
 	/** The cap on what each box link sends (absent: no cap, as in some tests). */
 	fromLinks?: LinkLimiter;
+	/** Recheck idle sleep immediately when the host starts sharing. */
+	onBrowserGrant?: () => void;
 }
 
 export interface ServeOptions {
+	/** The configured fallback can read main history after the owner enables sharing. */
+	peerChat?: (id: unknown, key: unknown, request: unknown) => Promise<unknown>;
 	/** Authenticated already (SSH, a local socket): never gated. */
 	trusted?: boolean;
 	/** The lock; absent, the connection is never gated (the desktop's own engine, tests). */
@@ -155,12 +176,22 @@ export interface ServeOptions {
 	 *  sleeps now (sleep/index.ts providerReport), reported in hello for clients to wake
 	 *  it through; null on a box none does. Absent: not reported (not known yet, or tests). */
 	provider?: ProviderReport | null;
+	/** A link from a box, whatever the connection says of itself: the Mac serving
+	 *  a box back down the connection it opened (duplex.ts). It reads the board
+	 *  and sends messages only, its messages are said to come from `name`, and
+	 *  `limiter` caps how many it sends. */
+	link?: {
+		name: string;
+		limiter?: LinkLimiter;
+		browserCall?: (session: unknown, body: unknown) => Promise<unknown>;
+	};
 }
 
 /** Wrong tokens or codes on one connection before it is dropped. */
 const MAX_CONNECTION_FAILURES = 5;
 
 const PAIRING_METHODS = new Set<string>([
+	CH.sharedBrowserGrant,
 	CH.pairingStatus,
 	CH.pairingInvite,
 	CH.pairingRedeem,
@@ -176,7 +207,7 @@ const PAIRING_METHODS = new Set<string>([
  */
 export interface RpcExtension {
 	readonly methods: readonly string[];
-	handle(method: string, args: unknown[]): Promise<unknown>;
+	handle(method: string, args: unknown[], desktopDevice?: string): Promise<unknown>;
 	/** Start pushing this connection the extension's events; returns the stop. */
 	subscribe(send: (event: string, payload: unknown) => void): () => void;
 }
@@ -194,6 +225,7 @@ export function serveRpc(
 	extensions: readonly RpcExtension[] = [],
 	opts: ServeOptions = {},
 ): () => void {
+	const supportsLeadRole = extensions.some((ext) => ext.methods.includes(LEAD_ROLE.status));
 	const forward = (event: string) => (payload: unknown) =>
 		transport.send({ t: "evt", event, payload });
 	const unsubscribe: (() => void)[] = [];
@@ -205,16 +237,19 @@ export function serveRpc(
 	// The lock (pairing.ts). An unpaired connection to a locked box is sent no
 	// events and may only say hello (with a token) or redeem a code.
 	const guard = opts.pairing;
+	const supportsSharedBrowser = !!guard && !!engine.services?.sharedBrowser &&
+		extensions.some((ext) => ext.methods.includes(CH.sharedBrowserSelect));
 	const trusted = opts.trusted === true || !guard;
 	let device: string | null = null;
+	let sshDesktop: string | undefined;
 	let admitted = trusted || !guard?.store.locked();
 	let failures = 0;
 	// A link from another box (cross-box): its pairing is a box's, or its hello
 	// says it is one. Asking only ever narrows what a connection gets.
-	let link = false;
+	let link = opts.link !== undefined;
 	// The name that box goes by here, from its pairing, when it is paired: what a
 	// message it hands over is said to come from, whatever the message says.
-	let linkName: string | null = null;
+	let linkName: string | null = opts.link?.name ?? null;
 	let engineSubs: (() => void)[] = [];
 	const subscribeEngine = () => {
 		const events = link ? BOX_EVENTS : (Object.keys(FORWARDED) as (keyof EngineEventMap)[]);
@@ -229,7 +264,12 @@ export function serveRpc(
 		subscribeEngine();
 	};
 	if (admitted) subscribeEngine();
-	guard?.live.add(client, opts.trusted === true, () => transport.close?.());
+	guard?.live.add(
+		client,
+		opts.trusted === true,
+		() => transport.close?.(),
+		(access) => transport.send({ t: "evt", event: "browserAccessChanged", payload: access }),
+	);
 	const admit = (id: string) => {
 		device = id;
 		guard?.live.pair(client, id);
@@ -278,6 +318,13 @@ export function serveRpc(
 					throw e;
 				}
 			}
+			case CH.sharedBrowserGrant:
+				if (!device && !opts.trusted) throw new Error(NEEDS_PAIRING);
+				g.store.setBrowserAccess(input.id, input.access);
+				if (typeof input.id === "string")
+					g.live.browserAccessChanged(input.id, g.store.browserAccess(input.id) ?? null);
+				if (input.access) g.onBrowserGrant?.();
+				return g.store.status(device);
 			case CH.pairingStatus:
 				return g.store.status(device);
 			case CH.pairingInvite:
@@ -308,6 +355,13 @@ export function serveRpc(
 			const hello = args[0] as { token?: unknown; link?: unknown } | undefined;
 			if (hello?.link === true) narrow();
 			const token = hello?.token;
+			if (guard && opts.trusted && token !== undefined) {
+				const paired = guard.store.verify(token);
+				if (paired?.kind === "desktop") {
+					sshDesktop = paired.id;
+					guard.live.pair(client, paired.id);
+				}
+			}
 			if (guard && token !== undefined && opts.trusted !== true) {
 				const d = guard.store.verify(token);
 				if (d?.kind === "box") {
@@ -317,10 +371,19 @@ export function serveRpc(
 				if (d) admit(d.id);
 				else if (!admitted) failed();
 			}
-			const info = (await dispatcher.handle(method, [], { client })) as SystemInfo;
+			const { installationId, ...info } = (await dispatcher.handle(method, [], {
+				client,
+			})) as SystemInfo;
 			return {
 				...info,
+				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
+				...(opts.peerChat && { supportsMainChat: true }),
+				...(installationId && admitted && !link ? { installationId } : {}),
+				...(supportsSharedBrowser ? { supportsSharedBrowser: true } : {}),
 				...(guard ? { pairing: state() } : {}),
+				...(guard && link && device
+					? { browserAccess: guard.store.browserAccess(device) ?? null }
+					: {}),
 				...(opts.wsAddr !== undefined ? { wsAddr: opts.wsAddr } : {}),
 				// Not to a connection a locked box hasn't admitted: it pairs first, then asks again.
 				...(opts.provider !== undefined && admitted ? { provider: opts.provider } : {}),
@@ -328,9 +391,38 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
+		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat)
+			return opts.peerChat(args[0], args[1], args[2]);
+		if (
+			guard &&
+			!trusted &&
+			!device &&
+			(method === LEAD_ROLE.configure ||
+				method === LEAD_ROLE.mainChat ||
+				method === LEAD_ROLE.relayKey ||
+				method === LEAD_ROLE.grantRelay ||
+				method === LEAD_ROLE.control)
+		)
+			throw new Error("Pair this device with the box to use the shared Lead chat.");
+		if (method === CH.macBrowserCall && !closed && opts.link?.browserCall)
+			return opts.link.browserCall(args[0], args[1]);
+		if (method === CH.sharedBrowserCall) {
+			const service = args[0];
+			const allowed = () => {
+				const access = !closed && link && device && guard?.store.browserAccess(device);
+				return (
+					!!access && (service === "taskwindow" || (service === "desktop" && access === "computer"))
+				);
+			};
+			if (!allowed()) throw new Error("This box has no grant for that browser or desktop.");
+			if (!engine.services.sharedBrowser)
+				throw new Error("Shared browser unavailable on this host.");
+			return engine.services.sharedBrowser.call(service, args[1], allowed);
+		}
 		if (link && !BOX_METHODS.has(method)) throw new Error(BOX_REFUSED);
 		if (link && method === CH.peersSendFromBox) {
-			if (guard?.fromLinks && !guard.fromLinks.take(device ?? `connection:${client}`))
+			const cap = opts.link?.limiter ?? guard?.fromLinks;
+			if (cap && !cap.take(device ?? opts.link?.name ?? `connection:${client}`))
 				throw new Error(
 					`rate limit: at most ${MAX_FROM_LINK} messages from one box per ${LINK_WINDOW_MS / 60000} minutes`,
 				);
@@ -347,6 +439,16 @@ export function serveRpc(
 				ext.subscribe((event, payload) => transport.send({ t: "evt", event, payload })),
 			);
 		}
+		if (
+			guard &&
+			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)
+		) {
+			const paired = guard.store.status(device ?? sshDesktop ?? null);
+			const desktop =
+				paired.locked && paired.devices.find((d) => d.id === paired.you && d.kind === "desktop");
+			return ext.handle(method, args, desktop ? desktop.id : undefined);
+		}
+		if (method === LEAD_ROLE.status && !trusted && !device) return ext.handle(method, [false]);
 		return ext.handle(method, args);
 	};
 

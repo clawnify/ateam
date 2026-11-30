@@ -153,10 +153,12 @@ describe("a project window's own Lead chat", () => {
 		const r = fakeRouter();
 		const tools = createLeadTools({ handle: r.handle, machineOf: () => null, home: "p1" });
 		expect(
-			(await tools.call("answer_question", { task: "fix login", answer: "a" }))?.isError,
+			(await tools.call("answer_question", { task: "fix login", questionId: "q1", answer: "a" }))
+				?.isError,
 		).toBeFalsy();
 		expect(
-			(await tools.call("answer_question", { task: "rename field", answer: "a" }))?.isError,
+			(await tools.call("answer_question", { task: "rename field", questionId: "q1", answer: "a" }))
+				?.isError,
 		).toBe(true);
 		expect(r.calls.filter((c) => c.method === CH.tasksAnswerQuestion)).toHaveLength(1);
 	});
@@ -286,7 +288,7 @@ describe("startLead for a project window", () => {
 			expect(res.ok).toBe(true);
 			await res.text();
 			expect(lines).toEqual([
-				'messaged [rename field](task:t2) in api from web\'s own Lead chat: "we use userId"',
+				'the user messaged [rename field](task:t2) in api from web\'s own Lead chat: "we use userId"',
 			]);
 		} finally {
 			lead.dispose();

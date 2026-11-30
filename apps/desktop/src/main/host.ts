@@ -52,8 +52,10 @@ import {
 	reconnectDelay,
 	relabelActive,
 	reportedWake,
+	type ServerEndTransport,
 	type SettingsResult,
 	type SystemInfo,
+	splitClientTransport,
 	takeSnapshot,
 	tolerantRpc,
 	type WakeAdapter,
@@ -70,7 +72,6 @@ import {
 	boxSnapshotOf,
 	boxWakeOf,
 	buildCloudInit,
-	type ConnectionDTO,
 	currentDecisionModel,
 	describeSshFailure,
 	type Engine,
@@ -102,6 +103,7 @@ import {
 	type CreateProgressEvent,
 	type GrammarJudgeIssue,
 	HOST_CH,
+	type HostConnection,
 	type HostStatus,
 	type InstallAgentResult,
 	type InstallLogEvent,
@@ -127,7 +129,7 @@ import {
 	writeSshConfigEntry,
 } from "./box-setup";
 import { boxForwardFlags, browserLocalPort, editorLocalPort } from "./box-tunnel";
-import { pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
+import { linkUrlOf, pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
 import { offlineBackend } from "./offline";
 
 // The one pre-quoted remote command (ssh space-joins remote args, so `bash -lc`
@@ -195,7 +197,7 @@ const FORWARDED: { event: BackendEvent; channel: string }[] = [
 export interface Host {
 	/** The stable indirection the IPC bridge registers against once. */
 	readonly router: Router;
-	list(): Promise<ConnectionDTO[]>;
+	list(): Promise<HostConnection[]>;
 	connect(alias: string | null, healed?: boolean, opts?: ConnectOptions): Promise<HostStatus>;
 	disconnect(alias: string): void;
 	/** Remove a box from the connections list (disconnecting it first if held). */
@@ -282,11 +284,23 @@ export interface Host {
 
 /** A held box's own wire (Host.boxLink). */
 export interface BoxLink {
+	supportsSharedBrowser?: true;
+	/** A stable witness for this engine, when the handshake supplied one. */
+	identity?: string;
 	rpc: RpcClient;
+	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
+	/** The serving end of the session the box opens back down this connection
+	 *  (duplex.ts), for this Mac's tasks to join its links (mac-link.ts). */
+	back: ServerEndTransport;
 }
+
+/** What this Mac is called on a box: its pairing there, and its tasks in the
+ *  box's links. */
+export const macLabel = () => hostname().replace(/\.local$/, "") || "Mac";
 export type BoxChange = "held" | "released" | "forgotten";
 
 export interface HostDeps {
@@ -330,6 +344,14 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	const offline = new Map<string, Backend>();
 	// Boxes the user disconnected: left alone, not reconnected.
 	const parked = new Set<string>();
+	// SSH completes in install(). A self-update acknowledges before the engine exits,
+	// so keep it visible until the next handshake, or give the user control back.
+	const updates = new Map<string, ReturnType<typeof setTimeout> | null>();
+	function clearUpdate(alias: string) {
+		const timer = updates.get(alias);
+		if (timer) clearTimeout(timer);
+		updates.delete(alias);
+	}
 	// alias → the pending reconnect, and how many have failed in a row.
 	const reconnects = new Map<string, ReturnType<typeof setTimeout>>();
 	const attempts = new Map<string, number>();
@@ -531,7 +553,14 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	 * (electron 34.5.8 → node 20.19.1), which has no global WebSocket — the
 	 * renderer and the phone do, the main process doesn't.
 	 */
-	function openTransport(
+	function openTransport(alias: string, wire: HostTransport | null) {
+		const wired = openWire(alias, wire);
+		// The box may call back down this same connection (mac-link.ts).
+		const { main, back } = splitClientTransport(wired.transport);
+		return { ...wired, transport: main, back };
+	}
+
+	function openWire(
 		alias: string,
 		wire: HostTransport | null,
 	): { transport: ClientTransport; close(): void; stderr?: (ms?: number) => Promise<string> } {
@@ -675,7 +704,17 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		);
 		infos.set(alias, info); // cached before the backend is reachable — statusOf's invariant
 		backends.set(alias, backend);
-		links.set(alias, { rpc, version: info.protocolVersion, wsAddr: info.wsAddr ?? null });
+		if (updates.get(alias)) clearUpdate(alias);
+		links.set(alias, {
+			rpc,
+			supportsLeadRole: info.supportsLeadRole,
+			supportsMainChat: info.supportsMainChat,
+			version: info.protocolVersion,
+			identity: info.installationId ?? info.pairing?.device,
+			supportsSharedBrowser: info.supportsSharedBrowser,
+			wsAddr: info.wsAddr ?? null,
+			back: client.back,
+		});
 		// The live aggregate now fans out to it too. If its board was being served
 		// offline, the engine takes that place, and the ids already on screen with it.
 		const stand = offline.get(alias);
@@ -738,7 +777,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		wire: HostTransport | null,
 		opts: ConnectOptions,
 	): Promise<{
-		client: { transport: ClientTransport; close(): void };
+		client: { transport: ClientTransport; back: ServerEndTransport; close(): void };
 		rpc: RpcClient;
 		info: SystemInfo;
 	}> {
@@ -857,6 +896,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 
 	/** The user let go of a box: drop it and leave it be until they connect again. */
 	function disconnect(alias: string): void {
+		if (updates.get(alias)) {
+			clearUpdate(alias);
+			if (!backends.has(alias)) broadcastConnections();
+		}
 		parked.add(alias);
 		cancelReconnect(alias);
 		release(alias);
@@ -998,6 +1041,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	}
 
 	function forget(alias: string): void {
+		const pair = readSettings().settings.client.leadPair;
+		if (pair && (pair.fallback === alias || (!pair.mac && pair.main === alias)))
+			throw new Error("Remove the Lead fallback before forgetting a machine in the pair.");
+		clearUpdate(alias);
 		parked.delete(alias);
 		cancelReconnect(alias);
 		attempts.delete(alias);
@@ -1137,7 +1184,6 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		secrets().save({ boxTokens: all });
 	};
 	/** How this Mac names itself to a box it pairs with. */
-	const macLabel = () => hostname().replace(/\.local$/, "") || "Mac";
 
 	/** A held box's own wire, on an engine that has a lock (v29). */
 	function pairingWire(alias: string): RpcClient {
@@ -1436,6 +1482,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	// engine updates itself to the latest release and comes back on its own: the
 	// connection drops and the usual reconnect picks the new version up.
 	async function updateBox(alias: string): Promise<BoxUpdateResult> {
+		if (updates.has(alias)) throw new Error("An update is already running for this box.");
 		if (resolveTransport(db, alias) !== "ws") {
 			if (!canUpdateBoxes()) {
 				throw new Error("Only a released build of Ateam updates boxes over SSH.");
@@ -1445,17 +1492,38 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			// first: the installer runs, restarting the engine under it anyway, and
 			// install() connects it again on the new release. A failed install holds it
 			// again as it was.
+			updates.set(alias, null);
 			release(alias);
 			try {
 				await install(alias);
 			} catch (err) {
 				void reconnect(alias);
 				throw err;
+			} finally {
+				clearUpdate(alias);
+				broadcastConnections();
 			}
 			return { via: "ssh" };
 		}
-		const started = (await heldBox(alias).handle(CH.systemUpdate, [])) as BoxUpdateStarted;
-		return { via: "self", ...started };
+		const box = heldBox(alias);
+		const timer = setTimeout(() => {
+			clearUpdate(alias);
+			broadcastConnections();
+		}, 5 * 60_000);
+		timer.unref();
+		updates.set(alias, timer);
+		broadcastConnections();
+		try {
+			const started = await withTimeout(
+				box.handle(CH.systemUpdate, []) as Promise<BoxUpdateStarted>,
+				CONNECT_TIMEOUT_MS,
+			);
+			return { via: "self", ...started };
+		} catch (err) {
+			if (updates.get(alias) === timer) clearUpdate(alias);
+			broadcastConnections();
+			throw err;
+		}
 	}
 
 	async function phoneAccess(alias: string): Promise<HostStatus> {
@@ -1656,10 +1724,25 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			throw new Error(
 				"This task runs on this Mac, so its browser is your own Chrome: use the Chrome button.",
 			);
-		const view = (await agg.handleFor(taskId, CH.browserView, [taskId])) as BrowserViewDTO;
+		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true])) as
+			| BrowserViewDTO
+			| { host: string };
 		let alias: string | null = null;
 		for (const [a, b] of backends) if (b === backend) alias = a;
 		if (!alias) throw new Error("This task's box is no longer connected.");
+		if ("host" in view) {
+			const target = view.host;
+			const found = [...links].find(([name, link]) => {
+				const at = linkUrlOf({ alias: name, wsAddr: link.wsAddr });
+				return "url" in at && at.url === target;
+			});
+			if (!found)
+				throw new Error(
+					`Connect this Mac to the shared browser host ${target} to open its screen.`,
+				);
+			alias = found[0];
+			view = (await found[1].rpc.call(CH.sharedBrowserView)) as BrowserViewDTO;
+		}
 		const ws = endpointUrl(alias);
 		const base = ws
 			? `http://${new URL(ws).hostname}:${view.port}`
@@ -1669,8 +1752,12 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 
 	return {
 		router,
-		list: async (): Promise<ConnectionDTO[]> =>
-			listConnections(db).map((c) => (asleep.has(c.alias) ? { ...c, asleep: true } : c)),
+		list: async (): Promise<HostConnection[]> =>
+			listConnections(db).map((c) => ({
+				...c,
+				...(asleep.has(c.alias) && { asleep: true }),
+				...(updates.has(c.alias) && { updating: true }),
+			})),
 		connect,
 		disconnect,
 		forget,

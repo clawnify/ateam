@@ -1,7 +1,8 @@
-import { aliasLabel, type EngineMember, type UnifiedProject } from "@ateam/protocol";
+import type { EngineMember, UnifiedProject } from "@ateam/protocol";
 import { ChevronDown, FolderPlus, Layers, Monitor, Server } from "lucide-react";
-import { type DragEvent, useState } from "react";
+import { type DragEvent, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useBoxName } from "../box-name";
 import { pickerTrigger } from "./picker";
 import { Button } from "./ui/button";
 import {
@@ -17,6 +18,10 @@ import {
 // The project switcher: one dropdown in the sidebar's top strip in place of the
 // old PROJECTS accordion, and a Project pill for the New task and New loop
 // dialogs while the board shows every project.
+
+/** How long a click waits for a second one before opening the menu, while there
+ *  is a previous project a double-click could go back to. */
+const DOUBLE_CLICK_MS = 250;
 
 /** The radio value of "All projects"; a card key never starts with "__". */
 const ALL = "__all__";
@@ -49,11 +54,12 @@ function ProjectMark({ owner, color }: { owner: string | null; color: string | n
  *  box), shown only once it is on more than this Mac: the multi-engine cue the
  *  Projects rows carried. The name is the hover title. */
 function Machines({ members }: { members: EngineMember[] }) {
+	const boxNameOf = useBoxName();
 	if (members.length < 2 && members.every((m) => m.alias === null)) return null;
 	return (
 		<span className="flex flex-none items-center gap-[3px] text-muted-foreground">
 			{members.map((m) => {
-				const name = aliasLabel(m.alias);
+				const name = boxNameOf(m.alias);
 				return (
 					<span key={m.alias ?? "local"} className="inline-flex" title={name}>
 						{m.alias === null ? (
@@ -79,6 +85,7 @@ export function ProjectSwitcher({
 	cards,
 	activeKey,
 	all,
+	back,
 	onSelect,
 	onSelectAll,
 	onAdd,
@@ -91,6 +98,8 @@ export function ProjectSwitcher({
 	/** The selected card's key (the one New task targets, even under All). */
 	activeKey: string | null;
 	all: boolean;
+	/** The scope shown before this one; a double-click on the row goes back to it. */
+	back?: { name: string; go: () => void };
 	onSelect: (card: UnifiedProject) => void;
 	onSelectAll: () => void;
 	onAdd: () => void;
@@ -104,6 +113,11 @@ export function ProjectSwitcher({
 	};
 	dropping: boolean;
 }) {
+	const boxNameOf = useBoxName();
+	const [open, setOpen] = useState(false);
+	// A click that has not opened the menu yet (see onPointerDown below).
+	const openTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(openTimer.current), []);
 	// No project at all: nothing to switch to, so the row is the way to add one
 	// (under All too, which with nothing in it would name nothing).
 	if (cards.length === 0)
@@ -121,7 +135,10 @@ export function ProjectSwitcher({
 	const active = cards.find((c) => c.key === activeKey) ?? null;
 	const label = all ? "All projects" : (active?.name ?? "No project");
 	return (
-		<DropdownMenu modal={false}>
+		// Controlled, so a click can wait: with a previous project to go back to, the
+		// menu opens DOUBLE_CLICK_MS after the click and a second click inside that
+		// time cancels it, so a double-click goes back without the menu flashing.
+		<DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
 			<DropdownMenuTrigger asChild>
 				<Button
 					variant="ghost"
@@ -131,8 +148,37 @@ export function ProjectSwitcher({
 						"project-switcher h-8 w-full min-w-0 justify-start px-1.5 text-[13px] font-medium text-foreground has-[>svg]:px-1.5",
 						dropping && "file-drop",
 					)}
-					title="Switch project"
+					title={back ? `Switch project (double-click for ${back.name})` : "Switch project"}
 					aria-label={`Project: ${label}`}
+					onPointerDown={
+						back
+							? (e) => {
+									// Radix would toggle on this press; keyboard opening is left alone.
+									if (e.button !== 0 || e.ctrlKey) return;
+									e.preventDefault();
+									if (open) return setOpen(false);
+									if (openTimer.current) {
+										clearTimeout(openTimer.current);
+										openTimer.current = undefined;
+										return;
+									}
+									openTimer.current = setTimeout(() => {
+										openTimer.current = undefined;
+										setOpen(true);
+									}, DOUBLE_CLICK_MS);
+								}
+							: undefined
+					}
+					onDoubleClick={
+						back
+							? () => {
+									clearTimeout(openTimer.current);
+									openTimer.current = undefined;
+									setOpen(false);
+									back.go();
+								}
+							: undefined
+					}
 					{...drop}
 				>
 					{all ? (
@@ -188,7 +234,7 @@ export function ProjectSwitcher({
 								onSelect={() => onRemove(member)}
 							>
 								{active.members.length > 1 || member.alias !== null
-									? `Remove ${active.name} from ${aliasLabel(member.alias)}…`
+									? `Remove ${active.name} from ${boxNameOf(member.alias)}…`
 									: `Remove ${active.name}…`}
 							</DropdownMenuItem>
 						))}

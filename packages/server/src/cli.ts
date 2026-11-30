@@ -22,7 +22,16 @@ import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync
 import { connect, createServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { type AggregateBackend, type BoxWake, CH, createAggregate } from "@ateam/protocol";
+import {
+	type AggregateBackend,
+	type BoxWake,
+	CH,
+	createAggregate,
+	LEAD_CH,
+	type LeadItem,
+	type LeadSnapshot,
+	splitServerTransport,
+} from "@ateam/protocol";
 import { ownDaemon, startupGate } from "./daemon-ownership";
 import type { Dispatcher } from "./dispatcher";
 import { createDispatcher } from "./dispatcher";
@@ -31,7 +40,8 @@ import type { Engine } from "./engine";
 import { createEngine } from "./engine";
 import { engineLead } from "./lead/engine-lead";
 import { chatPreferences } from "./lead/settings";
-import { BoxLinks } from "./links";
+import { sharedMainChat } from "./lead/shared-chat";
+import { BoxLinks, offerExtension } from "./links";
 import { Pairings } from "./pairing";
 import { BoxProxy } from "./proxy";
 import { runForwarder } from "./proxy/forwarder";
@@ -75,6 +85,10 @@ const INSTALL_DIR = dirname(SELF);
 let sleepControl: SleepControl | null = null;
 // Served beside the dispatcher on every connection, once the engine is up.
 let extensions: RpcExtension[] = [];
+let peerChat: import("./rpc").ServeOptions["peerChat"];
+// The links this box holds (links.ts), once the engine is up: the computer on a
+// connection can offer itself as one (links:offer).
+let boxLinks: BoxLinks | null = null;
 // Where the network port listens (`<host>:<port>`), reported in hello for other
 // boxes to link to (cross-box), or null with no listener.
 let wsAddr: string | null = null;
@@ -92,6 +106,7 @@ const pairing: PairingGuard = {
 	live: new LiveConnections(),
 	limiter: new RedeemLimiter(),
 	fromLinks: new LinkLimiter(),
+	onBrowserGrant: () => void sleepControl?.tick(),
 };
 
 // A box with no database yet is a fresh install, which comes up private: only
@@ -172,12 +187,21 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	// it did until someone chooses (the phone's box form, the desktop's box page).
 	if (fresh && !hasBoxChoice()) updateSettings({ box: { alwaysOn: true } });
 	// The boxes this one links to (links.ts): its agents and its Lead reach them.
-	const links = new BoxLinks({ dataDir: DATA_DIR, log: (line) => console.log(line) });
+	const links = new BoxLinks({
+		dataDir: DATA_DIR,
+		browserAllowed: () => pairing.store.locked(),
+		pairedMac: (id) =>
+			pairing.store.status(null).devices.some((d) => d.id === id && d.kind === "desktop"),
+		log: (line) => console.log(line),
+	});
+	boxLinks = links;
 	const engine = await createEngine({
 		dataDir: DATA_DIR,
 		daemonPath: ptyDaemon,
 		execPath: process.execPath,
 		peerRelay: links,
+		browserRoute: links,
+		leadRole: () => links.leadStatus(),
 	});
 	if (LOCK_NEW_BOXES && fresh && pairing.store.lockIfNew())
 		console.log("[ateam] new box: private to paired devices (pair one with `ateam pair`)");
@@ -195,6 +219,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	// This box's own Lead chat, for the phone (lead/engine-lead.ts). Only here:
 	// the desktop's in-process engine has the desktop's Lead instead.
 	const lead = engineLead({
+		role: () => links.leadStatus(),
 		preferences: chatPreferences(join(DATA_DIR, "lead")),
 		engine,
 		dispatcher,
@@ -226,10 +251,31 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				}),
 		},
 	});
+	const shared = sharedMainChat();
+	lead.subscribe(() => shared.changed());
+	peerChat = async (id, key, request) => {
+		if (!(await links.acceptsMainChat(id, key)))
+			throw new Error("This fallback does not have access to the main chat.");
+		return shared.handle(
+			{
+				snapshot: (tail) => lead.handle(LEAD_CH.snapshot, [{ tail }]) as Promise<LeadSnapshot>,
+				older: (before, limit) =>
+					lead.handle(LEAD_CH.older, [before, limit]) as Promise<{
+						items: LeadItem[];
+						more: boolean;
+					}>,
+			},
+			request,
+		);
+	};
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
-		methods: [CH.linksList, CH.linksSet],
-		handle: async (method, args) => (method === CH.linksSet ? links.set(args[0]) : links.status()),
+		methods: [CH.linksList, CH.linksSet, CH.linksRemove, CH.sharedBrowserSelect],
+		handle: async (method, args) => {
+			if (method === CH.linksRemove) return links.remove(args[0]);
+			if (method === CH.sharedBrowserSelect) links.selectBrowser(args[0], args[1]);
+			return method === CH.linksSet ? links.set(args[0]) : links.status();
+		},
 		subscribe: () => () => {},
 	};
 	// This box's own proxy (proxy/index.ts): Chrome's policy and the forwarder are
@@ -243,7 +289,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				})
 			: null;
 	proxy?.start();
-	extensions = [lead, linkMethods, ...(proxy ? [proxy.extension] : [])];
+	extensions = [lead, links.leadExtension(), linkMethods, ...(proxy ? [proxy.extension] : [])];
 	links.start();
 	wsAddr = resolveWsAddr(process.env, DATA_DIR) ?? null;
 	// A box listening on 127.0.0.1 behind Tailscale Serve (boxd) is reached at the
@@ -317,8 +363,14 @@ function serveClient(
 	trusted: boolean,
 ): void {
 	sleepControl?.touch();
-	serveRpc(engine, dispatcher, transport, extensions, {
+	// The Mac, which no box can dial, joins the links from its own connection: the
+	// box reaches it back down the same one (links.ts offerExtension).
+	const { main, back } = splitServerTransport(transport);
+	const offer = boxLinks ? offerExtension(boxLinks, back, undefined, trusted) : null;
+	if (offer) transport.onClose?.(() => offer.close());
+	serveRpc(engine, dispatcher, main, offer ? [...extensions, offer] : extensions, {
 		trusted,
+		peerChat,
 		pairing,
 		wsAddr,
 		provider: providerReport(
@@ -353,6 +405,8 @@ async function maybeStartIdleSleep(
 	log(`[ateam] on ${driver.where}: letting it sleep when idle`);
 	sleepControl = await startSleepControl(driver, {
 		working: () => engine.isWorking(),
+		browser: () => engine.services.sharedBrowser,
+		sharesBrowser: () => pairing.store.sharesBrowser(),
 		setupActive: () => dotfilesFor(engine.services.userDataDir).active(),
 		lastInputAt: () => engine.lastInputAt(),
 		lead: () => lead.activity(),

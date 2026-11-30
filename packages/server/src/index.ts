@@ -46,6 +46,7 @@ export { classifyTurn } from "./jev";
 // The Lead chat's core: the desktop runs it over every engine it holds (a box's
 // engine runs its own for the phone, cli.ts).
 export { chatPreferences } from "./lead/settings";
+export { sharedMainChat } from "./lead/shared-chat";
 export { LEAD_IDLE_STOP_MS } from "./lead/engine-lead";
 export { type Lead, type LeadDeps, type LeadPlace, startLead } from "./lead/index";
 // Creating a box at a provider lives in @ateam/protocol, which Ateam Go shares.
@@ -61,11 +62,15 @@ export {
 	HETZNER_SIZES,
 	hetznerProvider,
 } from "@ateam/protocol";
+// Links between machines: a box holds them (cli.ts), and the desktop holds its
+// own to the boxes it reaches, so the Mac's tasks join them (v40).
+export { BoxLinks } from "./links";
 export type { ServerTransport } from "./rpc";
-export { serveRpc } from "./rpc";
+export { LinkLimiter, serveRpc } from "./rpc";
 export type { Services } from "./services";
 export {
 	DEFAULT_SETTINGS,
+	crossBoxChoice,
 	readSettings,
 	SETTINGS_VERSION,
 	settingsPath,

@@ -29,7 +29,7 @@ export interface SessionTab {
  */
 export function sessionTabs(
 	sessions: SessionDTO[],
-	agents: AgentDTO[],
+	agents: readonly Pick<AgentDTO, "id" | "label">[],
 	restorable: SessionDTO[] = [],
 ): SessionTab[] {
 	const seen = new Map<string, number>();
@@ -118,14 +118,11 @@ export function tileSessions(sessions: SessionDTO[]): SessionDTO[] {
 }
 
 /**
- * What a task shows for what runs in it — the sidebar row, the rail tile and
- * the board card all draw from this. One glyph per live session, oldest first
- * (TaskDTO.agentIds), so two agents and a shell read as three glyphs, not as
- * whichever agent launched last. When nothing is live, the last agent launched
- * here: an idle Claude task still reads as a Claude task. Empty for a task no
- * agent has touched, which falls back to the icon inferred from its name.
+ * The sidebar, rail and board show one glyph per live or restorable tab.
+ * With no tabs, the task keeps its last agent or falls back to its name icon.
  */
-export function taskGlyphs(task: Pick<TaskDTO, "agentId" | "agentIds">): string[] {
-	if (task.agentIds?.length) return task.agentIds;
+export function taskGlyphs(task: Pick<TaskDTO, "agentId" | "agentIds" | "tabAgentIds">): string[] {
+	const tabs = task.tabAgentIds ?? task.agentIds;
+	if (tabs?.length) return tabs;
 	return task.agentId ? [task.agentId] : [];
 }

@@ -1,4 +1,16 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, notExists, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	isNull,
+	notExists,
+	or,
+	sql,
+} from "drizzle-orm";
 import {
 	agentEvents,
 	agentSessions,
@@ -22,11 +34,16 @@ import {
 	settings,
 	type TaskChangeSteps,
 	type TaskPage,
+	type TaskQuestion,
 	taskChangeSteps,
 	taskPages,
 	tasks,
 } from "./schema";
 import type { AteamDb } from "./types";
+
+function questionFields([question, ...queued]: TaskQuestion[]) {
+	return { question: question ?? null, queuedQuestions: queued.length ? queued : null };
+}
 
 /**
  * `patch` with its column held in Needs You while the task waits on the user
@@ -185,6 +202,64 @@ export const repo = {
 		return repo.getTask(db, id);
 	},
 
+	enqueueTaskQuestion(db: AteamDb, id: string, question: TaskQuestion) {
+		return db.transaction((tx) => {
+			const task = repo.getTask(tx, id);
+			if (!task) throw new Error(`Task not found: ${id}`);
+			const queued = task.question != null;
+			repo.updateTask(tx, id, {
+				...(queued
+					? { queuedQuestions: [...(task.queuedQuestions ?? []), question] }
+					: { question }),
+				column: "needs_attention",
+				archivedAt: null,
+				isUnread: true,
+			});
+			return queued;
+		});
+	},
+
+	/** A hook can expire even while its card is queued behind another question. */
+	removeTaskQuestion(
+		db: AteamDb,
+		id: string,
+		questionId: string,
+		settled: Pick<Partial<NewTask>, "column" | "agentStatus" | "isUnread"> = {},
+	) {
+		return db.transaction((tx) => {
+			const task = repo.getTask(tx, id);
+			if (!task?.question) return false;
+			const queued = task.queuedQuestions ?? [];
+			if (task.question.id === questionId) {
+				repo.updateTask(tx, id, {
+					...settled,
+					...questionFields(queued),
+					...(queued.length ? { column: "needs_attention", isUnread: true } : {}),
+				});
+			} else {
+				const rest = queued.filter((q) => q.id !== questionId);
+				if (rest.length === queued.length) return false;
+				repo.updateTask(tx, id, { queuedQuestions: rest.length ? rest : null });
+			}
+			return true;
+		});
+	},
+
+	/**
+	 * Clear a task's undelivered message, if it has one; true when it did. One
+	 * statement, no row read: it runs on every hook event an agent sends.
+	 */
+	clearUndelivered(db: AteamDb, id: string): boolean {
+		return (
+			db
+				.update(tasks)
+				.set({ undelivered: null, updatedAt: Date.now() })
+				.where(and(eq(tasks.id, id), isNotNull(tasks.undelivered)))
+				.returning({ id: tasks.id })
+				.all().length > 0
+		);
+	},
+
 	/**
 	 * Tasks marked as having an agent at a prompt with no session open. An exit
 	 * once settled that mark only for a card in progress, so a card whose agent
@@ -211,12 +286,27 @@ export const repo = {
 	 * dialog is still up in the terminal.
 	 */
 	clearStalePermissionPrompts(db: AteamDb) {
-		db.update(tasks)
-			.set({ question: null })
-			.where(
-				inArray(sql`json_extract(${tasks.question}, '$.kind')`, ["permission", "askUserQuestion"]),
-			)
-			.run();
+		db.transaction((tx) => {
+			const stale = tx
+				.select({ id: tasks.id, question: tasks.question, queued: tasks.queuedQuestions })
+				.from(tasks)
+				.where(
+					or(
+						isNotNull(tasks.queuedQuestions),
+						inArray(sql`json_extract(${tasks.question}, '$.kind')`, [
+							"permission",
+							"askUserQuestion",
+						]),
+					),
+				)
+				.all();
+			for (const { id, question, queued } of stale) {
+				const all = question ? [question, ...(queued ?? [])] : (queued ?? []);
+				const durable = all.filter((q) => q.kind !== "permission" && q.kind !== "askUserQuestion");
+				if (durable.length !== all.length || (!question && durable.length))
+					repo.updateTask(tx, id, questionFields(durable));
+			}
+		});
 	},
 
 	/**

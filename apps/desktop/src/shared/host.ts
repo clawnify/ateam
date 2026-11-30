@@ -6,6 +6,7 @@
 import type {
 	BoxLinkDTO,
 	BoxWake,
+	BrowserAccess,
 	ConnectionDTO,
 	ConnectStep,
 	DotfilesConfig,
@@ -57,8 +58,16 @@ export const HOST_CH = {
 	pairingLock: "host:pairingLock",
 	/** Every held box in one QR for Ateam Go (Settings → Boxes → Pair your iPhone). */
 	phonePairing: "host:phonePairing",
+	sharedBrowserSet: "host:sharedBrowserSet",
+	sharedBrowserRevoke: "host:sharedBrowserRevoke",
 	crossBoxStatus: "host:crossBoxStatus",
 	crossBoxSet: "host:crossBoxSet",
+	macLinkStatus: "host:macLinkStatus",
+	macBrowserSelect: "host:macBrowserSelect",
+	macBrowserSessions: "host:macBrowserSessions",
+	macBrowserDecide: "host:macBrowserDecide",
+	evtMacBrowserSessions: "host:evtMacBrowserSessions",
+	macLinkSet: "host:macLinkSet",
 	/** Clone+register a repo onto a specific box (connect it first). */
 	provision: "host:provision",
 	/** Install the ateam engine on a reachable SSH box, then connect to it. */
@@ -117,6 +126,8 @@ export const HOST_CH = {
  *  (`tailscale up`), as it appears in installer output: followed by whitespace once
  *  the whole link has arrived. */
 export const TAILSCALE_LOGIN_URL = /https:\/\/login\.tailscale\.com\/a\/[A-Za-z0-9]+(?=\s)/;
+
+export type HostConnection = ConnectionDTO & { updating?: boolean };
 
 /** How a box update went: installed over SSH, or started by the box's own engine. */
 export type BoxUpdateResult = { via: "ssh" } | { via: "self"; started: boolean; logPath: string };
@@ -249,17 +260,46 @@ export interface HostStatus {
  */
 /** Cross-box as Settings → Boxes shows it: the switch, and each held box's links. */
 export interface CrossBoxStatusDTO {
+	pendingBrowserHosts?: string[];
+	pending: number;
+	waiting: string[];
 	on: boolean;
 	boxes: {
 		alias: string;
 		/** Why it is left out, or why other boxes can't reach it. */
 		problem?: string;
+		sharedBrowser?: boolean;
 		links: BoxLinkDTO[];
 	}[];
 }
 
+/** This Mac in its boxes' links (v40, main/mac-link.ts). */
+export interface MacBrowserSession {
+	id: string;
+	box: string;
+	task: string;
+	taskId: string;
+	terminalId: string;
+	state: "pending" | "allowed";
+	expiresAt: number;
+}
+
+export interface MacLinkStatusDTO {
+	on: boolean;
+	/** What this Mac is called on the boxes. */
+	name: string;
+	/** The boxes held right now. */
+	boxes: {
+		alias: string;
+		linked: boolean;
+		browserSelected?: boolean;
+		/** Why it isn't linked. */
+		problem?: string;
+	}[];
+}
+
 export interface AteamHost {
-	list(): Promise<ConnectionDTO[]>;
+	list(): Promise<HostConnection[]>;
 	/** Add an engine (idempotent if already held). `null` is a no-op — local is permanent. */
 	connect(alias: string | null, opts?: ConnectOptions): Promise<HostStatus>;
 	/** Drop a connected box (never local). */
@@ -308,9 +348,24 @@ export interface AteamHost {
 	phonePairing(): Promise<PhonePairing>;
 	/** Whether the boxes reach each other (cross-box, v30), and how each one's
 	 *  links are doing. */
+	sharedBrowserSet(
+		worker: string,
+		owner: string,
+		access: BrowserAccess | null,
+	): Promise<CrossBoxStatusDTO>;
+	sharedBrowserRevoke(owner: string, device: string): Promise<PairingStatusDTO>;
 	crossBoxStatus(): Promise<CrossBoxStatusDTO>;
 	/** Turn cross-box on or off: links are set up, or taken down, on every box. */
 	crossBoxSet(on: boolean): Promise<CrossBoxStatusDTO>;
+	/** Whether this Mac's tasks and its boxes' reach each other (v40), and which
+	 *  boxes are linked with it. */
+	macLinkStatus(): Promise<MacLinkStatusDTO>;
+	macBrowserSelect(box: string, on: boolean): Promise<MacLinkStatusDTO>;
+	macBrowserSessions(): Promise<MacBrowserSession[]>;
+	macBrowserDecide(id: string, allow: boolean): Promise<void>;
+	onMacBrowserSessions(cb: () => void): () => void;
+	/** Turn that on or off: this Mac joins, or leaves, the links of every box it holds. */
+	macLinkSet(on: boolean): Promise<MacLinkStatusDTO>;
 	/** Connect the box if needed, then clone+register a repo ON it from its remote URL
 	 *  (so a task can run there). Returns the box's project row for that repo. */
 	provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO>;

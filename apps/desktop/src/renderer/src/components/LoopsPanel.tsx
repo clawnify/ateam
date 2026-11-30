@@ -1,10 +1,10 @@
 import {
 	type AgentDTO,
 	type Alias,
-	aliasLabel,
 	boxSupports,
 	dailyCron,
 	dailyTimeOf,
+	type Effort,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
 	type LoopDTO,
@@ -28,7 +28,9 @@ import {
 	Zap,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useBoxName } from "../box-name";
 import { AgentPicker } from "./AgentPicker";
+import { EffortPicker } from "./EffortPicker";
 import { EnvironmentPicker, type EnvOption } from "./EnvironmentPicker";
 import { SCHEDULE_PRESETS, type ScheduleKind, SchedulePicker } from "./SchedulePicker";
 
@@ -131,6 +133,7 @@ export function LoopForm({
 	onSaved: (saved: { name: string }) => void;
 	onCancel: () => void;
 }) {
+	const boxNameOf = useBoxName();
 	// Where the cursor lands when the form opens. A new loop cannot be created
 	// without a name, so it starts there; an existing one already has its name,
 	// so it opens on the prompt, like the composer. Keyed by the loop's id, not
@@ -147,6 +150,7 @@ export function LoopForm({
 	const [name, setName] = useState(editing?.title ?? start?.name ?? "");
 	const [prompt, setPrompt] = useState(editing?.prompt ?? start?.prompt ?? "");
 	const [followUp, setFollowUp] = useState(editing?.followUp ?? start?.followUp ?? "");
+	const [effort, setEffort] = useState<Effort | null>(editing?.effort ?? null);
 	// Default environment: the proposing task's, else this Mac when it has the
 	// repo, else the first box.
 	const [projectId, setProjectId] = useState(
@@ -205,6 +209,7 @@ export function LoopForm({
 	// And for calendars: an older engine drops `cron` on update and keeps the old
 	// interval, so the save would look applied and not be.
 	const scheduleBlockedBy = gatedBy("loopSchedules");
+	const effortBlockedBy = gatedBy("agentEffort");
 
 	// The schedule fields to send. A calendar keeps the zone it was set in (so
 	// re-saving from another machine doesn't shift it); a new one takes this
@@ -238,6 +243,7 @@ export function LoopForm({
 					config: {
 						prompt: prompt.trim(),
 						agentId,
+						...(effortBlockedBy === null ? { effort } : {}),
 						followUp: followUpBlockedBy === null ? followUp.trim() : "",
 						yolo: autoBlockedBy === null ? yolo : false,
 					},
@@ -253,6 +259,7 @@ export function LoopForm({
 					config: {
 						prompt: prompt.trim(),
 						agentId,
+						...(effortBlockedBy === null && effort ? { effort } : {}),
 						followUp: followUpBlockedBy === null ? followUp.trim() : "",
 						yolo: autoBlockedBy === null ? yolo : false,
 					},
@@ -281,7 +288,7 @@ export function LoopForm({
 	// are the engines holding this repo, one per alias.
 	const envOptions: EnvOption[] = members.map((m) => ({
 		alias: m.alias,
-		label: aliasLabel(m.alias),
+		label: boxNameOf(m.alias),
 		disabled: false,
 		// Surface a skewed box on the pill itself, like the composer does — the
 		// feature gates below read off the same engine.
@@ -344,6 +351,15 @@ export function LoopForm({
 							alias={ownerAlias}
 							onInstallAgent={onInstallAgent}
 						/>
+						{effortBlockedBy === null && (
+							<EffortPicker
+								projectId={projectId}
+								agentId={agentId}
+								loopId={editing?.id}
+								value={effort}
+								onChange={setEffort}
+							/>
+						)}
 						{editing ? (
 							<span
 								className="comp-env-fixed"
@@ -354,7 +370,7 @@ export function LoopForm({
 								) : (
 									<Server size={14} strokeWidth={1.75} />
 								)}
-								<span>{aliasLabel(ownerAlias)}</span>
+								<span>{boxNameOf(ownerAlias)}</span>
 							</span>
 						) : (
 							<EnvironmentPicker environments={envOptions} value={ownerAlias} onChange={pickEnv} />
@@ -466,6 +482,7 @@ export function LoopsPanel({
 	/** Open the edit dialog for this loop. */
 	onEdit: (id: string) => void;
 }) {
+	const boxNameOf = useBoxName();
 	const [busy, setBusy] = useState<string | null>(null);
 	const [now, setNow] = useState(() => Date.now());
 	// The master switch, `engine.loopsPaused` in settings.json. With settings
@@ -607,7 +624,7 @@ export function LoopsPanel({
 							<span className="loop-tag">
 								{[
 									l.projectId && projectName?.(l.projectId),
-									aliasLabel(memberFor(members, l.projectId)?.alias ?? null),
+									boxNameOf(memberFor(members, l.projectId)?.alias ?? null),
 								]
 									.filter(Boolean)
 									.join(" · ")}

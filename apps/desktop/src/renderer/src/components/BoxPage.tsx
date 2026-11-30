@@ -1,5 +1,4 @@
 import {
-	type ConnectionDTO,
 	type GithubAccessDTO,
 	githubAccessProblem,
 	NEEDS_PAIRING,
@@ -9,7 +8,7 @@ import {
 import { XIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BoxReadiness, HostStatus } from "../../../shared/host";
+import type { BoxReadiness, HostConnection, HostStatus } from "../../../shared/host";
 import { type BoxRow, boxRows, engineLabel } from "../boxes-settings";
 import { stripAnsi } from "../lib/ansi";
 import { setUpPhoneAccess } from "../lib/box-actions";
@@ -35,6 +34,7 @@ export const errorText = (e: unknown) =>
 	(e instanceof Error ? e.message : String(e)).replace(IPC_PREFIX, "");
 
 export function statusLine(row: BoxRow, now: number): string {
+	if (row.updating) return "Updating engine…";
 	if (row.state === "connected") return "Connected";
 	if (row.state === "asleep") return "Asleep";
 	if (row.failure === NEEDS_PAIRING) return "Private: this Mac needs pairing";
@@ -52,7 +52,7 @@ export function statusLine(row: BoxRow, now: number): string {
  * read showed a box that was back as "Not connected" until the page was opened again.
  */
 export function useBoxes() {
-	const [connections, setConnections] = useState<ConnectionDTO[] | null>(null);
+	const [connections, setConnections] = useState<HostConnection[] | null>(null);
 	const [held, setHeld] = useState<HostStatus[]>([]);
 	const [failures, setFailures] = useState<Record<string, string>>({});
 	const [canUpdateSsh, setCanUpdateSsh] = useState(false);
@@ -121,7 +121,13 @@ export function useBoxActions(load: () => Promise<void>, confirm: Confirm) {
 		busy,
 		notes,
 		codes,
-		leadBox: leadHome.box,
+		leadBox: leadHome.role?.active === null ? null : leadHome.box,
+		role: leadHome.role,
+		setFallback: (row: BoxRow, enable: boolean) =>
+			act(row.alias, "Updating Lead…", async () => {
+				await window.ateamLead.setFallback(enable ? row.alias : null);
+				return null;
+			}),
 		setCode: (alias: string, code: string) => setCodes((c) => ({ ...c, [alias]: code })),
 
 		connect: (row: BoxRow) =>
@@ -154,10 +160,7 @@ export function useBoxActions(load: () => Promise<void>, confirm: Confirm) {
 			if (!ok) return;
 			await act(row.alias, "Updating…", async () => {
 				const r = await window.ateamHost.updateBox(row.alias);
-				if (r.via === "ssh") return "Updated.";
-				return r.started
-					? "Update started. The box reconnects by itself in a minute or two."
-					: "An update is already running there.";
+				return r.via === "ssh" ? "Updated." : null;
 			});
 		},
 
@@ -204,7 +207,7 @@ export function useBoxActions(load: () => Promise<void>, confirm: Confirm) {
 			if (row) {
 				const ok = await confirm(
 					`Run the Lead on ${row.title}?`,
-					`The desktop's Lead chat becomes ${row.title}'s own Lead, the conversation your phone has when it picks ${row.title} as its Lead box. It sees ${row.title}'s tasks only, uses the Claude account signed in there, and keeps the conversation and its attachments on the box. This Mac's conversation stays as it is, and moving back shows it again.`,
+					`The desktop's Lead chat becomes ${row.title}'s own Lead, the conversation your phone has when it picks ${row.title} as its Lead box. It sees ${row.title}'s tasks, and those on the machines you have linked to it, uses the Claude account signed in there, and keeps the conversation and its attachments on the box. This Mac's conversation stays as it is, and moving back shows it again.`,
 				);
 				if (!ok) return;
 			}
@@ -423,6 +426,16 @@ export function BoxPage({
 		row.state === "connected" &&
 		row.engine === "behind" &&
 		(row.transport === "ws" || canUpdateSsh);
+	if (row.updating || busy === "Updating…") {
+		return (
+			<section className="box-page" aria-label={row.title}>
+				<div className="box-card-title">{row.title}</div>
+				<output className="gh-access-muted">
+					Updating engine… Ateam will reconnect automatically when the engine restarts.
+				</output>
+			</section>
+		);
+	}
 	return (
 		<section className="box-page" aria-label={row.title}>
 			<div className="box-card-head">
@@ -481,7 +494,36 @@ export function BoxPage({
 			) : null}
 			<div className="box-card-section">
 				<div className="box-card-label">Lead</div>
-				{actions.leadBox === row.alias ? (
+				{actions.role ? (
+					<div className="box-lead-row">
+						<span className="gh-access-muted">
+							Main Lead on {actions.role.pair.main}. Fallback Lead on {actions.role.pair.fallback}.{" "}
+							{actions.role.offline
+								? "The main Lead has local control while disconnected."
+								: actions.role.active
+									? `${actions.role.pair[actions.role.active]} is active.`
+									: "Active Lead unknown."}
+						</span>
+						{actions.role.pair.fallback === row.alias && !actions.role.pair.shareHistory && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, true)}
+							>
+								Share main history
+							</Button>
+						)}
+						{actions.role.pair.fallback === row.alias && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, false)}
+							>
+								Remove fallback
+							</Button>
+						)}
+					</div>
+				) : actions.leadBox === row.alias ? (
 					<div className="box-lead-row">
 						<span className="gh-access-muted">
 							The desktop's Lead chat runs here. Your phone shares it when it picks this box as its
@@ -499,11 +541,20 @@ export function BoxPage({
 					<div className="box-lead-row">
 						<span className="gh-access-muted">
 							One Lead conversation with your phone, going on while this Mac sleeps. It sees this
-							box's tasks only.
+							box's tasks, and those on the machines you have linked to it.
 						</span>
 						<Button size="xs" variant="outline" onClick={() => void actions.moveLead(row)}>
 							Run the Lead here
 						</Button>
+						{row.supportsLeadRole && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, true)}
+							>
+								Use as fallback and share main history
+							</Button>
+						)}
 					</div>
 				)}
 			</div>
@@ -520,7 +571,7 @@ export function BoxPage({
 						<div className="box-lead-row">
 							<span className="gh-access-muted">
 								{row.sleeps
-									? "Sleeps when idle, after the idle time in Settings, and wakes when you use it. Waking it from Ateam Go needs your provider's key there."
+									? "Sleeps after the idle time in Settings. Sharing this box’s browser keeps it awake. Waking it from Ateam Go needs your provider's key there."
 									: "Always on: it never sleeps, so nothing needs a key to wake it. It's billed around the clock."}
 							</span>
 							<Button

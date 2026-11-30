@@ -5,7 +5,7 @@ import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
 import { applyAgentQuit } from "../src/pty/agent-quit";
-import { liveAgentIds } from "../src/services";
+import { taskSessionAgents } from "../src/services";
 
 // A pane runs `<agent>; notify AgentExit; exec $SHELL -l`, so the agent can quit
 // while its PTY lives on as a shell. AgentExit is the only word of that ending.
@@ -91,6 +91,6 @@ describe("applyAgentQuit", () => {
 	it("makes the card draw the quit session as the shell it now is", () => {
 		const s = addSession("claude", "a", "idle");
 		applyAgentQuit(db, allLive, s);
-		expect(liveAgentIds(db, allLive, taskId)).toEqual(["shell"]);
+		expect(taskSessionAgents(db, allLive, taskId).agentIds).toEqual(["shell"]);
 	});
 });

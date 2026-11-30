@@ -11,7 +11,7 @@
  * once, so it never trips an MCP tool timeout, and an agent that exited while
  * the user thought it over is resumed with the answer.
  *
- * One question per task: a new ask replaces the pending one. While one is
+ * Questions are shown in filing order on each task. While one is
  * pending the card stays in Needs You, whatever moves it (a Stop, another
  * agent's message waking it, its agent exiting): repo.updateTask holds it there.
  */
@@ -32,11 +32,9 @@ export const MAX_ANSWER = 6000;
 /** How much of the question an answer quotes back. */
 const QUOTE = 300;
 
-/** The patch that ends a question, whoever ends it. */
-export const CLEAR_QUESTION = { question: null } as const;
-
 /** What ask_user hands over: the model's arguments, not yet trusted. */
 export interface AskRequest {
+	callerTerminalId?: string;
 	taskId: string;
 	text: string;
 	/** Labels, or objects with a label and what the agent knows about it. */
@@ -140,27 +138,28 @@ export function applyAskUser(
 	if (!task) return { ok: false, reason: `no task ${req.taskId}` };
 	const verdict = validateAsk(req);
 	if (!verdict.ok) return verdict;
-	let pageId: string | undefined;
-	if (req.page != null) {
-		const page = validatePage({ html: req.page }, titleFrom(verdict.question.text));
-		if (!page.ok) return page;
-		pageId = savePage(db, task.id, page.title, page.html, now, true).id;
-	}
-	repo.updateTask(db, task.id, {
-		question: {
-			id: randomUUID(),
+	const page =
+		req.page == null ? null : validatePage({ html: req.page }, titleFrom(verdict.question.text));
+	if (page && !page.ok) return page;
+	const questionId = randomUUID();
+	const queued = db.transaction((tx) => {
+		const pageId = page ? savePage(tx, task.id, page.title, page.html, now, true).id : undefined;
+		return repo.enqueueTaskQuestion(tx, task.id, {
+			id: questionId,
 			askedAt: now,
+			...(req.callerTerminalId ? { askingTerminalId: req.callerTerminalId } : {}),
 			...verdict.question,
 			...(pageId ? { pageId } : {}),
-		},
-		column: "needs_attention",
-		isUnread: true,
+		});
 	});
 	notify(task.id);
 	return {
 		ok: true,
 		reason:
-			"Asked. The user sees it on the board, in the Lead chat and on their phone. End your turn now and do not ask it again in your reply: their answer arrives as a message starting with [Ateam], and continues this conversation.",
+			(queued
+				? "Queued. The user sees it after this task's earlier questions."
+				: "Asked. The user sees it on the board, in the Lead chat and on their phone.") +
+			` Question ID: ${questionId}. End your turn now. The board answer will come from the user or the Lead and include this ID. Messages from other tasks can arrive first. Keep this decision pending when they do.`,
 	};
 }
 
@@ -171,7 +170,10 @@ export function applyAskUser(
  */
 export function answerQuestion(
 	db: AteamDb,
-	send: (sender: OutsideSender, req: { to: string; body: string }) => SendResult,
+	send: (
+		sender: OutsideSender,
+		req: { to: string; body: string; toTerminalId?: string },
+	) => SendResult,
 	req: {
 		taskId: string;
 		questionId: string;
@@ -189,7 +191,7 @@ export function answerQuestion(
 		throw new Error("That question was already answered or replaced.");
 	if (req.answer == null) {
 		// Dismissed: handled somewhere else, nothing to tell the agent.
-		repo.updateTask(db, task.id, { ...CLEAR_QUESTION, column: "review", isUnread: false });
+		repo.removeTaskQuestion(db, task.id, q.id, { column: "review", isUnread: false });
 		notify(task.id);
 		return;
 	}
@@ -198,16 +200,16 @@ export function answerQuestion(
 	// terminal can answer it, though the card can still be dismissed above.
 	if (q.kind === "permission" || q.kind === "askUserQuestion")
 		throw new Error("That prompt is no longer waiting. Answer it in the task's terminal.");
-	// The agent has its question in its own context: quoting its first line is
-	// enough to say which one, and keeps a long question plus a long answer
-	// under the message cap.
+	// The ID matches the filing receipt even when multiple questions share a heading.
+	// Keep the excerpt short so it fits alongside the answer.
 	const asked = (q.text.split("\n").find((l) => l.trim()) ?? q.text).slice(0, QUOTE);
 	const res = send(req.via === "lead" ? "lead" : "user", {
 		to: task.id,
-		body: `Answer to your ask_user question "${asked}"\n\n${answerText(q, req.answer)}`,
+		...(q.askingTerminalId ? { toTerminalId: q.askingTerminalId } : {}),
+		body: `Answer to your ask_user question "${asked}"\nQuestion ID: ${q.id}\n\n${answerText(q, req.answer)}`,
 	});
 	if (!res.ok) throw new Error(res.reason);
-	repo.updateTask(db, task.id, { ...CLEAR_QUESTION, column: "running", isUnread: false });
+	repo.removeTaskQuestion(db, task.id, q.id, { column: "running", isUnread: false });
 	notify(task.id);
 }
 

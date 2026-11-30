@@ -91,6 +91,7 @@ export interface Connection {
 }
 
 export interface ConnectOptions {
+	browserHost?: (url: string) => Promise<Connection | undefined>;
 	/**
 	 * Fired once when the socket drops on its OWN (network flip, box restart, NAT
 	 * reap) — NOT when the app calls `close()`. The app uses this to auto-reattach
@@ -244,7 +245,18 @@ export async function connect(
 	const native: NativeClientApi = {
 		...mobileNative,
 		browserView: async (taskId) => {
-			const view = (await rpc.call(CH.browserView, [taskId])) as BrowserViewDTO;
+			let view = (await rpc.call(CH.browserView, [taskId, true])) as
+				| BrowserViewDTO
+				| { host: string };
+			if ("host" in view) {
+				const owner = await opts.browserHost?.(view.host);
+				if (!owner?.httpUrl)
+					throw new Error(`Connect this phone to the shared browser host ${view.host} to view it.`);
+				view = (await owner.rpc.call(CH.sharedBrowserView)) as BrowserViewDTO;
+				return {
+					url: browserViewUrl(await owner.httpUrl(view.port), view.password, view.controlToken),
+				};
+			}
 			return { url: browserViewUrl(await httpUrl(view.port), view.password, view.controlToken) };
 		},
 	};

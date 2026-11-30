@@ -509,17 +509,14 @@ input {
 .tasks-head {
 	margin-top: 4px;
 }
-/* icon | name and tags | git glyph or menu | status. The row button spans it
-   as a subgrid, so the menu (the button's sibling, since a button can't hold
-   another) lands in the same column as the glyph inside the button. An empty
-   column takes no room: the gaps are the items' own margins, not grid gaps,
-   so a row with no glyph puts its status right at the edge. */
+/* Task mark | subtitle or loop title | environment and PR | status | menu. */
 .tasknode-row {
 	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	grid-template-columns: auto minmax(0, 1fr) auto auto auto;
 	align-items: center;
 }
 .tasknode {
+	position: relative;
 	grid-column: 1 / -1;
 	grid-row: 1;
 	display: grid;
@@ -536,59 +533,69 @@ input {
 	border-left: 2px solid transparent;
 	border-radius: 0;
 }
+.tasknode.two-line {
+	--metadata-row: 2;
+	grid-template-rows: auto 18px;
+	row-gap: 3px;
+}
 .tasknode > .ticon {
 	grid-column: 1;
+	grid-row: var(--metadata-row, 1);
 	margin-right: 7px;
 }
-.tasknode > .tmain,
 .tasknode > .tname {
 	grid-column: 2;
 }
-.tasknode > .tstate,
-.row-menu {
-	grid-column: 3;
+.tasknode.two-line > .tname {
 	grid-row: 1;
-	justify-self: center;
+	grid-column: 1 / -1;
+	/* The title keeps its width when the actions appear beside both lines. */
+	margin-inline-end: calc(1.25rem + 5px);
+}
+.row-icons {
+	grid-column: 3;
+	grid-row: 2;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
 	margin-left: 7px;
+	color: var(--text-dim);
+}
+.row-commits {
+	color: var(--green);
+}
+.row-commits > :last-child {
+	stroke: var(--red);
 }
 .tasknode > .pill {
 	grid-column: 4;
+	grid-row: var(--metadata-row, 1);
 	margin-left: 7px;
+	margin-block: -2px;
 }
-/* The glyph and the menu swap in place: glyph at rest, menu on hover, while
-   it has focus, and while its dropdown is open (it anchors the dropdown). At
-   rest the menu is zero-width rather than gone, so it takes no room yet stays
-   focusable: display: none would drop the focus Tab hands it, because nothing
-   in the row is focused while focus is in flight. A keyboard-focused row shows
-   it too; a clicked row also keeps focus, hence :focus-visible, or its glyph
-   would stay hidden. */
+/* Reveal the menu in its own column. At rest it takes no space and Tab can reach it. */
 .row-menu {
+	grid-column: 5;
+	grid-row: 1;
+	justify-self: end;
 	width: 0;
-	margin-left: 0;
 	overflow: hidden;
-	/* A dimmed row (paused loop, offline task) has opacity, which lifts its row
-	   button into the positioned paint layer, over this in-flow sibling: the
-	   menu showed but every click hit the row. Positioned, it paints in that
-	   same layer after the button, so it stays on top. */
 	position: relative;
 }
 .tasknode-row:is(:hover, :has(> .tasknode:focus-visible, > .row-menu :focus, [data-state="open"]))
 	> .row-menu {
 	width: auto;
-	margin-left: 7px;
+	margin: 0 6px 0 5px;
 	overflow: visible;
-}
-.tasknode-row:is(:hover, :has(> .tasknode:focus-visible, > .row-menu :focus, [data-state="open"]))
-	.tstate {
-	opacity: 0;
 }
 /* The whole row stays lit while the pointer is on its menu. */
 .tasknode:hover,
-.tasknode-row:hover > .tasknode {
-	background: var(--bg-elev-2);
+.tasknode-row:hover > .tasknode,
+.tasknode.selected {
+	--row-bg: var(--bg-elev-2);
+	background: var(--row-bg);
 }
 .tasknode.selected {
-	background: var(--bg-elev-2);
 	border-left: 2px solid var(--primary);
 }
 .tasknode .ticon {
@@ -601,11 +608,18 @@ input {
 	align-items: center;
 	gap: 4px;
 }
-/* Takes the room the pills leave (basis 0), down to a floor that keeps its first
-   letters on screen while the hover's tags squeeze it. */
+.tasknode > .glyphs,
+.card-context > .glyphs {
+	gap: 0;
+}
+.tasknode > .glyphs > svg + svg,
+.card-context > .glyphs > svg + svg {
+	margin-inline-start: -4px;
+	border-radius: 3px;
+	background: var(--row-bg, var(--bg-elev));
+}
 .tasknode .tname {
-	flex: 1;
-	min-width: 2em;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -964,26 +978,37 @@ input {
 	font-weight: 500;
 	margin-bottom: 4px;
 }
-.card .name .name-text {
-	min-width: 0;
+.card .card-title {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
-/* Tags surface on hover inside the name's line, squeezing the name (which
-   ellipsizes), so a resting card stays quiet and hovering never reflows the
-   board. Zero height because the chip is taller than the name's line box.
-   The right margin keeps them off the agent ring in the corner. */
-.card .card-tags {
-	display: none;
-	flex: none;
-	gap: 3px;
-	height: 0;
-	align-items: center;
-	margin-right: 14px;
-}
-.card:hover .card-tags {
+.card-context {
 	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text-dim);
+}
+.card-context > svg {
+	flex: none;
+}
+.card-context > :last-child {
+	margin-left: auto;
+}
+.card-git {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+.card .work-size {
+	flex-shrink: 1;
+	white-space: normal;
+}
+.card-git:empty,
+.card .meta:has(> .card-git:only-child:empty) {
+	display: none;
 }
 /* The one pill: a short name in a border, filled with a faint tint of that
    same border colour. Neutral by default (task tags, "archived", a Backlog or
@@ -1016,6 +1041,7 @@ input {
 }
 .card .meta {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	margin-top: 8px;
@@ -1044,111 +1070,23 @@ input {
 	color: var(--text);
 	opacity: 1;
 }
-/* Age + agent icon, right-aligned as one group so the icon never lands on top
-   of the age label. */
-.card .meta .meta-end {
-	margin-left: auto;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	opacity: 0.9;
-}
-/* "Something happened here while you were away." White, not the purple accent,
-   to match the selected-card border. */
-.unread {
-	display: inline-block;
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--text);
-	margin-right: 6px;
-	vertical-align: middle;
-}
+.card .card-title.unread-row,
 .tname.unread-row {
 	color: var(--text);
 	font-weight: 600;
 }
-/* Sidebar pills: the status always, in a fixed spot at the row's end; on hover
-   the tags join it on its left (same as the card's). Room goes to the pills
-   first, then the name. A pill is 17.5px against the name's 15px line box, so
-   each is pulled in by 2px top and bottom: it takes horizontal room but never
-   grows the row. */
-.tasknode > .pill {
-	margin-block: -2px;
+.tasknode > .task-subtitle {
+	grid-column: 2;
+	grid-row: 2;
 }
-/* The name and the hover's tags, as one wrapping line clipped to a pill's
-   height: a tag that doesn't fit wraps onto the hidden second line, so tags
-   show whole or not at all. Wrapping counts the name at its 2em floor, so as
-   many tags as fit join the first line, and the name then grows into whatever
-   they leave, which pushes them against the status. A tags box of its own
-   would claim the width of every tag, shown or not, and leave the name a stub
-   beside empty space. The negative margin gives the row back the name's own
-   line box, so the row is exactly as tall as without the clip. */
-.tasknode .tmain {
-	flex: 1;
+.task-subtitle {
 	min-width: 0;
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	column-gap: 3px;
-	height: 18px;
-	margin-block: calc((1lh - 18px) / 2);
 	overflow: hidden;
-}
-/* The first line is a pill tall even when it holds only the name, so the
-   second line starts exactly at the clip. */
-.tasknode .tmain .tname {
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11px;
 	line-height: 18px;
-}
-.tasknode .tname + .row-tag {
-	margin-left: 4px;
-}
-.tasknode-row:not(:hover) .row-tag {
-	display: none;
-}
-.ring {
-	position: absolute;
-	top: 10px;
-	right: 10px;
-	width: 9px;
-	height: 9px;
-	border-radius: 50%;
-}
-.ring.running {
-	background: var(--blue);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 25%, transparent);
-}
-.ring.awaiting_input {
-	background: var(--amber);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 30%, transparent);
-	animation: pulse 1.4s infinite;
-}
-.ring.idle {
-	background: var(--green);
-}
-/* Claims to be running but stopped advancing: hollow, not pulsing, so it reads
-   as "no longer live" rather than "working". */
-.ring.stalled {
-	background: transparent;
-	border: 1.5px solid var(--text-dim);
-}
-@keyframes pulse {
-	0%,
-	100% {
-		opacity: 1;
-	}
-	50% {
-		opacity: 0.4;
-	}
-}
-/* Respect the OS "reduce motion" setting. The pulsing status ring is decoration —
-   the state it signals is already carried by its colour — so it stops dead.
-   Spinners deliberately keep spinning: they are the only signal that work is in
-   flight, and freezing them would read as a hung app. */
-@media (prefers-reduced-motion: reduce) {
-	.ring.awaiting_input {
-		animation: none;
-	}
+	color: var(--text-dim);
 }
 
 /* ---- task panel ---- */
@@ -1203,6 +1141,21 @@ input {
 	line-height: 1.45;
 	color: var(--amber);
 }
+/* A message that did not reach the open task's agent (TaskDTO.undelivered):
+   red when it never will, amber while its agent is held at a prompt. */
+.undelivered-note {
+	margin: 4px 0 6px;
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--red);
+	display: -webkit-box;
+	-webkit-line-clamp: 4;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.undelivered-note.stalled {
+	color: var(--amber);
+}
 /* The open task's branch: the one place it shows, and a click copies it. */
 .branch-line {
 	display: flex;
@@ -1245,6 +1198,23 @@ input {
 }
 .branch-line .branch-base {
 	flex: none;
+	white-space: nowrap;
+}
+/* Where the task runs, ahead of the branch. A long box name gives way first. */
+.branch-line .branch-machine {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 40%;
+	/* The branch button pulls itself 4px left for its hover fill. */
+	margin-right: 4px;
+}
+.branch-machine .machine-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .panel .actions {
@@ -1304,10 +1274,8 @@ input {
 	inset: 0;
 	min-height: 0;
 }
-/* Session tabs: one per live PTY on this task, agents and shells alike, plus the
-   `+` that opens another. Shares the actions row with the git shortcuts, so the
-   tabs are the half that shrinks and scrolls — the shortcuts stay put on the
-   right. `min-width: 0` is what lets this flex child shrink below its content. */
+/* Only the tabs scroll. The new-tab button and toolbar shortcuts sit beside
+   this strip so each keeps its own space when the tabs overflow. */
 .sess-tabs {
 	display: flex;
 	align-items: center;
@@ -1323,23 +1291,6 @@ input {
 }
 .sess-tabs::-webkit-scrollbar {
 	display: none;
-}
-/* The `+` never scrolls away with the tabs — it's how you make the next one.
-   It shows only while the pointer is over the toolbar row (or it has keyboard
-   focus, or its menu is open): a control you reach for, not a permanent tab. */
-.sess-tabs > :last-child {
-	position: sticky;
-	right: 0;
-	flex: none;
-	margin-left: 4px;
-	background: var(--bg);
-	opacity: 0;
-	transition: opacity 0.1s;
-}
-.actions:hover .sess-tabs > :last-child,
-.sess-tabs > :last-child:focus-visible,
-.sess-tabs > [aria-expanded="true"] {
-	opacity: 1;
 }
 /* An editor tab: square, icon + name + close. Only the active one is a surface;
    the rest sit on the row's own background, and it carries a white line along
@@ -2050,12 +2001,23 @@ input {
 	width: 20px;
 	height: 20px;
 }
+/* The task as its sidebar row lists it, so a tile is found by the look of its
+   row: the row's mark, then the name in the row's size and colour (the bar's
+   own text is smaller and dim). With the bar's 6px gap the mark sits the row's
+   7px from the name. */
+.mc .tile .bar .ticon {
+	flex: none;
+	margin-right: 1px;
+	color: var(--text-dim);
+}
 /* The name gives way first, so the size and PR stay readable on a narrow tile. */
-.mc .tile .bar .bar-name {
+.mc .tile .bar .tname {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	font-size: 13px;
+	color: var(--text);
 }
 .mc .tile .bar .bar-pr {
 	flex: none;
@@ -3025,8 +2987,7 @@ input {
 .card.offline {
 	opacity: 0.5;
 }
-.tasknode.offline .tstatus,
-.card.offline .ring {
+.tasknode.offline .tstatus {
 	animation: none;
 }
 .panel .empty .navbtn {
@@ -3583,6 +3544,14 @@ input {
 	justify-content: space-between;
 	gap: 12px;
 }
+/* A long worker or browser host name still shares the existing Settings row. */
+.box-browser-row label {
+	overflow-wrap: anywhere;
+}
+.box-browser-row select {
+	min-width: 0;
+	max-width: 60%;
+}
 /* A box's own proxy (BoxProxy): its address, a form to set it, and two switches. */
 .box-proxy {
 	display: flex;
@@ -3680,6 +3649,8 @@ input {
 
 /* ---- Settings: section nav on the left, rows on the right, search across all ---- */
 .settings {
+	flex: 1;
+	min-width: 0;
 	display: flex;
 	height: 100%;
 	min-height: 0;
@@ -4039,6 +4010,8 @@ input {
    the blocks of a turn, a wider break before each of the user's messages, and
    body text a step up from the app's 13px chrome because this is prose. */
 .lead-thread {
+	border: 0;
+	min-inline-size: 0;
 	max-width: 776px;
 	margin: 0 auto;
 	/* The last message keeps clear of the composer and what waits above it. */
@@ -4048,6 +4021,13 @@ input {
 	gap: 20px;
 	font-size: 14px;
 	line-height: 1.5;
+}
+.lead-box[hidden] {
+	display: none;
+}
+.lead-scroll > .lead-earlier {
+	display: block;
+	margin: 12px auto 0;
 }
 .lead-thread > .lead-user:not(:first-child) {
 	margin-top: 16px;
