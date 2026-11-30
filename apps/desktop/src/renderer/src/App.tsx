@@ -191,6 +191,7 @@ const COLUMNS: { key: KanbanColumn; label: string }[] = [
 	{ key: "merged", label: "Done" },
 ];
 
+const MAX_MC_COUNT = 10;
 // The topbar's Mission Control layout buttons, in the order they sit.
 const MC_LAYOUTS = [
 	["grid", LayoutGrid, "Grid"],
@@ -447,6 +448,23 @@ export function App() {
 		if (!scopeKey) return;
 		localStorage.setItem(`ateam.mcLayout.${viewKey}`, l);
 		setMcLayoutSet((m) => ({ ...m, [viewKey]: l }));
+	};
+	// The count override belongs to the same project as the layout choice.
+	const [mcCounts, setMcCounts] = useState<Record<string, number | null>>({});
+	const countKey = `ateam.mcCount.${viewKey}`;
+	const mcCount = useMemo(() => {
+		if (viewKey in mcCounts) return mcCounts[viewKey];
+		const saved = Number(localStorage.getItem(countKey));
+		return Number.isInteger(saved) && saved >= 1 && saved <= MAX_MC_COUNT ? saved : null;
+	}, [countKey, mcCounts, viewKey]);
+	const [mcFitCount, setMcFitCount] = useState(1);
+	const displayedCount = mcCount ?? mcFitCount;
+	const nextCount = displayedCount >= MAX_MC_COUNT ? 1 : displayedCount + 1;
+	const saveMcCount = (count: number | null) => {
+		if (!scopeKey) return;
+		if (count === null) localStorage.removeItem(countKey);
+		else localStorage.setItem(countKey, String(count));
+		setMcCounts((counts) => ({ ...counts, [viewKey]: count }));
 	};
 	// Bumped by Refresh: discard manual placement and reapply the grid's order.
 	const [mcSyncSeq, setMcSyncSeq] = useState(0);
@@ -1265,6 +1283,7 @@ export function App() {
 	};
 	// The Auto button. The grid fits itself (see MissionControl).
 	const chooseAutoLayout = () => {
+		if (mcGridShown && mcChoice === "auto" && mcCount != null) saveMcCount(null);
 		setMcLayout("auto");
 		goToView("mission");
 	};
@@ -2567,13 +2586,29 @@ export function App() {
 							<button
 								type="button"
 								className={`navbtn icon ${view === "mission" && mcChoice === "auto" ? "active" : ""}`}
-								title="Auto layout follows the sidebar order. Drag a tile to pin its position."
+								title={
+									mcGridShown && mcChoice === "auto" && mcCount != null
+										? "Restore automatic terminals per page"
+										: "Auto layout follows the sidebar order. Drag a tile to pin its position."
+								}
 								aria-label="Mission Control: Auto layout"
 								aria-pressed={view === "mission" && mcChoice === "auto"}
 								onClick={chooseAutoLayout}
 							>
 								<LayoutDashboard size={14} strokeWidth={1.75} />
 							</button>
+							{mcGridShown && mcChoice === "auto" && (
+								<button
+									type="button"
+									className="navbtn icon"
+									title={`Terminals per page: ${displayedCount}. Click for ${nextCount}.`}
+									aria-label={`Terminals per page: ${displayedCount}. Set to ${nextCount}`}
+									disabled={!scopeKey}
+									onClick={() => saveMcCount(nextCount)}
+								>
+									{displayedCount}
+								</button>
+							)}
 							{MC_LAYOUTS.map(([mode, Icon, label]) => (
 								<button
 									key={mode}
@@ -2830,6 +2865,8 @@ export function App() {
 							pins={mcPins}
 							onPinsChange={saveMcPins}
 							layout={mcChoice}
+							autoCount={mcCount}
+							onFitCount={setMcFitCount}
 							syncSeq={mcSyncSeq}
 							onExpand={openFromMission}
 							highlightId={mcHighlightId}
@@ -4994,6 +5031,8 @@ export function MissionControl({
 	pins,
 	onPinsChange,
 	layout,
+	autoCount,
+	onFitCount,
 	syncSeq,
 	onExpand,
 	highlightId,
@@ -5027,6 +5066,8 @@ export function MissionControl({
 	onPinsChange: Dispatch<SetStateAction<McPins>>;
 	/** A fixed layout, or "auto": each page shaped to the grid's own size. */
 	layout: McChoice;
+	autoCount?: number | null;
+	onFitCount?: (count: number) => void;
 	/** Bumped by the Sync button: re-sort the tiles to `order` once. */
 	syncSeq: number;
 	onExpand: (task: TaskDTO, terminalId: string) => void;
@@ -5118,7 +5159,11 @@ export function MissionControl({
 	const [loadedIds, setLoadedIds] = useState<string | null>(null);
 	const loaded = loadedIds !== null;
 	const pageReady = tasksReady && loadedIds === taskIds && (layout !== "auto" || fit !== null);
-	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
+	const fitCount = Math.min(fit?.capacity ?? 1, MAX_MC_COUNT);
+	useLayoutEffect(() => {
+		onFitCount?.(fitCount);
+	}, [fitCount, onFitCount]);
+	const pageSize = layout === "auto" ? (autoCount ?? fitCount) : MC_PAGE_SIZE[layout];
 	const pageCount = Math.max(1, Math.ceil(freshTiles.length / pageSize));
 	// Clamp in-render (sessions can die, the layout can change page size) so a
 	// stale page never shows an empty grid, then sync the state.

@@ -373,6 +373,48 @@ export async function checkProjectSwitching(root: Root) {
 		"session search focuses the matching terminal in the grid",
 	);
 	checks.push("tag filters survive Escape and a session result focuses its exact terminal");
+
+	const auto = document.querySelector<HTMLButtonElement>(
+		'[aria-label="Mission Control: Auto layout"]',
+	)!;
+	const countButton = () =>
+		document.querySelector<HTMLButtonElement>('[aria-label^="Terminals per page:"]');
+	if (countButton()) throw new Error("Fixed layout showed the Auto count");
+	auto.click();
+	await wait(() => document.querySelector('.mc[data-layout="auto"] .tile'), "Auto grid");
+	const count = await wait(countButton, "Auto count");
+	const autoRect = auto.getBoundingClientRect();
+	const countRect = count.getBoundingClientRect();
+	if (
+		auto.nextElementSibling !== count ||
+		countRect.left < autoRect.right ||
+		countRect.width !== autoRect.width ||
+		countRect.height !== autoRect.height
+	) {
+		throw new Error("Auto count must sit to the right at the same size");
+	}
+	const initial = Number(count.textContent);
+	for (let i = 0; i < 10; i++) {
+		const expected = (Number(count.textContent) % 10) + 1;
+		count.click();
+		await wait(() => Number(count.textContent) === expected, `count ${expected}`);
+		if (expected === 1 || expected >= 3) {
+			await wait(() => tiles().length === Math.min(expected, 3), `visible tiles at ${expected}`);
+		}
+	}
+	count.click();
+	const saved = (initial % 10) + 1;
+	await wait(() => Number(count.textContent) === saved, "manual count");
+	split.click();
+	await wait(() => !countButton(), "count hidden in Split");
+	auto.click();
+	await wait(() => Number(countButton()?.textContent) === saved, "saved Auto count");
+	auto.click();
+	await wait(() => Number(countButton()?.textContent) === initial, "automatic sizing restored");
+	checks.push(
+		"Auto count matches its icon, cycles through ten page sizes and restores automatic sizing",
+	);
+
 	await click(".mcmode", "Loops");
 	await wait(() => !tiles().length, "empty grid before missing-tile search");
 	keyDown("f", true);
