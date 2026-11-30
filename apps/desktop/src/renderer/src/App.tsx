@@ -3525,13 +3525,15 @@ function TaskRow({
 					<span className="row-icons">
 						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
 						<TaskRowGitIcons task={t} />
-						{t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0 && (
+						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
+						{((t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0) ||
+							(t.gitStatus?.uncommitted ?? 0) > 0) && (
 							<Diff
 								className="row-commits"
 								size={12}
 								strokeWidth={2.5}
 								role="img"
-								aria-label="Branch has commits and a nonempty diff"
+								aria-label="Branch has changes not on its base"
 							/>
 						)}
 						<TaskMachineIcon machine={machine} />
