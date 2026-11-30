@@ -16,6 +16,8 @@
 // files, held here and uploaded on send to where the message goes (attach.tsx).
 
 import type { AgentDTO, AteamApi, Effort, LeadClient } from "@ateam/protocol";
+import { leadSubmission } from "@ateam/protocol";
+import { randomUUID } from "expo-crypto";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -182,6 +184,7 @@ export function Composer({
 	const [leadAuto, toggleLeadAuto] = useLeadAuto(lead, toLead);
 	// Keep an unfinished Lead message with its machine across automatic switches.
 	const [drafts, setDrafts] = useState<Record<string, { text: string; files: PickedFile[] }>>({});
+	const submissions = useRef(new Map<string, ReturnType<typeof leadSubmission>>());
 	const key = toLead ? `lead:${leadChatKey ?? ""}` : "task";
 	const { text, files } = drafts[key] ?? { text: "", files: [] };
 	const setText = (value: string | ((text: string) => string)) =>
@@ -224,9 +227,20 @@ export function Composer({
 		if (toLead && lead) {
 			setSending(true);
 			try {
-				await lead.send(value, await filesToLead(lead, files));
-				setText("");
-				setFiles([]);
+				const receipt = leadSubmission(
+					submissions.current.get(key),
+					value,
+					files.map((f) => f.uri),
+					randomUUID,
+				);
+				submissions.current.set(key, receipt);
+				await lead.send(value, await filesToLead(lead, files), receipt.id);
+				if (submissions.current.get(key) === receipt) submissions.current.delete(key);
+				setDrafts((all) => {
+					const current = all[key];
+					if (!current || current.text !== text || current.files !== files) return all;
+					return { ...all, [key]: { text: "", files: [] } };
+				});
 				onLeadSent?.(open);
 			} catch (e) {
 				setNote(e instanceof Error ? e.message : String(e));

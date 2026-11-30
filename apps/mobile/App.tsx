@@ -32,6 +32,7 @@ import {
 	type InputValues,
 	type InstallableAgent,
 	inputsAt,
+	LEAD_ROLE,
 	NEEDS_PAIRING,
 	PROTOCOL_VERSION,
 	providerById,
@@ -117,6 +118,7 @@ import {
 import { leadCall, setCallTarget, useLeadCall } from "./src/lead-call";
 import { createLinks, type LinkDeps, type Waker } from "./src/links";
 import { MissionScreen, type MissionViewState } from "./src/MissionScreen";
+import { mainChatClient } from "./src/main-chat";
 import { NativeTerminalScreen, ReconnectingTerminal } from "./src/NativeTerminalScreen";
 import { ProjectBrowser } from "./src/ProjectBrowser";
 import { ProjectSwitcher } from "./src/ProjectSwitcher";
@@ -889,6 +891,11 @@ function Shell({
 	lead,
 	leadLabel,
 	leadNotice,
+	leadControl,
+	leadHistoryToggle,
+	historyVersion,
+	leadReadOnly,
+	mainChat,
 	leadChatKey,
 	leadView,
 	boxVersion,
@@ -969,6 +976,11 @@ function Shell({
 	/** The Lead box, named when the phone holds more than one; else null. */
 	leadLabel: string | null;
 	leadNotice?: string;
+	leadControl?: { label: string; run(): Promise<void> };
+	leadHistoryToggle?: { label: string; run(): void };
+	historyVersion?: string;
+	leadReadOnly?: boolean;
+	mainChat?: ReturnType<typeof mainChatClient> | null;
 	leadChatKey: string | null;
 	/** The Lead box while it is being reached; null once it answers. */
 	leadView: (BoxView & { title: string }) | null;
@@ -1396,6 +1408,11 @@ function Shell({
 							key={leadChatKey ?? "unavailable"}
 							chatKey={leadChatKey ?? ""}
 							notice={leadNotice}
+							control={leadControl}
+							historyToggle={leadHistoryToggle}
+							historyVersion={historyVersion}
+							readOnly={leadReadOnly}
+							mainChat={mainChat}
 							lead={lead}
 							boxLabel={leadLabel}
 							supported={boxSupports("lead", boxVersion)}
@@ -1431,7 +1448,10 @@ function Shell({
 							busy={creating}
 							onSubmit={onCreate}
 							lead={composerLead}
-							leadNotice={leadNotice}
+							leadNotice={
+								leadNotice ??
+								(leadReadOnly ? "Open the Lead chat to view history or take control." : undefined)
+							}
 							leadChatKey={leadChatKey}
 							onLeadSent={onLeadSent}
 							switchFaded={faded}
@@ -1879,7 +1899,35 @@ export default function App() {
 	}, [sshPreview, link]);
 	const openOwner = openTask ? fleet.ownerOf(openTask.id) : null;
 	const defaultBox = demo.current ? DEMO : leadBoxOf(boxes, leadPicked);
-	const shared = useLeadRole(link, links, boxes.map(boxKey), demo.current);
+	const activeTarget = useLeadRole(link, links, boxes.map(boxKey), demo.current);
+	const [viewHistory, setViewHistory] = useState<string | null>(null);
+	const history = activeTarget?.mainHistory;
+	const viewingHistory =
+		!!viewHistory &&
+		viewHistory === activeTarget?.control?.pairId &&
+		leadOpen &&
+		activeTarget.chatKey === JSON.stringify([viewHistory, "fallback"]);
+	const shared = viewingHistory
+		? {
+				...activeTarget,
+				key: history?.key ?? null,
+				label: history?.label ?? "Main conversation",
+				chatKey: JSON.stringify([viewHistory, "main"]),
+				relay: history?.relay,
+				historyVersion: history?.historyVersion,
+				readOnly: true,
+				notice: history ? undefined : "Reconnect the main machine to view its history.",
+				control: undefined,
+			}
+		: activeTarget;
+	useEffect(() => {
+		if (
+			!leadOpen ||
+			!activeTarget?.control ||
+			activeTarget.chatKey !== JSON.stringify([activeTarget.control.pairId, "fallback"])
+		)
+			setViewHistory(null);
+	}, [leadOpen, activeTarget?.chatKey, activeTarget?.control?.pairId]);
 	const leadKey = shared ? shared.key : defaultBox;
 	waitingOn.current = new Set(
 		[
@@ -2893,7 +2941,15 @@ export default function App() {
 	// The Lead: the picked box's own Lead (each box runs one, seeing its tasks only).
 	const leadConn = leadKey ? (link.conn(leadKey) ?? null) : null;
 	const leadVersion = (leadKey ? links[leadKey]?.version : null) ?? PROTOCOL_VERSION;
-	const leadClient = leadConn && boxSupports("lead", leadVersion) ? leadConn.lead : null;
+	const control = shared?.control;
+	const relayId = shared?.relay;
+	const mainChat = useMemo(
+		() => (leadConn && relayId ? mainChatClient(leadConn.rpc, relayId) : null),
+		[leadConn, relayId],
+	);
+	const chatKey = shared?.chatKey ?? leadKey;
+	const leadClient =
+		mainChat ?? (leadConn && boxSupports("lead", leadVersion) ? leadConn.lead : null);
 	// The dot on the header's Lead button (src/lead-badge.ts): the Lead has something
 	// for the user while its chat isn't on screen.
 	const leadOnScreen =
@@ -2906,7 +2962,12 @@ export default function App() {
 		!dotfilesKey &&
 		!githubKey &&
 		!aiKeysKey;
-	const leadOwnBadge = useLeadBadge(leadClient, leadConn ? leadKey : null, leadOnScreen);
+	const leadOwnBadge = useLeadBadge(
+		leadClient,
+		leadConn ? chatKey : null,
+		leadOnScreen,
+		shared?.historyVersion,
+	);
 	// A task's question waits in the chat's "Waiting on you" tray, which the phone
 	// only shows inside the chat: outside it the dot goes amber and a new question
 	// is said once in the snackbar, whose Open leads there.
@@ -2924,7 +2985,10 @@ export default function App() {
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
-	useEffect(() => setCallTarget(leadKey, leadClient, callName), [leadKey, leadClient, callName]);
+	useEffect(
+		() => setCallTarget(chatKey, mainChat || shared?.readOnly ? null : leadClient, callName),
+		[chatKey, mainChat, shared?.readOnly, leadClient, callName],
+	);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
 	// Green only while every box that should be up is: one offline behind a green
@@ -3286,7 +3350,7 @@ export default function App() {
 					setLeadSent(false);
 					setAsked(null);
 				}}
-				composerLead={leadClient ?? undefined}
+				composerLead={shared?.readOnly ? undefined : (leadClient ?? undefined)}
 				onLeadSent={(open) => {
 					if (!open) return setLeadSent(true);
 					// The chat streams the answer; it covers the tabs, so close what covers it.
@@ -3351,7 +3415,32 @@ export default function App() {
 				lead={leadClient}
 				leadLabel={shared?.label ?? (multi && leadKey ? labelOf(leadKey) : null)}
 				leadNotice={shared?.notice}
-				leadChatKey={leadKey}
+				mainChat={mainChat}
+				leadReadOnly={shared?.readOnly}
+				historyVersion={shared?.historyVersion}
+				leadHistoryToggle={
+					viewingHistory || history
+						? {
+								label: viewingHistory ? "Back to fallback chat" : "View main conversation",
+								run: () => setViewHistory(viewingHistory ? null : history!.pairId),
+							}
+						: undefined
+				}
+				leadControl={
+					control && {
+						label: control.label,
+						run: async () => {
+							const conn = link.conn(control.key);
+							if (!conn) throw new Error("Reconnect the fallback to switch the Lead.");
+							await withTimeout(
+								conn.rpc.call(LEAD_ROLE.control, [control.pairId, control.target]),
+								5_000,
+								"the fallback",
+							);
+						},
+					}
+				}
+				leadChatKey={chatKey}
 				leadView={
 					leadOpen && leadKey && !leadConn
 						? {

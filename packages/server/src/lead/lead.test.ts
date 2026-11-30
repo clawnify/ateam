@@ -464,6 +464,23 @@ function answer(p: FakeClaude, subtype: string, response: unknown, error?: strin
 	});
 }
 
+it("accepts a retried submission only once, including after reopening the transcript", () => {
+	const { session, procs, dir } = makeSession();
+	const id = "f96128c0-2590-43cc-915a-4b53dc9603b8";
+	session.send("receipt check", [], id);
+	session.send("receipt check", [], id);
+	expect(procs[0]?.written.filter((w) => w.type === "user")).toHaveLength(1);
+	session.dispose();
+	const reopened = makeSession(dir);
+	try {
+		reopened.session.send("receipt check", [], id);
+		expect(reopened.session.snapshot().items.filter((i) => i.kind === "user")).toHaveLength(1);
+		expect(reopened.procs).toHaveLength(0);
+	} finally {
+		reopened.session.dispose();
+	}
+});
+
 describe("leadToolsMissing", () => {
 	it("says nothing when Ateam's server connected, is still pending, or Claude listed no servers", () => {
 		expect(leadToolsMissing([{ name: "ateam_lead", status: "connected" }])).toBeNull();

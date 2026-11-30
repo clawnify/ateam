@@ -67,7 +67,7 @@ export interface Lead {
 	working(): boolean;
 	/** The user's message; `paths` are files attached in this chat. Starts the
 	 *  agent on first use. */
-	send(text: string, paths?: string[]): void;
+	send(text: string, paths?: string[], submissionId?: string): void;
 	/** A file with no path on the Lead's machine: a pasted screenshot, a photo. */
 	attachBytes(name: string, data: Uint8Array): LeadFile;
 	interrupt(): void;
@@ -219,10 +219,10 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		snapshot: (tail) => lead.snapshot(tail),
 		older: (beforeId, limit) => lead.older(String(beforeId), limit),
 		working: () => lead.working(),
-		send(text, paths) {
+		send(text, paths, submissionId) {
 			const files = paths?.length ? attachments.resolve(paths.map(String)) : [];
 			if (typeof files === "string") fail(files);
-			else lead.send(String(text), files);
+			else lead.send(String(text), files, submissionId);
 		},
 		attachBytes: (name, data) => attachments.addBytes(String(name), data),
 		interrupt: () => lead.interrupt(),

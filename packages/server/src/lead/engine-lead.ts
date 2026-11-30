@@ -163,7 +163,15 @@ export function engineLead(
 			// (the phone reads a snapshot on its own when it opens the chat, and on
 			// every connect for the dot on its button).
 			const l = await lead();
-			if (method === LEAD_CH.send || method === LEAD_CH.callStart) {
+			if (
+				method === LEAD_CH.send ||
+				method === LEAD_CH.callStart ||
+				method === LEAD_CH.reply ||
+				method === LEAD_CH.answer ||
+				method === LEAD_CH.permission ||
+				method === LEAD_CH.reset ||
+				method === LEAD_CH.react
+			) {
 				const role = await opts.role?.();
 				if (
 					role &&
@@ -190,7 +198,11 @@ export function engineLead(
 				}
 				case LEAD_CH.send: {
 					const paths = Array.isArray(args[1]) ? args[1].map(String) : [];
-					return l.send(str(args[0] ?? "", "The message"), paths);
+					return l.send(
+						str(args[0] ?? "", "The message"),
+						paths,
+						args[2] === undefined ? undefined : str(args[2], "The submission ID"),
+					);
 				}
 				case LEAD_CH.interrupt:
 					return l.interrupt();

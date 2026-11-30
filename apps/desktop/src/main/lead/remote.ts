@@ -86,7 +86,7 @@ export interface RemoteLead {
 	canCall(): boolean;
 	snapshot(tail?: number): Promise<LeadSnapshot>;
 	older(beforeId: string, limit: number): Promise<{ items: LeadItem[]; more: boolean }>;
-	send(text: string, paths?: string[]): Promise<void>;
+	send(text: string, paths?: string[], submissionId?: string): Promise<void>;
 	/** Files on this Mac, sent to the box's Lead. */
 	addPaths(paths: string[]): Promise<LeadAttachResult>;
 	attachBytes(name: string, data: Uint8Array): Promise<LeadFile>;
@@ -194,8 +194,8 @@ export function remoteLead(deps: RemoteLeadDeps): RemoteLead {
 		async older(beforeId, limit) {
 			return (await live()).older(beforeId, limit);
 		},
-		async send(text, paths) {
-			await (await live()).send(text, paths ?? []);
+		async send(text, paths, submissionId) {
+			await (await live()).send(text, paths ?? [], submissionId);
 		},
 		async addPaths(paths) {
 			const result: LeadAttachResult = { files: [], failed: [] };
