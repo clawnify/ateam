@@ -27,6 +27,7 @@ import {
 	type ClientTransport,
 	createRpcClient,
 	pairingClient,
+	type RemoteSenderDTO,
 	type RpcClient,
 	type SystemInfo,
 	type TaskDTO,
@@ -365,7 +366,7 @@ export class BoxLinks implements PeerRelay {
 			to: string;
 			body: string;
 			hop: number;
-			from: { taskId: string; name: string; agent: string; lead?: boolean };
+			from: Omit<RemoteSenderDTO, "box">;
 		},
 	): Promise<SendResult> {
 		const l = this.all().find((x) => x.stored.name === box);

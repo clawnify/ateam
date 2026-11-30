@@ -18,6 +18,7 @@ import type {
 	MergeStrategy,
 	PtyDataEvent,
 	PtyExitEvent,
+	RemoteSenderDTO,
 	TaskDTO,
 } from "@ateam/protocol";
 import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
@@ -40,6 +41,7 @@ import { LoopRunner } from "./loops/runner";
 import { MergeQueue } from "./merge-queue";
 import {
 	capPeers,
+	peerAddress,
 	PEER_SEARCH_LIMIT,
 	type PeerSearch,
 	type PeerView,
@@ -118,7 +120,7 @@ export interface PeerRelay {
 			to: string;
 			body: string;
 			hop: number;
-			from: { taskId: string; name: string; agent: string };
+			from: Omit<RemoteSenderDTO, "box">;
 		},
 	): Promise<SendResult>;
 }
@@ -418,9 +420,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		sendMessage: async (req) => {
 			const relay = opts.peerRelay;
-			if (!relay?.active() || !peers.missing(req.to)) return peers.send(req);
+			const address = peerAddress(req.to);
+			if (!relay?.active() || !peers.missing(address.task)) return peers.send(req);
 			// No such task here: the linked box that has it takes the message.
-			const found = await relay.find(req.to.trim());
+			const found = await relay.find(address.task);
 			if (found.box === null) return { ok: false, reason: found.reason };
 			const out = peers.outgoing({
 				fromTerminalId: req.fromTerminalId,
@@ -429,7 +432,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			});
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {
-				to: found.taskId,
+				to: address.terminalId ? req.to.trim() : found.taskId,
 				body: out.body,
 				hop: out.hop,
 				from: out.from,
@@ -523,7 +526,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// this is refused (ResumeInFlightError): the batch stays pending, and
 			// the new tab's listener takes it once it is up (the sweep, for an
 			// agent without one).
-			const last = repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
+			const last =
+				opts?.session ?? repo.listSessionsByTask(db, task.id).find((s) => s.agentId !== "shell");
 			const agentId =
 				last?.agentId ?? task.agentId ?? readSettings().settings.engine.defaultAgentId;
 			// `fresh`: that conversation would not reopen, so a new one stands in

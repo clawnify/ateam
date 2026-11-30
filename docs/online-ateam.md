@@ -548,7 +548,10 @@ every box this Mac holds to every other one:
 
 - **Agents on one box reach the tasks on the others.** `list_peers` lists them too, each
   with the box it is on, and `send_message` to one of them goes across. The agent there
-  reads who sent it and from which box, and its reply comes straight back.
+  sees the sending task and box. When both engines support tab replies, the message
+  also names the sending tab and gives a reply address. Copying that address into
+  `send_message` reaches the same conversation even if its tab number changes.
+  An older engine can provide a task-wide reply address.
 - **A Lead that runs on a box sees them all:** its board covers every linked box, and it
   can message their tasks. There its message is weighed as a colleague's request, not
   as your own words, and it can't answer an agent's question for you: answer those from
