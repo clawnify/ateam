@@ -94,6 +94,7 @@ export async function checkProjectSwitching(root: Root) {
 		},
 	});
 	Object.assign(window, {
+		ateamPins: { read: async () => ({ tasks: [], grids: {} }), onChange: subscribe },
 		ateamWindow: { isFullScreen: () => false, onFullScreen: subscribe },
 		ateamHost: {
 			...window.ateamHost,

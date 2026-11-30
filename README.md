@@ -311,7 +311,8 @@ window resizes, so deleting a task closes its gap. On desktop, click the number
 beside Auto to cycle through 1 to 10 terminals per page for the current project.
 Click Auto again to restore automatic sizing. Each tile's +N -N opens its changes
 and diffs in place of its terminal),
-collapsible sidebar rail, image drag-drop & paste into
+task pinning from either desktop task menu (Auto layout also pins a task when you drag its tile, and
+unpinning releases its saved positions across project views), collapsible sidebar rail, image drag-drop & paste into
 agent terminals, skills on each agent terminal's toolbar (a menu of every skill
 that agent can invoke, read from its own skill folders on the machine it runs
 on, plus pinned buttons seeded from the ones you type most, each marked with how

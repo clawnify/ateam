@@ -104,6 +104,24 @@ test("no grouping is one group with the list as it came", () => {
 	expect(groupTasks(list, "none", ctx)).toEqual([{ key: "all", label: "", tasks: list }]);
 });
 
+test("visible pins lead every grouping in sort order and unpinning restores their place", () => {
+	const list = [task("a"), task("b", { column: "review" }), task("c"), task("d")];
+	const pins = new Set(["d", "b", "filtered-out"]);
+	for (const grouping of ["none", "status", "machine", "updated", "project"] as const) {
+		const groups = groupTasks(list, grouping, ctx, pins);
+		expect(groups[0]).toEqual({ key: "pinned", label: "Pinned", tasks: [list[1], list[3]] });
+		expect(ids(groups.slice(1).flatMap((g) => g.tasks))).toEqual(["a", "c"]);
+	}
+	pins.delete("b");
+	expect(groupTasks(list, "status", ctx, pins).map((g) => [g.key, ids(g.tasks)])).toEqual([
+		["pinned", ["d"]],
+		["status:review", ["b"]],
+		["status:todo", ["a", "c"]],
+	]);
+	expect(groupTasks([task("d")], "none", ctx, pins)).toHaveLength(1);
+	expect(groupTasks([task("a")], "none", ctx, pins)[0].key).toBe("all");
+});
+
 test("status groups follow the sidebar's status order, skip empty ones and keep the order inside", () => {
 	const list = [
 		task("t1", { column: "todo" }),

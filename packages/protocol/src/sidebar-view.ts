@@ -176,7 +176,7 @@ export function updatedBucket(at: number | null | undefined, now: number): Updat
 /**
  * Split the list into groups, keeping each task's place in the list's order
  * (so the ordering applies inside every group). Empty groups are left out.
- * With no grouping it is one group holding everything.
+ * Visible pins form their own leading group, even when grouping is off.
  */
 export function groupTasks(
 	tasks: TaskDTO[],
@@ -189,7 +189,18 @@ export function groupTasks(
 		/** The repo card a task is in (key and name), for the Project grouping. */
 		projectOf?: (t: TaskDTO) => { key: string; name: string };
 	},
+	pinnedIds?: ReadonlySet<string>,
 ): TaskGroup[] {
+	if (pinnedIds?.size) {
+		const pinned = tasks.filter((t) => pinnedIds.has(t.id));
+		if (pinned.length) {
+			const rest = tasks.filter((t) => !pinnedIds.has(t.id));
+			return [
+				{ key: "pinned", label: "Pinned", tasks: pinned },
+				...(rest.length ? groupTasks(rest, grouping, ctx) : []),
+			];
+		}
+	}
 	const by = <K>(keyOf: (t: TaskDTO) => K, order: K[], prefix: string, label: (k: K) => string) =>
 		order.flatMap((k) => {
 			const inGroup = tasks.filter((t) => keyOf(t) === k);
