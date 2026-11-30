@@ -861,6 +861,8 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		[CH.sharedBrowserView]: async () => openBrowserView(services.userDataDir),
 		[CH.browserView]: async (taskId: string, resolveHost?: boolean) => {
 			const task = requireTask(services, taskId);
+			if (task.browserHost?.startsWith("mac:"))
+				throw new Error("This task uses Chrome on its paired Mac. Open Chrome on that Mac to view its tabs.");
 			if (task.browserHost && resolveHost === true) return { host: task.browserHost };
 			if (task.browserHost)
 				throw new Error(

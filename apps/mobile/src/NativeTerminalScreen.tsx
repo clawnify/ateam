@@ -98,7 +98,7 @@ export function NativeTerminalScreen({
 			autoFocus={autoFocus}
 			// The browser belongs to the box, so only a task that drove it gets it.
 			browserHost={task.browserHost ?? undefined}
-			browserTaskId={task.browserUsedAt != null ? task.id : undefined}
+			browserTaskId={task.browserUsedAt != null && !task.browserHost?.startsWith("mac:") ? task.id : undefined}
 			strip={
 				<TerminalStrip
 					task={task}

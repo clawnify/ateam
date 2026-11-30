@@ -185,6 +185,8 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	const links = new BoxLinks({
 		dataDir: DATA_DIR,
 		browserAllowed: () => pairing.store.locked(),
+		pairedMac: (id) =>
+			pairing.store.status(null).devices.some((d) => d.id === id && d.kind === "desktop"),
 		log: (line) => console.log(line),
 	});
 	boxLinks = links;

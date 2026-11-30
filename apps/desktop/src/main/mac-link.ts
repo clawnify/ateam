@@ -10,7 +10,14 @@
 // Only boxes on v40 join, in both directions at once: an older one would take a
 // Mac task's message and have no way to answer it.
 
-import { boxSupports, linksClient, withTimeout } from "@ateam/protocol";
+import {
+	CH,
+	boxSupports,
+	linksClient,
+	withTimeout,
+	type SessionDTO,
+	type TaskDTO,
+} from "@ateam/protocol";
 import {
 	type BoxLinks,
 	createDispatcher,
@@ -21,6 +28,7 @@ import {
 	updateSettings,
 } from "@ateam/server";
 import type { MacLinkStatusDTO } from "../shared/host";
+import type { BrowserCaller, MacBrowser } from "./mac-browser";
 import type { BoxLink, Host } from "./host";
 
 /** How long a box may take to reach back and take the offer. */
@@ -35,24 +43,49 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export interface MacLink {
 	status(): MacLinkStatusDTO;
+	selectBrowser(alias: string, on: boolean): Promise<MacLinkStatusDTO>;
 	/** Turn it on or off, on every box held: answers once each has gone one way or the other. */
 	set(on: boolean): Promise<MacLinkStatusDTO>;
 	dispose(): void;
 }
 
+async function liveTaskName(link: BoxLink, { taskId, terminalId }: BrowserCaller) {
+	const [task, sessions] = await withTimeout(
+		Promise.all([
+			link.rpc.call(CH.tasksGet, [taskId]) as Promise<TaskDTO>,
+			link.rpc.call(CH.ptyListForTask, [taskId]) as Promise<SessionDTO[]>,
+		]),
+		OFFER_TIMEOUT_MS,
+		"the task session",
+	);
+	if (
+		task.id !== taskId ||
+		!sessions.some(
+			(s) =>
+				s.taskId === taskId &&
+				s.terminalId === terminalId &&
+				s.agentId !== "shell" &&
+				s.status !== "stopped",
+		)
+	)
+		throw new Error("This task session has ended.");
+	return task.name;
+}
+
 /** `name` is what this Mac is called on the boxes (host.ts macLabel). Free of
  *  Electron, so a script can run it against a real box (wiki, testing/box-e2e). */
 export function startMacLink(
-	host: Pick<Host, "boxLink" | "heldBoxes" | "onBoxChange">,
+	host: Pick<Host, "boxLink" | "heldBoxes" | "onBoxChange"> & Partial<Pick<Host, "onLocked">>,
 	engine: Engine,
 	links: BoxLinks,
 	name: string,
 	log: (line: string) => void = () => {},
+	browser?: MacBrowser,
 ): MacLink {
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
 	const limiter = new LinkLimiter();
-	const joined = new Map<string, { link: BoxLink; leave(): void }>();
+	const joined = new Map<string, { link: BoxLink; browserSelected?: boolean; leave(): void }>();
 	// Every box attached since this was turned on, held or not, to drop them all.
 	const attached = new Set<string>();
 	const joining = new Map<string, Promise<void>>();
@@ -83,16 +116,40 @@ export function startMacLink(
 		}
 		// Serving first: the box says hello back down the connection before it
 		// takes the offer.
+		const active = () =>
+			on() && host.boxLink(alias) === link && joined.get(alias)?.browserSelected === true;
+		const endSession = (event: unknown) => {
+			const id = (event as { terminalId?: string })?.terminalId;
+			if (id) browser?.end(alias, id);
+		};
+		const exit = link.rpc.on("ptyExit", endSession);
+		const quit = link.rpc.on("agentQuit", endSession);
 		const stopServing = serveRpc(engine, dispatcher, link.back, [], {
-			link: { name: alias, limiter },
+			link: {
+				name: alias,
+				limiter,
+				browserCall:
+					browser &&
+					((identity, body) =>
+						browser.call(alias, identity, body, (caller) => liveTaskName(link, caller), active)),
+			},
 		});
 		const stop = () => {
+			exit();
+			quit();
+			browser?.end(alias);
 			stopServing();
 			// serveRpc keeps answering until its connection ends: take the reader away.
 			link.back.onFrame(() => {});
 		};
+		let browserSelected: boolean | undefined;
 		try {
-			await withTimeout(linksClient(link.rpc).offer(name), OFFER_TIMEOUT_MS, "the box");
+			const offered = (await withTimeout(
+				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser }]),
+				OFFER_TIMEOUT_MS,
+				"the box",
+			)) as { browserSelected?: boolean } | undefined;
+			browserSelected = offered?.browserSelected;
 		} catch (e) {
 			stop();
 			problems.set(alias, message(e));
@@ -109,6 +166,7 @@ export function startMacLink(
 		attached.add(alias);
 		joined.set(alias, {
 			link,
+			browserSelected,
 			leave: () => {
 				stop();
 				detach();
@@ -140,6 +198,7 @@ export function startMacLink(
 		boxes: host.heldBoxes().map((alias) => ({
 			alias,
 			linked: joined.has(alias),
+			browserSelected: joined.get(alias)?.browserSelected,
 			...(problems.has(alias) ? { problem: problems.get(alias) } : {}),
 		})),
 	});
@@ -157,10 +216,32 @@ export function startMacLink(
 			attached.delete(alias);
 		}
 	});
+	const offLocked = host.onLocked?.((alias) => {
+		if (!on()) return;
+		// The offer made while the box was open carried no desktop identity.
+		leave(alias);
+		void join(alias);
+	});
 	if (on()) void joinAll();
 
 	return {
 		status,
+		async selectBrowser(alias, want) {
+			const j = joined.get(alias);
+			if (!j || typeof j.browserSelected !== "boolean")
+				throw new Error("Update and pair this box first.");
+			if (!want) {
+				j.browserSelected = false;
+				browser?.end(alias);
+			}
+			const selected = await withTimeout(
+				j.link.rpc.call(CH.macBrowserSelect, [want]),
+				OFFER_TIMEOUT_MS,
+				"the box",
+			);
+			j.browserSelected = selected === true;
+			return status();
+		},
 		async set(want) {
 			updateSettings({ client: { macLink: want } });
 			await (want ? joinAll() : leaveAll());
@@ -168,6 +249,7 @@ export function startMacLink(
 		},
 		dispose() {
 			offBox();
+			offLocked?.();
 			for (const alias of [...joined.keys()]) leave(alias);
 		},
 	};
