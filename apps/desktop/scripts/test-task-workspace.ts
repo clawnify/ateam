@@ -3,6 +3,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rendererAlias } from "./renderer-alias";
 
 const dir = await mkdtemp(join(tmpdir(), "ateam-task-workspace-"));
 try {
@@ -10,19 +11,7 @@ try {
 		entrypoints: [join(import.meta.dir, "task-workspace.fixture.tsx")],
 		outdir: dir,
 		target: "browser",
-		plugins: [
-			{
-				name: "renderer-alias",
-				setup(builder) {
-					builder.onResolve({ filter: /^@\// }, ({ path }) => ({
-						path: Bun.resolveSync(
-							join(import.meta.dir, "../src/renderer/src", path.slice(2)),
-							import.meta.dir,
-						),
-					}));
-				},
-			},
-		],
+		plugins: [rendererAlias],
 	});
 	if (!build.success) throw new AggregateError(build.logs, "Fixture build failed");
 	await Bun.write(
