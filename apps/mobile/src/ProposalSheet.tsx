@@ -3,7 +3,7 @@
 // the desktop opens. Nothing starts until Start. Auto mode stays off even when
 // the Lead suggested it: the Lead acts on text it read from tasks and the web,
 // so only the user switches it on (the desktop's rule, Proposals in the wiki).
-import type { AgentDTO, LeadItem } from "@ateam/protocol";
+import type { AgentDTO, AteamApi, Effort, LeadItem } from "@ateam/protocol";
 import { useState } from "react";
 import {
 	KeyboardAvoidingView,
@@ -17,6 +17,8 @@ import {
 	View,
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
+import { EffortPicker } from "./EffortPicker";
+import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { C, CONTENT_MAX } from "./theme";
 
 export type ProposalItem = Extract<LeadItem, { kind: "proposal" }>;
@@ -26,6 +28,7 @@ export interface ProposalStart {
 	name: string;
 	prompt: string;
 	agentId: string;
+	effort?: Effort;
 	yolo: boolean;
 	/** Files attached in the Lead's chat: already on this box, in its folder. */
 	files: string[];
@@ -33,27 +36,31 @@ export interface ProposalStart {
 
 export function ProposalSheet({
 	item,
+	api,
 	agents,
+	preferences,
 	onClose,
 	onStart,
 }: {
 	item: ProposalItem;
+	api: AteamApi;
 	agents: AgentDTO[];
+	preferences: TaskPreferences;
 	onClose: () => void;
 	/** Rejects with words for the user when the task can't be started. */
 	onStart: (input: ProposalStart) => Promise<void>;
 }) {
 	const p = item.proposal;
-	const pickable = agents.length
-		? agents
-		: [{ id: "claude", label: "Claude Code", available: true } as AgentDTO];
-	const first = pickable.find((a) => a.available)?.id ?? pickable[0]?.id ?? "claude";
 	const [name, setName] = useState(p.name);
 	const [prompt, setPrompt] = useState(p.prompt);
-	const [agentId, setAgentId] = useState(
-		p.agentId && pickable.some((a) => a.id === p.agentId && a.available) ? p.agentId : first,
+	const [pickedAgent, setPickedAgent] = useState(p.agentId);
+	const { options: pickable, current } = taskAgentOptions(
+		agents,
+		pickedAgent ?? preferences.agentId,
 	);
+	const agentId = current.id;
 	const [yolo, setYolo] = useState(false);
+	const [effort, setEffort] = useState<Effort | null>(null);
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const files = item.files ?? [];
@@ -69,6 +76,7 @@ export function ProposalSheet({
 				name: name.trim() || p.name,
 				prompt: prompt.trim(),
 				agentId,
+				effort: effort ?? undefined,
 				yolo,
 				files,
 			});
@@ -117,7 +125,10 @@ export function ProposalSheet({
 									<Pressable
 										key={a.id}
 										style={[styles.agent, on && styles.agentOn, !a.available && styles.off]}
-										onPress={() => setAgentId(a.id)}
+										onPress={() => {
+											setPickedAgent(a.id);
+											preferences.pickAgent(a.id);
+										}}
 										disabled={!a.available}
 										accessibilityRole="radio"
 										accessibilityState={{ selected: on, disabled: !a.available }}
@@ -128,10 +139,20 @@ export function ProposalSheet({
 								);
 							})}
 						</View>
+						<EffortPicker
+							api={api}
+							projectId={item.projectId}
+							agentId={agentId}
+							value={effort}
+							onChange={setEffort}
+						/>
 						<Text style={styles.label}>MODE</Text>
 						<Pressable
 							style={[styles.agent, styles.mode, yolo && styles.auto]}
-							onPress={() => setYolo((v) => !v)}
+							onPress={() => {
+								setYolo(!yolo);
+								preferences.setAuto(!yolo);
+							}}
 							accessibilityRole="switch"
 							accessibilityState={{ checked: yolo }}
 						>

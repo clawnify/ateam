@@ -1,4 +1,5 @@
 import { ChevronRight } from "lucide-react";
+import type { MacLinkStatusDTO } from "../../../shared/host";
 import { useState } from "react";
 import { boxesNeedingYou, engineLabel } from "../boxes-settings";
 import { addTailscaleBox, installBox } from "../lib/box-actions";
@@ -7,6 +8,7 @@ import { BoxPage, BoxSetupPage, statusLine, useBoxActions, useBoxes } from "./Bo
 import { CrossBox } from "./CrossBox";
 import { DotfilesDefault } from "./Dotfiles";
 import { EnvironmentPicker } from "./EnvironmentPicker";
+import { MacLink } from "./MacLink";
 import { PhonePairingPage } from "./PhonePairing";
 import {
 	Breadcrumb,
@@ -27,7 +29,8 @@ const PHONE_PAGE = "\0phone";
 // (BoxPage.tsx): what's left to set it up, its Lead, its Access and its GitHub. A box
 // added here opens its page when it's ready. Here too the desktop's Lead chat is moved
 // onto a box (client.leadBox, on the box's page), as the phone picks its Lead box in its
-// own Boxes, and the boxes are let reach each other (client.crossBox, CrossBox.tsx).
+// own Boxes, the boxes are let reach each other (client.crossBox, CrossBox.tsx), and
+// this Mac's tasks join them (client.macLink, MacLink.tsx).
 // It heads its own section: the list has the section's title and what it's for, a box's
 // page has crumbs back to the list in their place.
 export function BoxesSettings({ title, intro }: { title: string; intro?: string }) {
@@ -36,6 +39,7 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 	const actions = useBoxActions(load, confirm);
 	// The box whose page is open; null shows the list, PHONE_PAGE Pair your iPhone.
 	const [page, setPage] = useState<string | null>(null);
+	const [mac, setMac] = useState<MacLinkStatusDTO | null>(null);
 	const setups = useSetups();
 
 	const heading = (
@@ -146,7 +150,8 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 						/>
 					</span>
 				</div>
-				{rows.length > 1 ? <CrossBox confirm={confirm} /> : null}
+				<CrossBox confirm={confirm} canEnable={rows.length > 1} mac={mac} setMac={setMac} />
+				{rows.length > 0 ? <MacLink confirm={confirm} status={mac} setStatus={setMac} /> : null}
 				{rows.length + pending.length > 0 ? (
 					<ul className="box-list">
 						{pending.map((s) => (
@@ -184,10 +189,14 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 											<span className={`box-card-state ${row.state}`}>
 												{actions.busy[row.alias] ?? statusLine(row, Date.now())}
 											</span>
-											{" · "}
-											<span className={row.engine === "behind" ? "box-card-behind" : undefined}>
-												{engineLabel(row)}
-											</span>
+											{!row.updating && (
+												<>
+													{" · "}
+													<span className={row.engine === "behind" ? "box-card-behind" : undefined}>
+														{engineLabel(row)}
+													</span>
+												</>
+											)}
 										</span>
 									</span>
 									<ChevronRight size={16} strokeWidth={1.75} className="box-row-chevron" />

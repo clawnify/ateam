@@ -15,6 +15,9 @@ import {
 	type LeadThread,
 	type LeadThreadEntry,
 	type LeadToolItem,
+	leadControlTarget,
+	leadSubmission,
+	mergeLeadTail,
 	leadToolResult,
 	leadToolStep,
 	leadToolTask,
@@ -1141,11 +1144,15 @@ function Thinking() {
 /** What the user has typed and not sent. Outlives the component, because the
  *  chat moves between the Lead tab and the sidebar by unmounting one and
  *  mounting the other, and hiding the sidebar unmounts it too. */
-let unsent = "";
-/** The files attached to that draft, kept the same way. */
-let unsentFiles: LeadFile[] = [];
-/** The tasks picked into that draft with "@", kept the same way. */
-let unsentRefs: DraftRef[] = [];
+const drafts = new Map<
+	string | null,
+	{
+		text: string;
+		files: LeadFile[];
+		refs: DraftRef[];
+		submission?: ReturnType<typeof leadSubmission>;
+	}
+>();
 // Proposals whose dialog already opened by itself: each does once, as it
 // arrives while the chat is on screen (kept across the tab and the sidebar).
 const autoOpened = new Set<string>();
@@ -1209,7 +1216,14 @@ export function LeadChat({
 	/** The sidebar's way to the full-width chat, the Lead tab. */
 	onExpand?: () => void;
 }) {
-	const [snap, setSnap] = useState<LeadSnapshot>(EMPTY);
+	const [activeSnap, setSnap] = useState<LeadSnapshot>(EMPTY);
+	const role = home.role;
+	const [viewPair, setViewPair] = useState<string | null>(null);
+	const viewingMain = !!role && role.active === "fallback" && viewPair === role.pair.id;
+	const [history, setHistory] = useState<LeadSnapshot>(EMPTY);
+	const snap = viewingMain ? history : activeSnap;
+	const readOnly = viewingMain || role?.active === null;
+	const pairId = viewingMain ? role.pair.id : null;
 	const call = useLeadCall();
 	// A call's voice session is opened with this Mac's OpenAI key (main/lead/call.ts),
 	// whichever machine the chat lives on. Without one, go where it is added
@@ -1239,14 +1253,19 @@ export function LeadChat({
 		[home.box, tasks, onLeadBox],
 	);
 	useEffect(() => leadCall.answerWith(answerTask), [answerTask]);
-	const [text, setTextState] = useState(() => unsent);
+	const [draft] = useState(() => {
+		const saved = drafts.get(home.box) ?? { text: "", files: [], refs: [] };
+		drafts.set(home.box, saved);
+		return saved;
+	});
+	const [text, setTextState] = useState(draft.text);
 	const setText = (value: string) => {
-		unsent = value;
+		draft.text = value;
 		setTextState(value);
 	};
-	const [refs, setRefsState] = useState<DraftRef[]>(() => unsentRefs);
+	const [refs, setRefsState] = useState<DraftRef[]>(() => draft.refs);
 	const setRefs = (value: DraftRef[]) => {
-		unsentRefs = value;
+		draft.refs = value;
 		setRefsState(value);
 	};
 	const projectName = useMemo(() => {
@@ -1262,17 +1281,16 @@ export function LeadChat({
 		[tasks, onOpenTask],
 	);
 	// Attached to the next message; already copied into the Lead's folder.
-	const [files, setFilesState] = useState<LeadFile[]>(() => unsentFiles);
-	const setFiles = (update: (cur: LeadFile[]) => LeadFile[]) =>
-		setFilesState((cur) => {
-			unsentFiles = update(cur);
-			return unsentFiles;
-		});
+	const [files, setFilesState] = useState<LeadFile[]>(() => draft.files);
+	const setFiles = (update: (cur: LeadFile[]) => LeadFile[]) => {
+		draft.files = update(draft.files);
+		setFilesState(draft.files);
+	};
 	// Why an attach or a send didn't go through, under the composer.
 	const [attachNote, setAttachNote] = useState<string | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const scroller = useRef<HTMLDivElement>(null);
-	const thread = useRef<HTMLDivElement>(null);
+	const thread = useRef<HTMLFieldSetElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	// Follow the conversation only while the user is at the bottom of it.
 	const pinned = useRef(true);
@@ -1312,17 +1330,42 @@ export function LeadChat({
 			live = false;
 		};
 	}, [home.box]);
+	useEffect(() => {
+		setHistory(EMPTY);
+		setAttachNote(null);
+	}, [pairId]);
+	const historyVersion = role?.historyVersion;
+	useEffect(() => {
+		if (!pairId) return;
+		let live = true;
+		void window.ateamLead.mainHistory(pairId, { op: "snapshot", count: PAGE }).then(
+			({ snapshot }) => {
+				if (live) {
+					setAttachNote(null);
+					setHistory((prev) => mergeLeadTail(prev, snapshot));
+				}
+			},
+			(e) => {
+				if (live) setAttachNote(cleanError(e));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [pairId, historyVersion]);
 	const [paging, setPaging] = useState(false);
 	const showEarlier = () => {
 		const first = snap.items[0];
 		if (!first || paging) return;
 		setPaging(true);
 		pinned.current = false;
-		void window.ateamLead
-			.older(first.id, PAGE)
+		const page = pairId
+			? window.ateamLead.mainHistory(pairId, { op: "older", before: first.id, count: PAGE })
+			: window.ateamLead.older(first.id, PAGE);
+		void page
 			.then(
 				(page) =>
-					setSnap((s) =>
+					(viewingMain ? setHistory : setSnap)((s) =>
 						s.items[0]?.id === first.id
 							? { ...s, items: [...page.items, ...s.items], more: page.more }
 							: s,
@@ -1384,27 +1427,44 @@ export function LeadChat({
 	const toolRunning =
 		lastBlock?.kind === "tools" && lastBlock.tools.some((t) => t.result === undefined);
 
-	// A box's Lead sees that box's tasks only: the @ picker offers no others.
+	// A box's Lead reaches that box's tasks, and those on the machines linked to it.
+	// Which those are isn't known here, so the @ picker offers the box's own.
 	const reachable = useMemo(
 		() => (home.box ? tasks.filter(onLeadBox) : tasks),
 		[home.box, tasks, onLeadBox],
 	);
 	const away = home.box !== null && !home.connected;
 
-	const send = (body = text, attach = files) => {
-		if (!body.trim() && !attach.length) return;
+	const admitting = useRef(false);
+	const send = async (body = text, attach = files) => {
+		if (readOnly) return;
+		if (admitting.current || (!body.trim() && !attach.length)) return;
+		admitting.current = true;
 		pinned.current = true;
 		ownTurn.current = true;
-		window.ateamLead
-			.send(
-				expandRefs(body, refs),
-				attach.map((f) => f.path),
-			)
-			.catch((e) => setAttachNote(cleanError(e)));
-		setText("");
-		setRefs([]);
-		if (attach.length) setFiles(() => []);
 		setAttachNote(null);
+		try {
+			const message = expandRefs(body, refs);
+			const paths = attach.map((f) => f.path);
+			const submission = leadSubmission(draft.submission, message, paths, () =>
+				crypto.randomUUID(),
+			);
+			draft.submission = submission;
+			await window.ateamLead.send(message, paths, home.box, submission.id);
+			if (draft.submission === submission) delete draft.submission;
+			// A role change can refuse the send. Clear only an accepted draft, and
+			// preserve edits made while waiting for its box to answer.
+			if (draft.text === text && draft.refs === refs && draft.files === files) {
+				setText("");
+				setRefs([]);
+				if (attach.length) setFiles(() => []);
+			}
+		} catch (error) {
+			ownTurn.current = false;
+			setAttachNote(cleanError(error));
+		} finally {
+			admitting.current = false;
+		}
 	};
 
 	const took = (r: LeadAttachResult) => {
@@ -1420,14 +1480,14 @@ export function LeadChat({
 		try {
 			const onDisk = paths.filter(Boolean);
 			if (onDisk.length) {
-				const r = await window.ateamLead.attach(onDisk);
+				const r = await window.ateamLead.attach(onDisk, home.box);
 				result.files.push(...r.files);
 				result.failed.push(...r.failed);
 			}
 			for (const [i, f] of list.entries()) {
 				if (paths[i]) continue;
 				const data = new Uint8Array(await f.arrayBuffer());
-				result.files.push(await window.ateamLead.attachBytes(f.name, data));
+				result.files.push(await window.ateamLead.attachBytes(f.name, data, home.box));
 			}
 		} catch (e) {
 			result.failed.push(cleanError(e));
@@ -1435,7 +1495,7 @@ export function LeadChat({
 		took(result);
 	};
 	const pickFiles = () =>
-		void window.ateamLead.attach(null).then(took, (e) => setAttachNote(cleanError(e)));
+		void window.ateamLead.attach(null, home.box).then(took, (e) => setAttachNote(cleanError(e)));
 	// A copied screenshot or Finder file arrives as files with no text; text
 	// pastes as text.
 	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1451,12 +1511,30 @@ export function LeadChat({
 		}
 	};
 
+	const shownRole = viewingMain ? "main" : (role?.active ?? "main");
+	const roleLabel = role
+		? `${shownRole === "main" ? "Main" : "Fallback"} Lead on ${role.pair[shownRole]}`
+		: null;
+	const [switching, setSwitching] = useState(false);
+	const changeControl = async (target: "main" | "fallback") => {
+		if (!role || switching) return;
+		setSwitching(true);
+		setAttachNote(null);
+		try {
+			await window.ateamLead.control(role.pair.id, target);
+		} catch (e) {
+			setAttachNote(cleanError(e));
+		} finally {
+			setSwitching(false);
+		}
+	};
+
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: a file dropped anywhere on the chat attaches it; the paperclip does the same from the keyboard
 		<div
 			className="lead"
 			onDragOver={(e) => {
-				if (!e.dataTransfer.types.includes("Files")) return;
+				if (readOnly || !e.dataTransfer.types.includes("Files")) return;
 				e.preventDefault();
 				setDragging(true);
 			}}
@@ -1465,7 +1543,7 @@ export function LeadChat({
 			}}
 			onDrop={(e) => {
 				setDragging(false);
-				if (!e.dataTransfer.files.length) return;
+				if (readOnly || !e.dataTransfer.files.length) return;
 				e.preventDefault();
 				e.stopPropagation();
 				void attachFiles(Array.from(e.dataTransfer.files));
@@ -1476,8 +1554,8 @@ export function LeadChat({
 				// toggle sits where the top bar's show toggle was, so the button
 				// doesn't move when the sidebar opens.
 				<div className="lead-side-head">
-					<span className="lead-side-title">Lead</span>
-					{home.box && (
+					<span className="lead-side-title">{roleLabel ?? "Lead"}</span>
+					{home.box && !roleLabel && (
 						<button
 							type="button"
 							className="lead-home"
@@ -1492,8 +1570,8 @@ export function LeadChat({
 						icon={SquarePen}
 						label="New conversation"
 						size={14}
-						disabled={snap.items.length === 0}
-						onClick={() => void window.ateamLead.reset()}
+						disabled={readOnly || snap.items.length === 0}
+						onClick={() => void window.ateamLead.reset(home.box)}
 					/>
 					{onExpand && (
 						<IconButton
@@ -1517,6 +1595,8 @@ export function LeadChat({
 						<p>
 							{scope ? (
 								`${scope}'s own chat. The main window's chat covers every project.`
+							) : roleLabel ? (
+								roleLabel
 							) : home.box ? (
 								<>
 									Runs on{" "}
@@ -1529,7 +1609,8 @@ export function LeadChat({
 										<span className={`lead-home-dot ${home.connected ? "on" : ""}`} />
 										{home.box}
 									</button>{" "}
-									and sees its tasks only. Your phone shares it when it picks that box.
+									and sees its tasks, and those on the machines linked to it. Your phone shares it
+									when it picks that box.
 								</>
 							) : (
 								"One chat for every task, on this Mac and on your boxes."
@@ -1541,8 +1622,8 @@ export function LeadChat({
 						className="iconbtn"
 						title="New conversation"
 						aria-label="New conversation"
-						disabled={snap.items.length === 0}
-						onClick={() => void window.ateamLead.reset()}
+						disabled={readOnly || snap.items.length === 0}
+						onClick={() => void window.ateamLead.reset(home.box)}
 					>
 						<SquarePen size={14} />
 					</button>
@@ -1557,13 +1638,13 @@ export function LeadChat({
 					pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 				}}
 			>
-				<div className="lead-thread" ref={thread}>
-					{snap.more && (
-						<button type="button" className="lead-earlier" disabled={paging} onClick={showEarlier}>
-							{paging ? "Loading…" : "Show earlier"}
-						</button>
-					)}
-					{!drawn && !snap.busy && (
+				{snap.more && (
+					<button type="button" className="lead-earlier" disabled={paging} onClick={showEarlier}>
+						{paging ? "Loading…" : "Show earlier"}
+					</button>
+				)}
+				<fieldset className="lead-thread" ref={thread} disabled={readOnly}>
+					{!readOnly && !drawn && !snap.busy && (
 						<div className="lead-empty">
 							{scope ? (
 								<p>
@@ -1651,25 +1732,76 @@ export function LeadChat({
 					) : (
 						snap.busy && !toolRunning && <Thinking />
 					)}
-				</div>
+				</fieldset>
 			</div>
 
 			{/* Only questions. A task in Needs You for another reason is on the
 			    board, and one touched from this chat already replies into the
 			    thread (main/lead/follow.ts), so a count here repeated both. */}
-			{asking.length > 0 && (
+			{!readOnly && asking.length > 0 && (
 				<div className="lead-asking">
 					<div className="lead-asking-title">Waiting on you</div>
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<QuestionCard key={t.id} task={t} onOpenTask={onOpenTask} onAnswer={answerTask} />
+							<QuestionCard
+								key={t.question?.id}
+								task={t}
+								onOpenTask={onOpenTask}
+								onAnswer={answerTask}
+							/>
 						))}
 					</div>
 				</div>
 			)}
 
 			<div className="lead-composer">
-				{away && (
+				{role && (
+					<div className="lead-attach-note">
+						{(role.active === null || role.offline) && (
+							<div>
+								{role.control || role.offline
+									? role.pair.fallback + " is out of reach."
+									: "Unable to confirm the active Lead with " + role.pair.fallback + "."}{" "}
+								{role.offline
+									? "You have control here. The fallback may also be taking messages."
+									: "Showing the main conversation."}
+							</div>
+						)}
+						{role.active === "fallback" && (role.relay || viewingMain) && (
+							<button
+								type="button"
+								className="lead-earlier"
+								onClick={() => setViewPair(viewingMain ? null : role.pair.id)}
+							>
+								{viewingMain ? "Back to fallback chat" : "View main conversation"}
+							</button>
+						)}
+						{role.control && !role.offline && !viewingMain && (
+							<button
+								type="button"
+								className="lead-earlier"
+								disabled={switching}
+								onClick={() => void changeControl(leadControlTarget(role))}
+							>
+								{role.active === "main"
+									? "Switch to fallback"
+									: role.active === "fallback" && !role.held
+										? "Keep control here"
+										: role.active === null
+											? role.pair.mac
+												? "Take control on this Mac"
+												: "Take control on " + role.pair.main
+											: "Return control to main"}
+							</button>
+						)}
+						{role.active === null && (
+							<button type="button" className="lead-earlier" onClick={onOpenLeadSettings}>
+								Open Boxes
+							</button>
+						)}
+					</div>
+				)}
+				{!readOnly && away && (
 					<div className="lead-attach-note">
 						{home.box} isn't connected. Sending connects it, waking it if it's asleep.
 					</div>
@@ -1721,7 +1853,7 @@ export function LeadChat({
 						)}
 					</output>
 				)}
-				<div className={`lead-box ${dragging ? "dropping" : ""}`}>
+				<div hidden={readOnly} className={`lead-box ${dragging ? "dropping" : ""}`}>
 					{files.length > 0 && (
 						<div className="lead-files">
 							{files.map((f) => (

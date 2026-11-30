@@ -447,7 +447,7 @@ export function TerminalView({
 				if (gridChanged || boxChanged || justRevealed) {
 					term.refresh(0, term.rows - 1);
 				}
-				if ((gridChanged && following) || justRevealed) scroll.bottom();
+				if ((gridChanged && following) || justRevealed) scroll.bottom(justRevealed);
 			});
 		};
 		const ro = new ResizeObserver(syncSize);

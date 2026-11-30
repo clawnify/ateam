@@ -15,7 +15,9 @@
 // board (`claude agents`) in that worktree. The paperclip attaches photos or
 // files, held here and uploaded on send to where the message goes (attach.tsx).
 
-import type { AgentDTO, LeadClient } from "@ateam/protocol";
+import type { AgentDTO, AteamApi, Effort, LeadClient } from "@ateam/protocol";
+import { leadSubmission } from "@ateam/protocol";
+import { randomUUID } from "expo-crypto";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -39,8 +41,10 @@ import {
 	type PickedFile,
 	useLeadAuto,
 } from "./attach";
+import { EffortPicker } from "./EffortPicker";
 import { GLASS, GlassPill } from "./GlassPill";
 import { type ComposerTarget, loadComposerTarget, saveComposerTarget } from "./storage";
+import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { useKeyboardVisible } from "./useKeyboardVisible";
 
 // The last choice, read once from storage and then kept here, so a composer
@@ -71,6 +75,7 @@ export interface ComposerSubmit {
 	/** Explicit task/worktree name — set in agent mode, where there's no prompt to derive one from. */
 	name?: string;
 	agentId: string;
+	effort?: Effort;
 	yolo: boolean;
 	agentMode: boolean;
 	/** false: start it in the background and stay on the board (a tap on send);
@@ -93,9 +98,14 @@ export interface RunOn {
 
 export function Composer({
 	agents,
+	preferences,
+	api,
+	effortProjectId,
 	busy,
 	onSubmit,
 	lead,
+	leadNotice,
+	leadChatKey,
 	onLeadSent,
 	switchFaded = false,
 	snack,
@@ -105,11 +115,16 @@ export function Composer({
 	newTaskSeq = 0,
 }: {
 	agents: AgentDTO[];
+	preferences: TaskPreferences;
+	api: AteamApi;
+	effortProjectId?: string;
 	busy: boolean;
 	/** Start the task. Resolves with why it couldn't, null once it has started. */
 	onSubmit: (input: ComposerSubmit) => Promise<string | null>;
 	/** The box's own Lead. Absent when it has none: no switch, it starts tasks. */
 	lead?: LeadClient;
+	leadNotice?: string;
+	leadChatKey?: string | null;
 	/** A message went to the Lead (`open`: show the chat). */
 	onLeadSent?: (open: boolean) => void;
 	/** The list under the floating switch is scrolling: it fades out of the way. */
@@ -124,31 +139,15 @@ export function Composer({
 	 *  the switch to Task and takes the keyboard. */
 	newTaskSeq?: number;
 }) {
-	// Prefer an installed agent; fall back to claude so the picker is never empty
-	// even when the box's availability probe came back empty (non-login daemon).
-	const pickable = agents.length
-		? agents
-		: [{ id: "claude", label: "Claude Code", available: true } as AgentDTO];
+	const { options: pickable, current } = taskAgentOptions(agents, preferences.agentId);
+	const agentId = current.id;
+	const yolo = preferences.auto;
 	// One field, two roles: the agent's first instruction (normal), or the task
 	// name (agent mode, which drives its own interactive board with no prompt).
-	const [text, setText] = useState("");
-	const [agentId, setAgentId] = useState(
-		pickable.find((a) => a.available)?.id ?? pickable[0]?.id ?? "claude",
-	);
-	const [yolo, setYolo] = useState(false);
+
+	const [effort, setEffort] = useState<Effort | null>(null);
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
-	// The agent list arrives after the first render, and it is per-BOX: the
-	// default picked above can turn out to be one this box hasn't got. Drop to
-	// the first it can actually run (the desktop composer does the same when you
-	// switch environment). If it has none, leave the pick alone and let the
-	// launch say so.
-	useEffect(() => {
-		if (!agents.length || agents.some((a) => a.id === agentId && a.available)) return;
-		const first = agents.find((a) => a.available);
-		if (first) setAgentId(first.id);
-	}, [agents, agentId]);
-	const current = pickable.find((a) => a.id === agentId) ?? pickable[0];
 	const keyboardUp = useKeyboardVisible();
 	const [target, setTargetState] = useState<ComposerTarget>(lastTarget ?? "task");
 	useEffect(() => {
@@ -163,7 +162,8 @@ export function Composer({
 		setTargetState(t);
 		void saveComposerTarget(t);
 	};
-	const toLead = target === "lead" && lead !== undefined;
+	const offersLead = !!lead || !!leadNotice;
+	const toLead = target === "lead" && offersLead;
 	// The composer may only be mounting now (the ask came from over a terminal), so
 	// what was already answered is kept outside it. Not saved as the remembered target.
 	const inputRef = useRef<TextInput>(null);
@@ -182,16 +182,36 @@ export function Composer({
 		}).start();
 	}, [switchFaded, switchOpacity]);
 	const [leadAuto, toggleLeadAuto] = useLeadAuto(lead, toLead);
-	const [files, setFiles] = useState<PickedFile[]>([]);
+	// Keep an unfinished Lead message with its machine across automatic switches.
+	const [drafts, setDrafts] = useState<Record<string, { text: string; files: PickedFile[] }>>({});
+	const submissions = useRef(new Map<string, ReturnType<typeof leadSubmission>>());
+	const key = toLead ? `lead:${leadChatKey ?? ""}` : "task";
+	const { text, files } = drafts[key] ?? { text: "", files: [] };
+	const setText = (value: string | ((text: string) => string)) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, text: typeof value === "string" ? value : value(current.text) },
+			};
+		});
+	const setFiles = (value: PickedFile[] | ((files: PickedFile[]) => PickedFile[])) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, files: Array.isArray(value) ? value : value(current.files) },
+			};
+		});
 	const [note, setNote] = useState<string | null>(null);
 	const [sending, setSending] = useState(false);
 	// Agent mode starts the tool's own board with no prompt to hang files on.
-	const canAttach = toLead || !agentMode;
+	const canAttach = toLead ? !!lead : !agentMode;
 
 	// Always need something: a prompt (normal) or a task name (agent mode). The
 	// Lead also takes files alone.
 	const canSubmit = toLead
-		? !sending && (text.trim().length > 0 || files.length > 0)
+		? !!lead && !sending && (text.trim().length > 0 || files.length > 0)
 		: !busy && text.trim().length > 0;
 
 	const attach = async () => {
@@ -207,9 +227,20 @@ export function Composer({
 		if (toLead && lead) {
 			setSending(true);
 			try {
-				await lead.send(value, await filesToLead(lead, files));
-				setText("");
-				setFiles([]);
+				const receipt = leadSubmission(
+					submissions.current.get(key),
+					value,
+					files.map((f) => f.uri),
+					randomUUID,
+				);
+				submissions.current.set(key, receipt);
+				await lead.send(value, await filesToLead(lead, files), receipt.id);
+				if (submissions.current.get(key) === receipt) submissions.current.delete(key);
+				setDrafts((all) => {
+					const current = all[key];
+					if (!current || current.text !== text || current.files !== files) return all;
+					return { ...all, [key]: { text: "", files: [] } };
+				});
 				onLeadSent?.(open);
 			} catch (e) {
 				setNote(e instanceof Error ? e.message : String(e));
@@ -225,9 +256,20 @@ export function Composer({
 		const failed = await onSubmit(
 			agentMode
 				? { prompt: "", name: value, agentId, yolo, agentMode: true, open, files: sent }
-				: { prompt: value, agentId, yolo, agentMode: false, open, files: sent },
+				: {
+						prompt: value,
+						agentId,
+						effort: effort ?? undefined,
+						yolo,
+						agentMode: false,
+						open,
+						files: sent,
+					},
 		);
-		if (!failed) return;
+		if (!failed) {
+			setEffort(null);
+			return;
+		}
 		// Not started: say why, with what was typed back in the field to send again
 		// (unless something else has been typed there since).
 		setNote(failed);
@@ -298,8 +340,26 @@ export function Composer({
 	return (
 		// With the switch, the composer reaches FLOAT up over the content above,
 		// where the switch floats centred; only the switch and the panel take touches.
-		<View pointerEvents="box-none" style={lead ? styles.floatRoot : undefined}>
-			{lead ? (
+		<View pointerEvents="box-none" style={offersLead ? styles.floatRoot : undefined}>
+			{/* Above the switch (or the panel, with no Lead), over the bottom of the
+			    board. It hangs off a zero-height anchor ahead of both rather than off
+			    the panel with bottom: "100%": that percentage resolves against the
+			    panel's content box here, which put it under the input. */}
+			{snack ? (
+				<View pointerEvents="box-none" style={styles.snackAnchor}>
+					<View style={[styles.snack, !lead && styles.snackGap]} accessibilityLiveRegion="polite">
+						<Pressable style={styles.snackMain} onPress={onDismissSnack}>
+							<Text style={styles.snackText} numberOfLines={1}>
+								{snack}
+							</Text>
+						</Pressable>
+						<Pressable onPress={onOpenSnack} hitSlop={10} accessibilityRole="button">
+							<Text style={styles.snackAction}>Open</Text>
+						</Pressable>
+					</View>
+				</View>
+			) : null}
+			{offersLead ? (
 				<Animated.View
 					pointerEvents={switchFaded ? "none" : "box-none"}
 					// On glass the pill dissolves its glass and only its contents fade
@@ -338,19 +398,8 @@ export function Composer({
 				</Animated.View>
 			) : null}
 			<View style={[styles.wrap, keyboardUp && styles.wrapKeyboard]}>
-				{snack ? (
-					<View style={styles.snack} accessibilityLiveRegion="polite">
-						<Pressable style={styles.snackMain} onPress={onDismissSnack}>
-							<Text style={styles.snackText} numberOfLines={1}>
-								{snack}
-							</Text>
-						</Pressable>
-						<Pressable onPress={onOpenSnack} hitSlop={10} accessibilityRole="button">
-							<Text style={styles.snackAction}>Open</Text>
-						</Pressable>
-					</View>
-				) : null}
 				<View style={styles.inner}>
+					{toLead && leadNotice ? <Text style={styles.note}>{leadNotice}</Text> : null}
 					{note ? <Text style={styles.note}>{note}</Text> : null}
 					<AttachmentStrip
 						style={styles.strip}
@@ -370,7 +419,7 @@ export function Composer({
 						value={text}
 						onChangeText={setText}
 						multiline={toLead || !agentMode}
-						editable={toLead || !busy}
+						editable={toLead ? !!lead : !busy}
 					/>
 					{/* On its own line: a box's name (often its address) doesn't fit beside the tools. */}
 					{!toLead && runOn && runOnLabel ? (
@@ -404,7 +453,7 @@ export function Composer({
 						>
 							<Feather name="paperclip" size={16} color={C.muted} />
 						</Pressable>
-						{toLead && (
+						{toLead && lead && (
 							// The Lead's own ⚡: Claude's auto mode for the box's Lead, kept
 							// across conversations (the chat has the same switch).
 							<Pressable
@@ -422,11 +471,15 @@ export function Composer({
 						{!toLead && (
 							<>
 								{/* Agent picker: show only the current agent; tap to open the popover. */}
-								<Pressable style={styles.chip} onPress={() => setPickerOpen(true)} hitSlop={4}>
-									<AgentIcon agentId={current?.id} size={14} />
-									<Text style={styles.chipTextOn}>
-										{current?.label.replace(/ Code$/, "") ?? "Agent"}
-									</Text>
+								<Pressable
+									style={styles.chip}
+									onPress={() => setPickerOpen(true)}
+									hitSlop={4}
+									accessibilityRole="button"
+									accessibilityLabel={`Agent, ${current.label}`}
+								>
+									<AgentIcon agentId={current.id} size={14} />
+									<Text style={styles.chipTextOn}>{current.label.replace(/ Code$/, "")}</Text>
 									{pickable.length > 1 ? <Text style={styles.caret}>▾</Text> : null}
 								</Pressable>
 								<Modal
@@ -443,7 +496,7 @@ export function Composer({
 													style={styles.popRow}
 													disabled={!a.available}
 													onPress={() => {
-														setAgentId(a.id);
+														preferences.pickAgent(a.id);
 														setPickerOpen(false);
 													}}
 												>
@@ -467,11 +520,24 @@ export function Composer({
 										</View>
 									</Pressable>
 								</Modal>
+								{!agentMode && (
+									<EffortPicker
+										api={api}
+										projectId={effortProjectId}
+										agentId={agentId}
+										value={effort}
+										onChange={setEffort}
+										compact
+									/>
+								)}
 								<View style={styles.spacer} />
 								{/* Auto mode (yolo) */}
 								<Pressable
 									style={[styles.mode, yolo && styles.modeAuto]}
-									onPress={() => setYolo((v) => !v)}
+									onPress={() => preferences.setAuto(!yolo)}
+									accessibilityRole="switch"
+									accessibilityLabel="Auto mode"
+									accessibilityState={{ checked: yolo }}
 									hitSlop={4}
 								>
 									<Text style={[styles.modeText, yolo && { color: C.amber }]}>auto</Text>
@@ -665,13 +731,14 @@ const styles = StyleSheet.create({
 		justifyContent: "center",
 	},
 	sendOff: { opacity: 0.35 },
-	// Floats just above the composer, over the bottom of the board.
+	snackAnchor: { height: 0 },
+	// Floats just above the composer, over the bottom of the board. The switch's
+	// band already keeps it off the switch; with no switch it needs its own gap.
 	snack: {
 		position: "absolute",
-		bottom: "100%",
+		bottom: 0,
 		left: 12,
 		right: 12,
-		marginBottom: 8,
 		flexDirection: "row",
 		alignItems: "center",
 		gap: 12,
@@ -682,6 +749,7 @@ const styles = StyleSheet.create({
 		paddingHorizontal: 14,
 		paddingVertical: 11,
 	},
+	snackGap: { bottom: 8 },
 	snackMain: { flex: 1 },
 	snackText: { color: C.ink, fontSize: 14 },
 	snackAction: { color: C.ink, fontSize: 14, fontWeight: "700" },

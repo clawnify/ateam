@@ -29,7 +29,6 @@ export const MC_CHOICES: { value: McChoice; label: string }[] = [
 ];
 
 export const MC_RESIZE_SETTLE_MS = 200;
-export const MC_REORDER_DELAY_MS = 5_000;
 
 /** Fixed layouts leave unused slots empty; Auto fills every slot. */
 export function fixedMcShape(layout: McLayout): McShape {

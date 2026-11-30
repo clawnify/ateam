@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import { describeMergeResult, type MergeEnqueueDTO } from "@ateam/protocol";
+import { type BrowserReply, type BrowserService, MAX_BROWSER_BYTES } from "../shared-browser";
 import { type BoardHandlers, dispatchMcp } from "./board-mcp";
 
 export type { BoardHandlers };
@@ -123,7 +124,7 @@ export interface PeerInboxHandlers {
 		>;
 		cancel: () => void;
 	};
-	ackUser(terminalId: string, deliveryId: string, entered: boolean): boolean;
+	ackUser(terminalId: string, deliveryId: string, entered: boolean, drop?: string): boolean;
 }
 
 /** Claude Code's PermissionRequest hook, held open until someone decides
@@ -166,6 +167,12 @@ export interface HookServerStartOptions {
  *   settles: 200 merged, 409 not merged (the body says why), 404 no such task.
  * GET-with-query is trivial to emit from a shell hook with no JSON escaping.
  */
+type BrowserRelay = (
+	terminalId: string,
+	service: BrowserService,
+	body: string,
+	signal: AbortSignal,
+) => Promise<BrowserReply>;
 export class HookServer extends EventEmitter {
 	private server?: http.Server;
 	private board?: BoardHandlers;
@@ -174,6 +181,10 @@ export class HookServer extends EventEmitter {
 	private merge?: MergeHandler;
 	private inbox?: PeerInboxHandlers;
 	private permission?: PermissionHandler;
+	private browserRelay?: BrowserRelay;
+	setBrowserRelay(handler: BrowserRelay): void {
+		this.browserRelay = handler;
+	}
 	port = 0;
 
 	/** Wire Claude's permission prompts to the clients (`/hook/permission`). */
@@ -214,6 +225,48 @@ export class HookServer extends EventEmitter {
 			};
 			try {
 				const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+				const browser = /^\/shared-browser\/([a-f0-9-]{36})\/(taskwindow|desktop)$/.exec(
+					url.pathname,
+				);
+				if (browser) {
+					if (req.method !== "POST") return json(405, { error: "POST required" });
+					const [, terminalId, service] = browser;
+					if (
+						!terminalId ||
+						!this.browserRelay ||
+						(req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) ||
+						!req.headers.authorization?.startsWith("Bearer ") ||
+						!this.inbox?.verify(terminalId, req.headers.authorization.slice(7))
+					)
+						return json(403, { error: "Unauthorized browser request" });
+					const relay = this.browserRelay;
+					const caller = new AbortController();
+					res.once("close", () => {
+						if (!res.writableEnded) caller.abort();
+					});
+					void (async () => {
+						const chunks: Buffer[] = [];
+						let size = 0;
+						for await (const chunk of req) {
+							size += chunk.length;
+							if (size > MAX_BROWSER_BYTES)
+								return json(413, { error: "Browser request too large" });
+							chunks.push(chunk);
+						}
+						const result = await relay(
+							terminalId,
+							service as BrowserService,
+							Buffer.concat(chunks).toString("utf8"),
+							caller.signal,
+						);
+						res.writeHead(result.status, { "content-type": "application/json" });
+						res.end(result.body);
+					})().catch((err) =>
+						json(502, { error: err instanceof Error ? err.message : "Browser request failed" }),
+					);
+					return;
+				}
 
 				// MCP endpoint (Streamable HTTP). Both the organizer loop and a
 				// task's own session reach the board tools here; the caller's
@@ -371,8 +424,9 @@ export class HookServer extends EventEmitter {
 				// The Claude mod (agent-setup): the user's own words for this
 				// terminal, which it submits as the user's prompt. Same answers as
 				// /inbox/wait, the 200 a JSON { deliveryId, text } it then acks with
-				// POST /inbox/user/ack?deliveryId=&entered=1|0 (204, or 404 for a
-				// lease this terminal does not hold).
+				// POST /inbox/user/ack?deliveryId=&entered=1|0, with &drop= Claude's
+				// reason when it dropped the prompt (204, or 404 for a lease this
+				// terminal does not hold).
 				if (url.pathname === "/inbox/user/wait" || url.pathname === "/inbox/user/ack") {
 					const terminalId = url.searchParams.get("terminalId") ?? "";
 					const token = (req.headers["x-ateam-terminal-token"] as string | undefined) ?? "";
@@ -385,7 +439,8 @@ export class HookServer extends EventEmitter {
 					if (req.method === "POST" && url.pathname === "/inbox/user/ack") {
 						const deliveryId = url.searchParams.get("deliveryId") ?? "";
 						const entered = url.searchParams.get("entered") === "1";
-						res.writeHead(this.inbox.ackUser(terminalId, deliveryId, entered) ? 204 : 404);
+						const drop = url.searchParams.get("drop") ?? undefined;
+						res.writeHead(this.inbox.ackUser(terminalId, deliveryId, entered, drop) ? 204 : 404);
 						res.end();
 						return;
 					}

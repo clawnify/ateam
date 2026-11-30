@@ -51,6 +51,14 @@ describe("boxRows", () => {
 		expect(engineLabel(rows[0] as never)).toBe("engine 0.1.80, up to date");
 	});
 
+	it("offers a fallback only when the connected engine advertises shared Lead roles", () => {
+		const plain = held("box", 42);
+		const capable = { ...plain, info: { ...plain.info, supportsLeadRole: true as const } };
+		for (const device of [plain, capable]) {
+			expect(boxRows([conn({})], [device], {}, app)[0]?.supportsLeadRole).toBe(device === capable);
+		}
+	});
+
 	it("names a provider box by its machine and says how it's reached", () => {
 		expect(rows[1]).toMatchObject({
 			title: "my-sprite",
@@ -68,6 +76,18 @@ describe("boxRows", () => {
 		};
 		const [r] = boxRows([conn({ alias: "mybox.exe.xyz" })], [exe], {}, app);
 		expect(r).toMatchObject({ title: "mybox.exe.xyz", detail: "exe.dev · SSH mybox.exe.xyz" });
+	});
+
+	it("keeps an update visible across the restart without treating the box as connected", () => {
+		const updating = { ...conn({ alias: "box" }), updating: true };
+		for (const live of [[held("box", 24)], []]) {
+			const rows = boxRows([updating], live, {}, app);
+			expect(rows[0]).toMatchObject({
+				updating: true,
+				state: live.length ? "connected" : "offline",
+			});
+			expect(boxesNeedingYou(rows, {}, 0).size).toBe(0);
+		}
 	});
 
 	it("keeps why the last connect failed", () => {

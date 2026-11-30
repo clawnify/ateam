@@ -45,6 +45,7 @@ export const DEFAULT_SETTINGS: AteamSettings = {
 		theme: "dark",
 		leadBox: null,
 		crossBox: false,
+		macLink: false,
 	},
 	engine: {
 		dotfiles: null,
@@ -161,6 +162,19 @@ function merge(raw: Record<string, unknown>): AteamSettings {
 		engine: { ...DEFAULT_SETTINGS.engine, ...engine } as EngineSettings,
 		box: { ...DEFAULT_SETTINGS.box, ...box } as BoxSettings,
 	};
+}
+
+/** An explicit cross-box choice. A missing or damaged preference file cannot
+ * authorize retiring links previously observed by this desktop. */
+export function crossBoxChoice(path: string = settingsPath()): boolean | null {
+	try {
+		const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return isRecord(raw) && isRecord(raw.client) && typeof raw.client.crossBox === "boolean"
+			? raw.client.crossBox
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 /** Whether the file itself says if this box is always on: a choice made on it, as

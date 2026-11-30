@@ -30,12 +30,16 @@ import {
 } from "@ateam/protocol";
 import { type Connection, mobileNative } from "./connection";
 
-const INFO: SystemInfo = { protocolVersion: PROTOCOL_VERSION, agents: ["claude", "codex"] };
-
 const AGENTS: AgentDTO[] = [
 	{ id: "claude", label: "Claude Code", description: "Anthropic's coding agent", available: true },
 	{ id: "codex", label: "Codex", description: "OpenAI's coding agent", available: true },
+	{ id: "antigravity", label: "Antigravity", description: "Google's coding agent", available: true },
 ];
+
+const INFO: SystemInfo = {
+	protocolVersion: PROTOCOL_VERSION,
+	agents: AGENTS.map((agent) => agent.id),
+};
 
 const PROJECT: ProjectDTO = {
 	id: "demo-project",

@@ -3,6 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 /** Keep output at the bottom across xterm's asynchronous viewport updates. */
 export function terminalScroll(term: Terminal, host: HTMLElement) {
 	let pending = false;
+	let revealed = false;
 	let frame = 0;
 	let generation = 0;
 	let disposed = false;
@@ -10,6 +11,7 @@ export function terminalScroll(term: Terminal, host: HTMLElement) {
 	const cancel = () => {
 		generation++;
 		pending = false;
+		revealed = false;
 		cancelAnimationFrame(frame);
 	};
 	// A queued correction must never override a user starting to read scrollback.
@@ -20,8 +22,10 @@ export function terminalScroll(term: Terminal, host: HTMLElement) {
 		get following() {
 			return pending || term.buffer.active.viewportY === term.buffer.active.baseY;
 		},
-		bottom() {
-			if (disposed || pending) return;
+		bottom(afterReveal = false) {
+			if (disposed) return;
+			revealed ||= afterReveal;
+			if (pending) return;
 			pending = true;
 			const current = generation;
 			term.write("", () => {
@@ -36,9 +40,10 @@ export function terminalScroll(term: Terminal, host: HTMLElement) {
 						// After hidden output, the buffer can already be at bottom
 						// while the DOM scrollbar is stale. A one-row round trip
 						// forces xterm to sync it; both moves happen before paint.
-						if (term.buffer.active.viewportY === term.buffer.active.baseY) {
+						if (revealed && term.buffer.active.viewportY === term.buffer.active.baseY) {
 							term.scrollLines(-1);
 						}
+						revealed = false;
 						term.scrollToBottom();
 					});
 				});

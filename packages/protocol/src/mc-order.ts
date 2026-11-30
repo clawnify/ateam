@@ -1,38 +1,31 @@
-import type { TaskDTO } from "./index";
-import { byLatestActivity } from "./recency";
-
 /** Absolute slots across pages, remembered separately for each grid. */
 export type McPins = Record<string, number>;
 
-type McTask = Pick<TaskDTO, "id" | "column" | "agentStatus" | "lastEventAt">;
-
-/** Needs You first, then newest activity within each band. */
-export function byMcPriority(a: McTask, b: McTask): number {
-	const needsYou = (t: McTask) =>
-		t.column === "needs_attention" || t.agentStatus === "awaiting_input";
-	return Number(needsYou(b)) - Number(needsYou(a)) || byLatestActivity(a, b);
-}
-
-/** Fill the free slots by priority without changing the grid's shape. */
-export function orderMcTiles<T extends { task: McTask }>(
+/** Fill the free slots in sidebar order without changing the grid's shape. */
+export function orderMcTiles<T extends { task: { id: string } }>(
 	tiles: T[],
 	pins: McPins,
-	priority?: ReadonlyMap<string, number>,
+	order: readonly string[],
 ): T[] {
-	const pinned = tiles
-		.flatMap((tile) => {
-			const slot = pins[tile.task.id];
-			return slot === undefined ? [] : [{ tile, slot }];
-		})
-		.sort((a, b) => a.slot - b.slot);
-	const free = tiles
-		.filter((t) => pins[t.task.id] === undefined)
-		.sort((a, b) =>
-			priority
-				? (priority.get(a.task.id) ?? Number.MAX_SAFE_INTEGER) -
-					(priority.get(b.task.id) ?? Number.MAX_SAFE_INTEGER)
-				: byMcPriority(a.task, b.task),
-		);
+	const pinned: { tile: T; slot: number }[] = [];
+	const remaining = new Map<string, T>();
+	for (const tile of tiles) {
+		const slot = pins[tile.task.id];
+		if (slot === undefined) remaining.set(tile.task.id, tile);
+		else pinned.push({ tile, slot });
+	}
+	const free: T[] = [];
+	for (const id of order) {
+		const tile = remaining.get(id);
+		if (tile) {
+			free.push(tile);
+			remaining.delete(id);
+		}
+	}
+	// A tile arriving during a drag may be missing from its frozen order.
+	for (const tile of remaining.values()) free.push(tile);
+	if (!pinned.length) return free;
+	pinned.sort((a, b) => a.slot - b.slot);
 	const slots = new Map<number, T>();
 	let previous = -1;
 	for (const [i, pin] of pinned.entries()) {
@@ -51,27 +44,8 @@ export function orderMcTiles<T extends { task: McTask }>(
 	return result;
 }
 
-/** Keep shared tiles in their slots; only page entrants replace page leavers. */
-export function stabilizeMcPages(next: string[], current: string[], pageSize: number): string[] {
-	if (next.length !== current.length) return next;
-	const stable: string[] = [];
-	for (let start = 0; start < next.length; start += pageSize) {
-		const before = current.slice(start, start + pageSize);
-		const after = next.slice(start, start + pageSize);
-		const wasHere = new Set(before);
-		const staysHere = new Set(after);
-		const incoming = after.filter((id) => !wasHere.has(id));
-		let arrival = 0;
-		for (const id of before) {
-			const replacement = staysHere.has(id) ? id : incoming[arrival++];
-			if (replacement !== undefined) stable.push(replacement);
-		}
-	}
-	return stable;
-}
-
 /**
- * Hold the selected tile in its slot through a priority re-sort, as if pinned,
+ * Hold the selected tile in its slot through a sidebar reorder, as if pinned,
  * while it is on the page being viewed: the terminal you are working in never
  * leaves your page because its own activity (or anyone else's) moved its rank.
  * A selected tile on another page is not held, so it can come to yours.
@@ -89,19 +63,30 @@ export function holdMcTile(
 	return { ...pins, [selected]: slot };
 }
 
+// A manual drop edits the layout on screen, including pins compressed by a
+// smaller grid. Retain the requested slots of tasks that have no visible tile.
+function visiblePinSlots(pins: McPins, ids: string[]): McPins {
+	const tiles = ids.map((id) => ({ task: { id } }));
+	const slots = { ...pins };
+	orderMcTiles(tiles, pins, ids).forEach(({ task }, i) => {
+		if (pins[task.id] !== undefined) slots[task.id] = i;
+	});
+	return slots;
+}
+
 /** Pin the dragged tile; a pinned destination trades slots with it. */
 export function pinMcSwap(pins: McPins, ids: string[], from: string, onto: string): McPins {
 	const a = ids.indexOf(from);
 	const b = ids.indexOf(onto);
 	if (a < 0 || b < 0 || a === b) return pins;
-	return { ...pins, [from]: b, ...(pins[onto] === undefined ? {} : { [onto]: a }) };
+	return { ...visiblePinSlots(pins, ids), [from]: b, ...(pins[onto] === undefined ? {} : { [onto]: a }) };
 }
 
 /** A task pill with no live tile reserves its destination while waking. */
 export function pinMcArrival(pins: McPins, ids: string[], id: string, onto: string | null): McPins {
 	const target = onto === null ? -1 : ids.indexOf(onto);
 	const slot = target < 0 ? ids.length : target;
-	const updated = { ...pins, [id]: slot };
+	const updated = { ...visiblePinSlots(pins, ids), [id]: slot };
 	if (onto && pins[onto] !== undefined) {
 		const occupied = new Set(
 			Object.entries(updated)

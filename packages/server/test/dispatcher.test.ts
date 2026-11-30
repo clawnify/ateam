@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BinaryPresence } from "@ateam/agents";
 import { type AteamDb, repo } from "@ateam/db";
 import { gitFor } from "@ateam/git-core";
-import { CH, TASK_REMOVING_ERROR } from "@ateam/protocol";
+import { CH, TASK_REMOVING_ERROR, type TaskDTO, taskGlyphs } from "@ateam/protocol";
 // Reuse the db package's in-memory bun:sqlite test db (better-sqlite3 can't load
 // under Bun). Cross-package test helper — the DRY source of a test AteamDb.
 import { createTestDb } from "../../db/test/helpers/test-db";
@@ -14,6 +14,7 @@ import { createTestDb } from "../../db/test/helpers/test-db";
 import { makeTempRepoPair } from "../../git-core/test/helpers/temp-repo";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
+import { taskSessionAgents } from "../src/services";
 import { ResumeInFlightError, spawnAgentInTask } from "../src/sessions";
 import { WorktreeGuard } from "../src/worktree-guard";
 
@@ -423,12 +424,31 @@ describe("createDispatcher", () => {
 				agentSessionId: "conv-9",
 				cwd: dir,
 			});
-			repo.updateSession(db, reaped.id, { exitedAt: 1, exitReason: "reaped" });
+			repo.updateSession(db, reaped.id, { startedAt: 1, exitedAt: 2, exitReason: "reaped" });
+			await d.handle(CH.ptySpawnShell, [{ taskId: task.id }]);
+			const listedTask = async () => {
+				const [row] = (await d.handle(CH.tasksList, [task.projectId])) as TaskDTO[];
+				if (!row) throw new Error("task missing from board");
+				return row;
+			};
+			const sleeping = await listedTask();
+			expect(sleeping.agentIds).toEqual(["shell"]);
+			expect(taskGlyphs(sleeping)).toEqual(["claude", "shell"]);
 
 			const listed = (await d.handle(CH.ptyListRestorable, [task.id])) as Array<{
 				terminalId: string;
 			}>;
 			expect(listed.map((x) => x.terminalId)).toEqual(["term-reaped"]);
+
+			// Fail hook setup after the CLI probe succeeds, then retry the same tab.
+			const hooksDir = join(dir, ".claude");
+			await writeFile(hooksDir, "occupied");
+			await expect(
+				d.handle(CH.ptyRestoreSession, [{ taskId: task.id, terminalId: "term-reaped" }]),
+			).rejects.toThrow();
+			expect(repo.listRestorableSessions(db, task.id).map((s) => s.id)).toEqual([reaped.id]);
+			expect(repo.listSessionsByTask(db, task.id)).toHaveLength(2);
+			await rm(hooksDir);
 
 			const back = (await d.handle(CH.ptyRestoreSession, [
 				{ taskId: task.id, terminalId: "term-reaped" },
@@ -438,6 +458,7 @@ describe("createDispatcher", () => {
 			expect(spawned.at(-1)?.args?.join(" ")).toContain("claude --resume 'conv-9'");
 			expect(await d.handle(CH.ptyListRestorable, [task.id])).toEqual([]);
 			expect(repo.getSessionByTerminal(db, "term-reaped")?.exitReason).toBe("restored");
+			expect(taskGlyphs(await listedTask()).toSorted()).toEqual(["claude", "shell"]);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
@@ -646,6 +667,11 @@ describe("createDispatcher", () => {
 				repo.updateSession(db, s.id, { exitedAt: 1, exitReason: "reaped" });
 			};
 			reapedTab("term-reaped", null);
+			const updates: string[][] = [];
+			engine.sendTaskUpdated = (id) => {
+				const sessions = taskSessionAgents(db, engine.services.pty, id);
+				updates.push(taskGlyphs({ agentId: "codex", ...sessions }));
+			};
 			const openSessions = () =>
 				repo
 					.listSessionsByTask(db, task.id)
@@ -667,8 +693,19 @@ describe("createDispatcher", () => {
 				release();
 				return rm(dir, { recursive: true, force: true });
 			};
-			return { reapedTab, spawned, release, openSessions, message, restore, cleanup };
+			return { reapedTab, spawned, release, openSessions, message, restore, cleanup, updates };
 		}
+
+		it("publishes one replacement icon when restoring a tab with no saved conversation ID", async () => {
+			const r = await racingCodex();
+			try {
+				r.release();
+				await r.restore();
+				expect(r.updates).toEqual([["codex"]]);
+			} finally {
+				await r.cleanup();
+			}
+		});
 
 		it("a restore gets the tab the message launch just opened", async () => {
 			const r = await racingCodex();

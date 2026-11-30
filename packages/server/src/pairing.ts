@@ -17,6 +17,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
+	BrowserAccess,
 	PairedDeviceDTO,
 	PairingGrantDTO,
 	PairingInviteDTO,
@@ -116,6 +117,33 @@ export class Pairings {
 		};
 	}
 
+	browserAccess(id: string): BrowserAccess | undefined {
+		const f = this.read();
+		return f.locked
+			? f.devices.find((d) => d.id === id && d.kind === "box")?.browserAccess
+			: undefined;
+	}
+
+	sharesBrowser(): boolean {
+		const f = this.read();
+		return f.locked && f.devices.some((d) => d.kind === "box" && !!d.browserAccess);
+	}
+
+	setBrowserAccess(id: unknown, access: unknown): void {
+		const f = this.read();
+		const d = f.devices.find((d) => d.id === id && d.kind === "box");
+		if (access === null) {
+			if (!d?.browserAccess) return;
+			delete d.browserAccess;
+		} else {
+			if (!d || !f.locked)
+				throw new Error("Make the browser host private and choose a paired box.");
+			if (access !== "computer" && access !== "browser") throw new Error("Unknown browser access.");
+			d.browserAccess = access;
+		}
+		this.write(f);
+	}
+
 	/** The device a token belongs to, or null. Marks it used. */
 	verify(token: unknown): PairedDeviceDTO | null {
 		if (typeof token !== "string" || token.length < 16) return null;
@@ -200,6 +228,7 @@ export class Pairings {
 	unlock(): void {
 		const f = this.read();
 		f.locked = false;
+		for (const d of f.devices) delete d.browserAccess;
 		this.write(f);
 	}
 

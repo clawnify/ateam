@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { AGENT_INSTALLS } from "@ateam/protocol";
+import { AGENT_INSTALLS, type Effort } from "@ateam/protocol";
 
 const pexec = promisify(execFile);
 
@@ -82,6 +82,7 @@ export interface AgentDefinition {
 	agentsCommand?: string;
 	/** How an initial task prompt is delivered (if supported). */
 	promptTransport?: PromptTransport;
+	interactivePromptFlag?: string;
 	/** Non-interactive command that installs this agent's CLI on a box (run in a
 	 *  login shell over SSH). Omitted if we don't know how to install it. */
 	install?: string;
@@ -196,6 +197,7 @@ export const AGENTS = [
 	},
 	{
 		id: "opencode",
+		interactivePromptFlag: "--prompt",
 		label: "OpenCode",
 		description: "Open-source coding agent for the terminal, IDE, and desktop.",
 		bin: "opencode",
@@ -224,6 +226,21 @@ export const AGENTS = [
 		// `opencode run` takes the message as positional arguments.
 		headless: { args: ["run"], prompt: "argv" },
 	},
+	{
+		id: "antigravity",
+		label: "Antigravity",
+		description: "Google’s terminal coding agent.",
+		bin: "agy",
+		command: "agy --new-project",
+		resumeCommand: "agy --continue",
+		resumeIdCommand: "agy --conversation",
+		interactivePromptFlag: "-i",
+		// agy otherwise selects auto by default when its sandbox is available.
+		guardFlag: `--settings '{"agentMode":""}'`,
+		yoloFlag: "--sandbox --mode auto",
+		install: AGENT_INSTALLS.antigravity.install,
+		loginCommand: AGENT_INSTALLS.antigravity.login,
+	},
 ] as const satisfies readonly AgentDefinition[];
 
 /** Build the launch command line for an agent (Auto, resume, or agent-mode variants). */
@@ -236,6 +253,7 @@ export function agentCommand(
 		/** Working dir to scope agent mode to (the task's worktree). */
 		cwd?: string;
 		prompt?: string;
+		effort?: Effort | null;
 		/** Id to pin a FRESH conversation to, so this tab can be resumed by name. */
 		sessionId?: string;
 		/** Resume THIS conversation — beats the cwd-scoped `resume`. */
@@ -262,6 +280,14 @@ export function agentCommand(
 	const base =
 		resumeOne ?? (opts.resume && agent.resumeCommand ? agent.resumeCommand : agent.command);
 	let cmd = withMode(base);
+	// agy 1.5.19 uses --add-dir for the agent's workspace roots even when its
+	// terminal already starts in that directory. Without it hooks can be absent.
+	if (agent.id === "antigravity" && opts.cwd) cmd += " --add-dir " + sq(opts.cwd);
+	if (opts.effort && agent.id === "codex") {
+		cmd = `${cmd} -c model_reasoning_effort=${sq(JSON.stringify(opts.effort))}`;
+	} else if (opts.effort && agent.id === "claude") {
+		cmd = `${cmd} --effort ${sq(opts.effort)}`;
+	}
 	// Only a fresh launch takes an id: a resumed conversation already has one,
 	// and handing it a second would either be refused or fork it in two.
 	if (opts.sessionId && agent.sessionIdFlag && !resumeOne && !opts.resume) {
@@ -271,7 +297,7 @@ export function agentCommand(
 	// Single-quoted for the login shell; claude/codex take the prompt as a
 	// positional argument, opencode via --prompt.
 	const q = sq(opts.prompt);
-	return agent.id === "opencode" ? `${cmd} --prompt ${q}` : `${cmd} ${q}`;
+	return [cmd, agent.interactivePromptFlag, q].filter(Boolean).join(" ");
 }
 
 export type AgentId = (typeof AGENTS)[number]["id"];

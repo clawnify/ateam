@@ -10,6 +10,7 @@ export {
 	filtersSet,
 	toggled,
 	groupTasks,
+	sidebarTileOrder,
 	updatedBucket,
 	spliceOrder,
 	type SidebarView,

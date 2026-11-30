@@ -2,8 +2,6 @@
 import {
 	type Alias,
 	type AteamApi,
-	byLatestActivity,
-	byWhatsNext,
 	DEFAULT_VIEW,
 	filtersSet,
 	groupTasks,
@@ -12,14 +10,13 @@ import {
 	passesFilters,
 	type SidebarView,
 	spliceOrder,
-	STATUS_RANK,
 	type TaskDTO,
 	type TaskSortMode,
 	toggled,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useEffect, useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	Alert,
@@ -30,10 +27,12 @@ import {
 	View,
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
-import type { ScrollFadeProps } from "./scroll-fade";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { SIDEBAR_STATUSES, SidebarViewMenu } from "./SidebarViewMenu";
 import { type SwipeAction, SwipeActions, swipeAccessibility } from "./SwipeActions";
+import type { ScrollFadeProps } from "./scroll-fade";
 import { taskSwipeActions } from "./task-actions";
+import { sortTasks } from "./task-order";
 import { tagsFor, taskIconName } from "./task-tags";
 import { C, CONTENT_MAX } from "./theme";
 
@@ -221,9 +220,146 @@ function LoopRow({
 	);
 }
 
+interface SidebarPreferences {
+	view: SidebarView;
+	sort: TaskSortMode;
+	order: string[];
+}
+
+const DEFAULT_PREFS: SidebarPreferences = { view: DEFAULT_VIEW, sort: "updated", order: [] };
+
+/** Owned by Shell so the sidebar and Mission read the same live list even in compact windows. */
+export function useSidebarTasks(
+	api: AteamApi,
+	projects: ProjectRow[],
+	selectedKey: string | null,
+	tasks: TaskDTO[],
+	loops: LoopDTO[],
+	homeVisible: boolean,
+) {
+	const storageKey = `ateam.sidebarView.${selectedKey ?? "none"}`;
+	const [stored, setStored] = useState<{ key: string; prefs: SidebarPreferences } | null>(null);
+	const prefs = stored?.key === storageKey ? stored.prefs : DEFAULT_PREFS;
+	const { view, sort } = prefs;
+	const [archived, setArchived] = useState<TaskDTO[]>([]);
+	const [archiveError, setArchiveError] = useState<string | null>(null);
+	// Bumped when a swipe archives or restores a task, to read the archived list again.
+	const [archiveTick, setArchiveTick] = useState(0);
+	const [readAt, setReadAt] = useState<Record<string, number | null>>({});
+	useEffect(() => {
+		let cancelled = false;
+		void AsyncStorage.getItem(storageKey)
+			.then((raw) => {
+				if (cancelled || !raw) return;
+				const parsed: unknown = JSON.parse(raw);
+				if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+				const p = parsed as Record<string, unknown>;
+				const saved: SidebarPreferences = {
+					view: parseView(JSON.stringify(p.view)),
+					sort: ["next", "status", "updated", "custom"].includes(String(p.sort))
+						? (p.sort as TaskSortMode)
+						: "updated",
+					order: Array.isArray(p.order)
+						? p.order.filter((id): id is string => typeof id === "string")
+						: [],
+				};
+				// A local edit while storage was loading wins.
+				setStored((prev) => (prev?.key === storageKey ? prev : { key: storageKey, prefs: saved }));
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [storageKey]);
+	const change = (patch: Partial<typeof prefs>) => {
+		const next = { ...prefs, ...patch };
+		setStored({ key: storageKey, prefs: next });
+		void AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+	};
+	const members = projects.find((p) => p.key === selectedKey)?.members ?? [];
+	const projectIds = members
+		.map((m) => m.id)
+		.sort()
+		.join(" ");
+	const showArchives = homeVisible && view.showArchived;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: archiveTick asks for another read
+	useEffect(() => {
+		if (!showArchives) {
+			setArchived([]);
+			setArchiveError(null);
+			return;
+		}
+		let cancelled = false;
+		let running = false;
+		const refresh = async () => {
+			if (running) return;
+			running = true;
+			const ids = projectIds ? projectIds.split(" ") : [];
+			const results = await Promise.allSettled(ids.map((id) => api.tasks.listArchived(id)));
+			running = false;
+			if (cancelled) return;
+			const failed = new Set(results.flatMap((r, i) => (r.status === "rejected" ? [ids[i]] : [])));
+			const arrived = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+			setArchived((prev) => [...prev.filter((t) => failed.has(t.projectId)), ...arrived]);
+			setArchiveError(failed.size ? "Could not load archived tasks from every machine." : null);
+		};
+		void refresh();
+		const off = api.events.onTaskUpdated(() => void refresh());
+		return () => {
+			cancelled = true;
+			off();
+		};
+	}, [api, projectIds, showArchives, archiveTick]);
+	const loopTaskIds = useMemo(
+		() => new Set(loops.flatMap((l) => (l.taskId ? [l.taskId] : []))),
+		[loops],
+	);
+	const ordered = useMemo(() => {
+		const scopedArchived = showArchives
+			? archived.filter((t) => members.some((m) => m.id === t.projectId))
+			: [];
+		const all = [...new Map([...tasks, ...scopedArchived].map((t) => [t.id, t])).values()]
+			.filter((t) => !loopTaskIds.has(t.id))
+			.map((t) =>
+				t.id in readAt && readAt[t.id] === t.lastEventAt ? { ...t, isUnread: false } : t,
+			);
+		return sortTasks(all, sort, prefs.order);
+	}, [tasks, archived, showArchives, members, loopTaskIds, sort, prefs.order, readAt]);
+	const { machines, filtered, groups } = useMemo(() => {
+		const byProject = new Map(members.map((member) => [member.id, member.machine]));
+		const labels = new Map(members.map((m) => [m.machine, m.label]));
+		const machineOf = (t: TaskDTO) => byProject.get(t.projectId) ?? null;
+		const filtered = ordered.filter((t) => passesFilters(t, view, machineOf));
+		return {
+			machines: [...labels].map(([id, label]) => ({ id, label })),
+			filtered,
+			groups: groupTasks(filtered, view.grouping, {
+				machineOf,
+				machineLabel: (id) => labels.get(id) ?? "Home box",
+				statusLabel: (key) => SIDEBAR_STATUSES.find((s) => s.value === key)?.label ?? key,
+				now: Date.now(),
+			}),
+		};
+	}, [ordered, view, members]);
+	return {
+		loopTaskIds,
+		view,
+		sort,
+		change,
+		ordered,
+		groups,
+		filtered,
+		machines,
+		setReadAt,
+		archiveError,
+		setArchived,
+		setArchiveTick,
+	};
+}
+
 export function HomeScreen({
 	api,
-	onOrder,
+	list,
 	projects,
 	selectedKey,
 	onSelectProject,
@@ -244,7 +380,7 @@ export function HomeScreen({
 	selectedTaskId,
 }: {
 	api: AteamApi;
-	onOrder: (ids: string[]) => void;
+	list: ReturnType<typeof useSidebarTasks>;
 	projects: ProjectRow[];
 	selectedKey: string | null;
 	onSelectProject: (key: string) => void;
@@ -273,121 +409,25 @@ export function HomeScreen({
 	rail?: boolean;
 	selectedTaskId?: string;
 }) {
-	const [prefs, setPrefs] = useState<{ view: SidebarView; sort: TaskSortMode; order: string[] }>({
-		view: DEFAULT_VIEW,
-		sort: "updated",
-		order: [],
-	});
-	const { view, sort } = prefs;
-	const [projectsOpen, setProjectsOpen] = useState(true);
 	const [tasksOpen, setTasksOpen] = useState(true);
 	const [loopsOpen, setLoopsOpen] = useState(true);
-	const [archived, setArchived] = useState<TaskDTO[]>([]);
-	const [archiveError, setArchiveError] = useState<string | null>(null);
-	// Bumped when a swipe archives or restores a task, to read the archived list again.
-	const [archiveTick, setArchiveTick] = useState(0);
 	// The task row swiped open, if any: one at a time.
 	const [swiped, setSwiped] = useState<string | null>(null);
 	const [readError, setReadError] = useState<string | null>(null);
 	const [marking, setMarking] = useState(false);
-	const [readAt, setReadAt] = useState<Record<string, number | null>>({});
-	const touched = useRef(false);
-	const storageKey = `ateam.sidebarView.${selectedKey ?? "none"}`;
-	useEffect(() => {
-		let cancelled = false;
-		void AsyncStorage.getItem(storageKey)
-			.then((raw) => {
-				if (cancelled || touched.current || !raw) return;
-				const parsed: unknown = JSON.parse(raw);
-				if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-				const p = parsed as Record<string, unknown>;
-				setPrefs({
-					view: parseView(JSON.stringify(p.view)),
-					sort: ["next", "status", "updated", "custom"].includes(String(p.sort))
-						? (p.sort as TaskSortMode)
-						: "updated",
-					order: Array.isArray(p.order)
-						? p.order.filter((id): id is string => typeof id === "string")
-						: [],
-				});
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, [storageKey]);
-	const change = (patch: Partial<typeof prefs>) => {
-		touched.current = true;
-		const next = { ...prefs, ...patch };
-		setPrefs(next);
-		void AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
-	};
-	const members = projects.find((p) => p.key === selectedKey)?.members ?? [];
-	const projectIds = members
-		.map((m) => m.id)
-		.sort()
-		.join(" ");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: archiveTick asks for another read
-	useEffect(() => {
-		if (!view.showArchived) {
-			setArchived([]);
-			setArchiveError(null);
-			return;
-		}
-		let cancelled = false;
-		let running = false;
-		const refresh = async () => {
-			if (running) return;
-			running = true;
-			const ids = projectIds ? projectIds.split(" ") : [];
-			const results = await Promise.allSettled(ids.map((id) => api.tasks.listArchived(id)));
-			running = false;
-			if (cancelled) return;
-			const failed = new Set(results.flatMap((r, i) => (r.status === "rejected" ? [ids[i]] : [])));
-			const arrived = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-			setArchived((prev) => [...prev.filter((t) => failed.has(t.projectId)), ...arrived]);
-			setArchiveError(failed.size ? "Could not load archived tasks from every machine." : null);
-		};
-		void refresh();
-		const off = api.events.onTaskUpdated(() => void refresh());
-		return () => {
-			cancelled = true;
-			off();
-		};
-	}, [api, projectIds, view.showArchived, archiveTick]);
-	const loopTaskIds = useMemo(() => new Set(loops.map((l) => l.taskId).filter(Boolean)), [loops]);
-	const ordered = useMemo(() => {
-		const all = [
-			...new Map([...tasks, ...(view.showArchived ? archived : [])].map((t) => [t.id, t])).values(),
-		]
-			.filter((t) => !loopTaskIds.has(t.id))
-			.map((t) =>
-				t.id in readAt && readAt[t.id] === t.lastEventAt ? { ...t, isUnread: false } : t,
-			);
-		if (sort === "next") all.sort(byWhatsNext);
-		else if (sort === "status") all.sort((a, b) => STATUS_RANK[a.column] - STATUS_RANK[b.column]);
-		else if (sort === "updated") all.sort(byLatestActivity);
-		else {
-			const rank = new Map(prefs.order.map((id, i) => [id, i]));
-			all.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
-		}
-		return all;
-	}, [tasks, archived, view.showArchived, loopTaskIds, sort, prefs.order, readAt]);
-	const orderIds = ordered.map((t) => t.id).join(" ");
-	useEffect(() => {
-		onOrder(orderIds ? orderIds.split(" ") : []);
-	}, [orderIds, onOrder]);
-	const machines = [
-		...new Map(members.map((m) => [m.machine, { id: m.machine, label: m.label }])).values(),
-	];
-	const machineOf = (t: TaskDTO) => members.find((m) => m.id === t.projectId)?.machine ?? null;
-	const filtered = ordered.filter((t) => passesFilters(t, view, machineOf));
-	const groups = groupTasks(filtered, view.grouping, {
-		machineOf,
-		machineLabel: (id) => machines.find((m) => m.id === id)?.label ?? "Home box",
-		statusLabel: (key) => SIDEBAR_STATUSES.find((s) => s.value === key)?.label ?? key,
-		now: Date.now(),
-	});
+	const {
+		view,
+		sort,
+		change,
+		ordered,
+		groups,
+		filtered,
+		machines,
+		setReadAt,
+		archiveError,
+		setArchived,
+		setArchiveTick,
+	} = list;
 	const groupKeys = groups.filter((g) => g.label).map((g) => g.key);
 	const lit = filtersSet(
 		view,
@@ -448,76 +488,62 @@ export function HomeScreen({
 			}}
 		>
 			<View style={styles.column}>
-				<View style={[styles.sectionHead, rail && styles.railSectionHead]}>
-					{!rail && (
-						<Pressable
-							style={[styles.sectionToggle, sidebar && styles.sidebarHit]}
-							onPress={() => setProjectsOpen((o) => !o)}
-							accessibilityRole="button"
-							accessibilityLabel="Projects"
-							accessibilityState={{ expanded: projectsOpen }}
-						>
-							<Feather
-								name={projectsOpen ? "chevron-down" : "chevron-right"}
-								size={14}
-								color={C.muted}
-							/>
-							<Text style={styles.sectionTitle}>Projects</Text>
-						</Pressable>
-					)}
-					<Pressable
-						style={[styles.sortBtn, sidebar && styles.sidebarHit]}
-						onPress={onAddProject}
-						hitSlop={6}
-						accessibilityLabel="Add project"
-						accessibilityRole="button"
-					>
-						<Feather name="folder-plus" size={16} color={C.muted} />
-					</Pressable>
-				</View>
-				{(rail || projectsOpen) &&
-					(projects.length === 0
-						? !rail && <Text style={styles.emptyText}>No projects yet</Text>
-						: projects.map((p) => {
-								const active = p.key === selectedKey;
-								return (
-									<Pressable
-										key={p.key}
-										style={[
-											styles.row,
-											sidebar && styles.sidebarRow,
-											rail && styles.railRow,
-											active && styles.rowActive,
-										]}
-										onPress={() => onSelectProject(p.key)}
-										accessibilityLabel={
-											rail ? [p.name, p.on].filter(Boolean).join(", ") : undefined
-										}
-										accessibilityRole="button"
-										accessibilityState={{ selected: active }}
-									>
-										<View style={styles.icon}>
-											{rail ? (
-												<Text style={styles.railInitial}>{p.name.charAt(0).toUpperCase()}</Text>
-											) : (
-												<View style={[styles.projDot, active && styles.projDotActive]} />
-											)}
-										</View>
-										{!rail && (
-											<Text style={[styles.name, active && styles.nameActive]} numberOfLines={1}>
-												{p.name}
-											</Text>
-										)}
-										{!rail && p.on ? (
-											<Text style={styles.box} numberOfLines={1}>
-												{p.on}
-											</Text>
-										) : null}
-									</Pressable>
-								);
-							}))}
+				{/* Projects: tiles on the rail, a switcher on the phone's Home. The
+				    expanded sidebar has its switcher in its header (App.tsx). */}
+				{rail ? (
+					<>
+						<View style={[styles.sectionHead, styles.railSectionHead]}>
+							<Pressable
+								style={[styles.sortBtn, styles.sidebarHit]}
+								onPress={onAddProject}
+								hitSlop={6}
+								accessibilityLabel="Add project"
+								accessibilityRole="button"
+							>
+								<Feather name="folder-plus" size={16} color={C.muted} />
+							</Pressable>
+						</View>
+						{projects.map((p) => {
+							const active = p.key === selectedKey;
+							return (
+								<Pressable
+									key={p.key}
+									style={[
+										styles.row,
+										styles.sidebarRow,
+										styles.railRow,
+										active && styles.rowActive,
+									]}
+									onPress={() => onSelectProject(p.key)}
+									accessibilityLabel={[p.name, p.on].filter(Boolean).join(", ")}
+									accessibilityRole="button"
+									accessibilityState={{ selected: active }}
+								>
+									<View style={styles.icon}>
+										<Text style={styles.railInitial}>{p.name.charAt(0).toUpperCase()}</Text>
+									</View>
+								</Pressable>
+							);
+						})}
+					</>
+				) : (
+					!sidebar && (
+						<ProjectSwitcher
+							projects={projects}
+							selectedKey={selectedKey}
+							onSelect={onSelectProject}
+							onAdd={onAddProject}
+						/>
+					)
+				)}
 
-				<View style={[styles.sectionHead, styles.sectionHeadLower, rail && styles.railSectionHead]}>
+				<View
+					style={[
+						styles.sectionHead,
+						rail && styles.sectionHeadLower,
+						rail && styles.railSectionHead,
+					]}
+				>
 					{!rail && (
 						<Pressable
 							style={[styles.sectionToggle, sidebar && styles.sidebarHit]}
@@ -748,9 +774,6 @@ const styles = StyleSheet.create({
 		borderTopWidth: StyleSheet.hairlineWidth,
 		borderTopColor: C.line,
 	},
-	projDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.line },
-	projDotActive: { backgroundColor: C.ink },
-	nameActive: { fontWeight: "700" },
 	icon: { width: 20, alignItems: "center" },
 	name: { flex: 1, color: C.ink, fontSize: 15 },
 	nameUnread: { fontWeight: "700" },

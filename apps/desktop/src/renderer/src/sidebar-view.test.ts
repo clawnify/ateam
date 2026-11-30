@@ -7,6 +7,7 @@ import {
 	parseView,
 	passesFilters,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	toggled,
 	unscopedView,
@@ -38,6 +39,9 @@ test("a missing or corrupt stored view reads as the default", () => {
 	expect(parseView(null)).toEqual(DEFAULT_VIEW);
 	expect(parseView("{not json")).toEqual(DEFAULT_VIEW);
 	expect(parseView("42")).toEqual(DEFAULT_VIEW);
+	expect(parseView('{"grouping":"machine"}').allGrouping).toBe("none");
+	expect(parseView('{"allGrouping":"invalid"}').allGrouping).toBe("none");
+	expect(parseView('{"allGrouping":"project"}').allGrouping).toBe("project");
 });
 
 test("a stored view keeps the values it knows and drops the rest", () => {
@@ -100,6 +104,24 @@ test("no grouping is one group with the list as it came", () => {
 	expect(groupTasks(list, "none", ctx)).toEqual([{ key: "all", label: "", tasks: list }]);
 });
 
+test("visible pins lead every grouping in sort order and unpinning restores their place", () => {
+	const list = [task("a"), task("b", { column: "review" }), task("c"), task("d")];
+	const pins = new Set(["d", "b", "filtered-out"]);
+	for (const grouping of ["none", "status", "machine", "updated", "project"] as const) {
+		const groups = groupTasks(list, grouping, ctx, pins);
+		expect(groups[0]).toEqual({ key: "pinned", label: "Pinned", tasks: [list[1], list[3]] });
+		expect(ids(groups.slice(1).flatMap((g) => g.tasks))).toEqual(["a", "c"]);
+	}
+	pins.delete("b");
+	expect(groupTasks(list, "status", ctx, pins).map((g) => [g.key, ids(g.tasks)])).toEqual([
+		["pinned", ["d"]],
+		["status:review", ["b"]],
+		["status:todo", ["a", "c"]],
+	]);
+	expect(groupTasks([task("d")], "none", ctx, pins)).toHaveLength(1);
+	expect(groupTasks([task("a")], "none", ctx, pins)[0].key).toBe("all");
+});
+
 test("status groups follow the sidebar's status order, skip empty ones and keep the order inside", () => {
 	const list = [
 		task("t1", { column: "todo" }),
@@ -114,6 +136,17 @@ test("status groups follow the sidebar's status order, skip empty ones and keep 
 		"status:todo",
 	]);
 	expect(ids(groups[2].tasks)).toEqual(["t1", "t2"]);
+});
+
+test("tile order follows sidebar groups, then filtered tasks, skipping archives", () => {
+	const list = [
+		task("hidden", { column: "merged" }),
+		task("a"),
+		task("archived", { archivedAt: NOW }),
+		task("b", { column: "review" }),
+	];
+	const groups = groupTasks(list.filter((t) => t.column !== "merged"), "status", ctx);
+	expect(sidebarTileOrder(groups, list)).toEqual(["b", "a", "hidden"]);
 });
 
 test("machine groups put this Mac first, then boxes by name", () => {
@@ -162,12 +195,12 @@ test("project groups go by project name, keyed by the repo card", () => {
 test("All has its own grouping: picking one there leaves a project's list alone", () => {
 	const view = { ...DEFAULT_VIEW, grouping: "status" as const };
 	expect(scopedView(view, false).grouping).toBe("status");
-	expect(scopedView(view, true).grouping).toBe("project");
+	expect(scopedView(view, true).grouping).toBe("none");
 
 	const pickedInAll = unscopedView(view, { ...scopedView(view, true), grouping: "updated" }, true);
 	expect([pickedInAll.grouping, pickedInAll.allGrouping]).toEqual(["status", "updated"]);
 	const pickedInOne = unscopedView(view, { ...view, grouping: "machine" }, false);
-	expect([pickedInOne.grouping, pickedInOne.allGrouping]).toEqual(["machine", "project"]);
+	expect([pickedInOne.grouping, pickedInOne.allGrouping]).toEqual(["machine", "none"]);
 	// Filters are shared by both.
 	const filtered = unscopedView(view, { ...scopedView(view, true), showArchived: true }, true);
 	expect(filtered.showArchived).toBe(true);

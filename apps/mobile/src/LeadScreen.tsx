@@ -15,6 +15,8 @@ import {
 	type LeadBlock,
 	type LeadClient,
 	type LeadItem,
+	leadSubmission,
+	mergeLeadTail,
 	type LeadPermissionAnswer,
 	type LeadSnapshot,
 	type LeadTaskRef,
@@ -50,6 +52,8 @@ import {
 } from "./attach";
 import { CallBar, CallButton } from "./CallBar";
 import { LeadMarkdown } from "./LeadMarkdown";
+import { randomUUID } from "expo-crypto";
+import type { mainChatClient } from "./main-chat";
 import { type QuestionAnswer, QuestionCard } from "./QuestionCard";
 import { C, CONTENT_MAX } from "./theme";
 
@@ -63,8 +67,10 @@ const SUGGESTIONS = [
 
 // Kept across tab switches (the screen unmounts) and reconnects, like the
 // desktop's unsent message. Photos go up to the box when the message is sent.
-let draftText = "";
-let draftFiles: PickedFile[] = [];
+const drafts = new Map<
+	string,
+	{ text: string; files: PickedFile[]; submission?: ReturnType<typeof leadSubmission> }
+>();
 
 /** Items per load: the last page first, then older pages as the thread scrolls back. */
 const PAGE = 100;
@@ -175,7 +181,7 @@ function AgentReply({
 }: {
 	item: LeadAgentItem;
 	ctx: Ctx;
-	onReply: (taskId: string, text: string) => Promise<void>;
+	onReply?: (taskId: string, text: string) => Promise<void>;
 }) {
 	const long = item.text.length > 500;
 	const [expanded, setExpanded] = useState(false);
@@ -188,7 +194,7 @@ function AgentReply({
 		setSending(true);
 		setError(null);
 		try {
-			await onReply(item.task.taskId, text);
+			await onReply?.(item.task.taskId, text);
 			setText("");
 			setReplying(false);
 		} catch (e) {
@@ -212,7 +218,7 @@ function AgentReply({
 						<Text style={styles.action}>{expanded ? "Show less" : "Show more"}</Text>
 					</Pressable>
 				)}
-				{!replying && (
+				{onReply && !replying && (
 					<Pressable onPress={() => setReplying(true)} hitSlop={8} accessibilityRole="button">
 						<Text style={styles.action}>Reply</Text>
 					</Pressable>
@@ -258,7 +264,7 @@ function Permission({
 	onAnswer,
 }: {
 	item: Extract<LeadItem, { kind: "permission" }>;
-	onAnswer: (id: string, answer: LeadPermissionAnswer) => Promise<void>;
+	onAnswer?: (id: string, answer: LeadPermissionAnswer) => Promise<void>;
 }) {
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -266,7 +272,7 @@ function Permission({
 		setSending(true);
 		setError(null);
 		try {
-			await onAnswer(item.id, a);
+			await onAnswer?.(item.id, a);
 		} catch (e) {
 			setError(cleanError(e));
 		} finally {
@@ -282,6 +288,8 @@ function Permission({
 			<LeadMarkdown text={item.text} />
 			{item.answer ? (
 				<Text style={styles.cardMeta}>{ANSWERED[item.answer] ?? item.answer}</Text>
+			) : !onAnswer ? (
+				<Text style={styles.cardMeta}>Answer on the main machine.</Text>
 			) : (
 				<View style={styles.buttons}>
 					<Pressable
@@ -330,7 +338,7 @@ function Proposal({
 }: {
 	item: Extract<LeadItem, { kind: "proposal" }>;
 	ctx: Ctx;
-	onDismiss: (id: string) => Promise<void>;
+	onDismiss?: (id: string) => Promise<void>;
 }) {
 	const p = item.proposal;
 	const [open, setOpen] = useState(false);
@@ -376,9 +384,11 @@ function Proposal({
 							<Text style={styles.primaryText}>{p.kind === "loop" ? "Set it up" : "Start it"}</Text>
 						</Pressable>
 					)}
-					<Pressable style={styles.secondary} onPress={() => void onDismiss(item.id)}>
-						<Text style={styles.secondaryText}>Dismiss</Text>
-					</Pressable>
+					{onDismiss && (
+						<Pressable style={styles.secondary} onPress={() => void onDismiss(item.id)}>
+							<Text style={styles.secondaryText}>Dismiss</Text>
+						</Pressable>
+					)}
 				</View>
 			)}
 		</View>
@@ -422,7 +432,7 @@ function UserMessage({ item, ctx }: { item: Extract<LeadItem, { kind: "user" }>;
 	);
 }
 
-function Block({ block, ctx, lead }: { block: LeadBlock; ctx: Ctx; lead: LeadClient }) {
+function Block({ block, ctx, lead }: { block: LeadBlock; ctx: Ctx; lead: LeadClient | null }) {
 	if (block.kind === "tools") return <Tools tools={block.tools} ctx={ctx} />;
 	// Tasks talking back: each entry as it came, a card per reply. (The desktop
 	// draws a thread per task; the phone doesn't yet.)
@@ -437,18 +447,18 @@ function Block({ block, ctx, lead }: { block: LeadBlock; ctx: Ctx; lead: LeadCli
 	return <Item item={block.item} ctx={ctx} lead={lead} />;
 }
 
-function Item({ item, ctx, lead }: { item: LeadItem; ctx: Ctx; lead: LeadClient }) {
+function Item({ item, ctx, lead }: { item: LeadItem; ctx: Ctx; lead: LeadClient | null }) {
 	switch (item.kind) {
 		case "agent":
-			return <AgentReply item={item} ctx={ctx} onReply={lead.reply} />;
+			return <AgentReply item={item} ctx={ctx} onReply={lead?.reply} />;
 		case "user":
 			return <UserMessage item={item} ctx={ctx} />;
 		case "assistant":
 			return <Md text={item.text} ctx={ctx} />;
 		case "permission":
-			return <Permission item={item} onAnswer={lead.permission} />;
+			return <Permission item={item} onAnswer={lead?.permission} />;
 		case "proposal":
-			return <Proposal item={item} ctx={ctx} onDismiss={lead.dismissProposal} />;
+			return <Proposal item={item} ctx={ctx} onDismiss={lead?.dismissProposal} />;
 		case "page":
 			return (
 				<View style={styles.inlineRow}>
@@ -506,7 +516,7 @@ function Waiting({
 				<ScrollView style={styles.waitingList} contentContainerStyle={styles.gap}>
 					{tasks.map((t) => (
 						<QuestionCard
-							key={t.id}
+							key={t.question?.id}
 							task={t}
 							onOpenTask={(task) => ctx.openTask(task.id)}
 							onAnswer={onAnswer}
@@ -519,6 +529,13 @@ function Waiting({
 }
 
 export function LeadScreen({
+	notice,
+	control,
+	readOnly,
+	historyToggle,
+	historyVersion,
+	mainChat,
+	chatKey,
 	lead,
 	boxLabel,
 	supported,
@@ -531,6 +548,13 @@ export function LeadScreen({
 	callKeyMissing,
 	onAddCallKey,
 }: {
+	notice?: string;
+	readOnly?: boolean;
+	historyToggle?: { label: string; run(): void };
+	historyVersion?: string;
+	control?: { label: string; run(): Promise<void> };
+	mainChat?: ReturnType<typeof mainChatClient> | null;
+	chatKey: string;
 	lead: LeadClient | null;
 	/** The box it runs on, named when the phone holds more than one; else null. */
 	boxLabel?: string | null;
@@ -551,17 +575,25 @@ export function LeadScreen({
 	const [snap, setSnap] = useState<LeadSnapshot | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [reload, setReload] = useState(0);
+	const [switching, setSwitching] = useState(false);
 	const loadingOlder = useRef(false);
-	const [text, setTextState] = useState(draftText);
-	const [files, setFilesState] = useState<PickedFile[]>(draftFiles);
+	const admitting = useRef(false);
+	const [sending, setSending] = useState(false);
+	const [draft] = useState(() => {
+		const value = drafts.get(chatKey) ?? { text: "", files: [] };
+		drafts.set(chatKey, value);
+		return value;
+	});
+	const [text, setTextState] = useState(draft.text);
+	const [files, setFilesState] = useState<PickedFile[]>(draft.files);
 	const [attaching, setAttaching] = useState(false);
 	const [note, setNote] = useState<string | null>(null);
 	const setText = (t: string) => {
-		draftText = t;
+		draft.text = t;
 		setTextState(t);
 	};
 	const setFiles = (f: PickedFile[]) => {
-		draftFiles = f;
+		draft.files = f;
 		setFilesState(f);
 	};
 
@@ -571,6 +603,7 @@ export function LeadScreen({
 		let live = true;
 		setSnap(null);
 		setLoadError(null);
+		if (mainChat) return;
 		// Listening first: the box starts pushing on our first call, and anything
 		// pushed before the snapshot's reply is already in it.
 		const off = lead.onEvent((e) => setSnap((s) => (s ? applyLeadEvent(s, e) : s)));
@@ -584,7 +617,28 @@ export function LeadScreen({
 			live = false;
 			off();
 		};
-	}, [lead, supported, reload]);
+	}, [lead, supported, reload, mainChat]);
+
+	// Role discovery already verifies the main revision. Refresh only when
+	// it changes, including after reconnecting, while retaining paged history.
+	useEffect(() => {
+		if (!mainChat || !supported) return;
+		let live = true;
+		void mainChat.snapshot({ tail: PAGE }).then(
+			(next) => {
+				if (live) {
+					setSnap((prev) => mergeLeadTail(prev, next));
+					setLoadError(null);
+				}
+			},
+			(error) => {
+				if (live) setLoadError(cleanError(error));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [mainChat, supported, reload, historyVersion]);
 
 	const openTask = useCallback(
 		(ref: string) => {
@@ -603,9 +657,9 @@ export function LeadScreen({
 				if (t) onOpenTask(t);
 			},
 			knowsLink: (ref, label) => findLinkedTask(tasks, ref, label) != null,
-			startProposal: onStartProposal,
+			startProposal: mainChat || readOnly ? undefined : onStartProposal,
 		}),
-		[tasks, openTask, onOpenTask, onStartProposal],
+		[tasks, openTask, onOpenTask, onStartProposal, mainChat, readOnly],
 	);
 	const blocks = useMemo(() => (snap ? toLeadBlocks(snap.items) : []), [snap]);
 	// Scrolled back to the oldest item held: the page before it, if the box has one.
@@ -641,6 +695,41 @@ export function LeadScreen({
 		[tasks],
 	);
 
+	const controlButton = control && (
+		<Pressable
+			style={styles.secondary}
+			accessibilityRole="button"
+			disabled={switching}
+			onPress={async () => {
+				setSwitching(true);
+				setNote(null);
+				try {
+					await control.run();
+				} catch (e) {
+					setNote(cleanError(e));
+				} finally {
+					setSwitching(false);
+				}
+			}}
+		>
+			<Text style={styles.secondaryText}>{control.label}</Text>
+		</Pressable>
+	);
+	const historyButton = historyToggle && (
+		<Pressable style={styles.secondary} accessibilityRole="button" onPress={historyToggle.run}>
+			<Text style={styles.secondaryText}>{historyToggle.label}</Text>
+		</Pressable>
+	);
+	if (notice)
+		return (
+			<View style={styles.center}>
+				<Text style={styles.centerTitle}>{boxLabel}</Text>
+				<Text style={styles.centerText}>{notice}</Text>
+				{controlButton}
+				{historyButton}
+				{note && <Text style={styles.errorText}>{note}</Text>}
+			</View>
+		);
 	if (!supported)
 		return (
 			<View style={styles.center}>
@@ -664,29 +753,46 @@ export function LeadScreen({
 	const busy = snap?.busy ?? false;
 	const last = blocks[blocks.length - 1];
 	const toolRunning = last?.kind === "tools" && last.tools.some((t) => t.result === undefined);
-	const canSend = (text.trim().length > 0 || files.length > 0) && !attaching && snap !== null;
+	const canSend =
+		(text.trim().length > 0 || files.length > 0) &&
+		!attaching &&
+		!sending &&
+		!readOnly &&
+		snap !== null &&
+		!(mainChat && busy);
 
 	const send = async (body = text, attach = files) => {
-		if (!body.trim() && !attach.length) return;
-		setText("");
-		setFiles([]);
+		if (admitting.current || readOnly || (!body.trim() && !attach.length)) return;
+		admitting.current = true;
+		setSending(true);
 		setNote(null);
+		const submission = leadSubmission(
+			draft.submission,
+			body,
+			attach.map((f) => f.uri),
+			randomUUID,
+		);
+		draft.submission = submission;
 		try {
-			if (attach.length) setAttaching(true);
-			const paths = await filesToLead(lead, attach).finally(() => setAttaching(false));
-			await lead.send(body, paths);
+			const paths = await filesToLead(lead, attach);
+			await lead.send(body, paths, submission.id);
+			if (draft.submission === submission) delete draft.submission;
+			if (draft.text === text && draft.files === files) {
+				setText("");
+				setFiles([]);
+			}
 		} catch (e) {
-			// Put it back rather than lose it.
-			setText(body);
-			setFiles(attach);
 			setNote(cleanError(e));
+		} finally {
+			admitting.current = false;
+			setSending(false);
 		}
 	};
 
 	const attach = async () => {
 		setNote(null);
 		const picked = await chooseAttachments();
-		if (picked.files.length) setFiles([...draftFiles, ...picked.files]);
+		if (picked.files.length) setFiles([...draft.files, ...picked.files]);
 		setNote(picked.note);
 	};
 
@@ -702,25 +808,34 @@ export function LeadScreen({
 				<Text style={styles.eyebrow} numberOfLines={1}>
 					Lead · {boxLabel ?? "this box"}
 				</Text>
-				<View style={styles.headActions}>
-					<CallButton
-						boxLabel={boxLabel}
-						boxVersion={boxVersion}
-						onUpdateBox={onUpdateBox}
-						keyMissing={callKeyMissing}
-						onAddKey={onAddCallKey}
-					/>
-					<Pressable
-						onPress={newConversation}
-						disabled={!snap?.items.length}
-						hitSlop={10}
-						accessibilityRole="button"
-						accessibilityLabel="New conversation"
-					>
-						<Feather name="edit" size={16} color={snap?.items.length ? C.ink : C.faint} />
-					</Pressable>
-				</View>
+				{!mainChat && !readOnly && (
+					<View style={styles.headActions}>
+						<CallButton
+							boxLabel={boxLabel}
+							boxVersion={boxVersion}
+							onUpdateBox={onUpdateBox}
+							keyMissing={callKeyMissing}
+							onAddKey={onAddCallKey}
+						/>
+						<Pressable
+							onPress={newConversation}
+							disabled={!snap?.items.length}
+							hitSlop={10}
+							accessibilityRole="button"
+							accessibilityLabel="New conversation"
+						>
+							<Feather name="edit" size={16} color={snap?.items.length ? C.ink : C.faint} />
+						</Pressable>
+					</View>
+				)}
 			</View>
+			{(controlButton || historyButton) && (
+				<View style={styles.row}>
+					{controlButton}
+					{historyButton}
+					{readOnly && note && <Text style={styles.errorText}>{note}</Text>}
+				</View>
+			)}
 
 			{loadError ? (
 				<View style={styles.center}>
@@ -735,18 +850,21 @@ export function LeadScreen({
 				</View>
 			) : blocks.length === 0 && !busy ? (
 				<ScrollView contentContainerStyle={styles.empty} keyboardShouldPersistTaps="handled">
-					<Text style={styles.centerTitle}>Ask the Lead</Text>
+					<Text style={styles.centerTitle}>{readOnly ? "No messages yet" : "Ask the Lead"}</Text>
 					<Text style={styles.centerText}>
-						Ask about this box's tasks, or tell their agents what to do. The Lead runs on this box,
-						with your Claude Code there.
+						{mainChat
+							? "Messages sent to the main Lead appear here."
+							: "Ask about this box's tasks, or tell their agents what to do."}
 					</Text>
-					<View style={styles.suggestions}>
-						{SUGGESTIONS.map((s) => (
-							<Pressable key={s} style={styles.suggestion} onPress={() => void send(s, [])}>
-								<Text style={styles.suggestionText}>{s}</Text>
-							</Pressable>
-						))}
-					</View>
+					{!readOnly && (
+						<View style={styles.suggestions}>
+							{SUGGESTIONS.map((s) => (
+								<Pressable key={s} style={styles.suggestion} onPress={() => void send(s, [])}>
+									<Text style={styles.suggestionText}>{s}</Text>
+								</Pressable>
+							))}
+						</View>
+					)}
 				</ScrollView>
 			) : (
 				<FlatList
@@ -755,7 +873,7 @@ export function LeadScreen({
 					keyExtractor={(b) => (b.kind === "item" ? b.item.id : b.id)}
 					renderItem={({ item }) => (
 						<View style={styles.row}>
-							<Block block={item} ctx={ctx} lead={lead} />
+							<Block block={item} ctx={ctx} lead={mainChat || readOnly ? null : lead} />
 						</View>
 					)}
 					// The top of an inverted list is its end: what streams in now.
@@ -788,76 +906,84 @@ export function LeadScreen({
 				/>
 			)}
 
-			{asking.length > 0 && <Waiting tasks={asking} ctx={ctx} onAnswer={lead.answer} />}
+			{!mainChat && !readOnly && asking.length > 0 && (
+				<Waiting tasks={asking} ctx={ctx} onAnswer={lead.answer} />
+			)}
 
-			<View style={styles.composer}>
-				<CallBar />
-				{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
-				<AttachmentStrip
-					files={files}
-					onRemove={(f) => setFiles(draftFiles.filter((x) => x !== f))}
-				/>
-				<View style={styles.box}>
-					<Pressable
-						onPress={() => void attach()}
-						disabled={attaching}
-						hitSlop={8}
-						style={styles.boxIcon}
-						accessibilityRole="button"
-						accessibilityLabel="Attach photos or files"
-					>
-						{attaching ? (
-							<ActivityIndicator size="small" color={C.muted} />
-						) : (
-							<Feather name="paperclip" size={18} color={C.muted} />
-						)}
-					</Pressable>
-					{/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
-					    once, mid-turn included, and stays on for the next conversation. */}
-					<Pressable
-						onPress={() =>
-							snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
-						}
-						disabled={!snap}
-						hitSlop={8}
-						style={styles.boxIcon}
-						accessibilityRole="switch"
-						accessibilityLabel="Auto mode"
-						accessibilityState={{ checked: snap?.auto === true }}
-					>
-						<Feather name="zap" size={17} color={snap?.auto ? C.amber : C.muted} />
-					</Pressable>
-					<TextInput
-						style={styles.input}
-						value={text}
-						onChangeText={setText}
-						placeholder="Message the Lead"
-						placeholderTextColor={C.faint}
-						multiline
-						accessibilityLabel="Message the Lead"
+			{!readOnly && (
+				<View style={styles.composer}>
+					{!mainChat && <CallBar />}
+					{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
+					<AttachmentStrip
+						files={files}
+						onRemove={(f) => setFiles(draft.files.filter((x) => x !== f))}
 					/>
-					{busy ? (
-						<Pressable
-							style={styles.sendBtn}
-							onPress={() => void lead.interrupt().catch(() => {})}
-							accessibilityRole="button"
-							accessibilityLabel="Stop"
-						>
-							<Feather name="square" size={13} color={INK_ON_WHITE} />
-						</Pressable>
-					) : (
-						<Pressable
-							style={[styles.sendBtn, !canSend && styles.off]}
-							onPress={() => void send()}
-							disabled={!canSend}
-							accessibilityRole="button"
-							accessibilityLabel="Send"
-						>
-							<Feather name="arrow-up" size={17} color={INK_ON_WHITE} />
-						</Pressable>
-					)}
+					<View style={styles.box}>
+						{!mainChat && (
+							<>
+								<Pressable
+									onPress={() => void attach()}
+									disabled={attaching}
+									hitSlop={8}
+									style={styles.boxIcon}
+									accessibilityRole="button"
+									accessibilityLabel="Attach photos or files"
+								>
+									{attaching ? (
+										<ActivityIndicator size="small" color={C.muted} />
+									) : (
+										<Feather name="paperclip" size={18} color={C.muted} />
+									)}
+								</Pressable>
+								{/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
+					    once, mid-turn included, and stays on for the next conversation. */}
+								<Pressable
+									onPress={() =>
+										snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
+									}
+									disabled={!snap}
+									hitSlop={8}
+									style={styles.boxIcon}
+									accessibilityRole="switch"
+									accessibilityLabel="Auto mode"
+									accessibilityState={{ checked: snap?.auto === true }}
+								>
+									<Feather name="zap" size={17} color={snap?.auto ? C.amber : C.muted} />
+								</Pressable>
+							</>
+						)}
+						<TextInput
+							style={styles.input}
+							value={text}
+							onChangeText={setText}
+							placeholder="Message the Lead"
+							placeholderTextColor={C.faint}
+							multiline
+							accessibilityLabel="Message the Lead"
+						/>
+						{busy && !mainChat ? (
+							<Pressable
+								style={styles.sendBtn}
+								onPress={() => void lead.interrupt().catch(() => {})}
+								accessibilityRole="button"
+								accessibilityLabel="Stop"
+							>
+								<Feather name="square" size={13} color={INK_ON_WHITE} />
+							</Pressable>
+						) : (
+							<Pressable
+								style={[styles.sendBtn, !canSend && styles.off]}
+								onPress={() => void send()}
+								disabled={!canSend}
+								accessibilityRole="button"
+								accessibilityLabel="Send"
+							>
+								<Feather name="arrow-up" size={17} color={INK_ON_WHITE} />
+							</Pressable>
+						)}
+					</View>
 				</View>
-			</View>
+			)}
 		</View>
 	);
 }

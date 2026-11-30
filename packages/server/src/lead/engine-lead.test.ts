@@ -13,6 +13,7 @@ import {
 	LEAD_CH,
 	LEAD_EVENT,
 	type LeadFile,
+	type LeadRole,
 	type LeadSnapshot,
 	type ServerFrame,
 } from "@ateam/protocol";
@@ -91,11 +92,12 @@ function connect(ext: ReturnType<typeof engineLead>) {
 	return { call, sent, events };
 }
 
-function setup(idleStopMs?: number) {
+function setup(idleStopMs?: number, role?: () => Promise<LeadRole | null>) {
 	const dir = join(mkdtempSync(join(tmpdir(), "box-lead-")), "lead");
 	const procs: FakeClaude[] = [];
 	const ext = engineLead({
 		...fakeEngine(),
+		role,
 		dir,
 		...(idleStopMs ? { idleStopMs } : {}),
 		spawnClaude: (args) => {
@@ -108,6 +110,30 @@ function setup(idleStopMs?: number) {
 }
 
 describe("a box's own Lead over the engine's RPC", () => {
+	it("admits new turns only while this machine holds the shared Lead role", async () => {
+		const pair = { id: "pair", mac: true, main: "Laptop", fallback: "Box" };
+		let active: LeadRole["active"] = "main";
+		const { ext, procs } = setup(undefined, async () => ({ pair, self: "Box", active }));
+		const phone = connect(ext);
+		try {
+			await expect(phone.call(LEAD_CH.send, "too early")).rejects.toThrow("Laptop");
+			active = "fallback";
+			await phone.call(LEAD_CH.send, "fallback turn");
+			active = null;
+			await expect(phone.call(LEAD_CH.send, "unknown")).rejects.toThrow("unknown");
+			await expect(phone.call(LEAD_CH.reply, "task", "late reply")).rejects.toThrow("unknown");
+			await expect(phone.call(LEAD_CH.reset)).rejects.toThrow("unknown");
+			active = "main";
+			await expect(phone.call(LEAD_CH.send, "too late")).rejects.toThrow("Laptop");
+			const snap = (await phone.call(LEAD_CH.snapshot)) as LeadSnapshot;
+			expect(snap.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
+				"fallback turn",
+			]);
+			expect(procs).toHaveLength(1);
+		} finally {
+			ext.dispose();
+		}
+	});
 	it("costs nothing until called, then pushes its events to that connection only", async () => {
 		const { dir, procs, ext } = setup();
 		expect(existsSync(dir)).toBe(false);
@@ -129,7 +155,7 @@ describe("a box's own Lead over the engine's RPC", () => {
 		// The box's words, not the Mac's: the user may be on either.
 		const prompt = p.args[p.args.indexOf("--append-system-prompt") + 1] ?? "";
 		expect(prompt).toContain("on their phone or on their Mac");
-		expect(prompt).toContain("this box's tasks only");
+		expect(prompt).toContain("You see this box's tasks, and those on the machines");
 		expect(prompt).not.toContain("Mac or on");
 		p.say(
 			{ type: "system", subtype: "init", session_id: "s1" },
@@ -383,18 +409,27 @@ describe("the box's words", () => {
 	});
 });
 
-
 it("shares machine Chat settings between desktop and legacy phone Auto calls", async () => {
- const dir = join(mkdtempSync(join(tmpdir(), "box-chat-prefs-")), "lead");
- const preferences = chatPreferences(dir, join(dir, "../settings.json"), async () => true);
- const ext = engineLead({ ...fakeEngine(), dir, preferences, spawnClaude: args => new FakeClaude(args) as unknown as ChildProcess });
- const desktop = connect(ext), phone = connect(ext);
- try {
-  await desktop.call(LEAD_CH.updateSettings, { agent: "codex", auto: true });
-  expect(await phone.call(LEAD_CH.snapshot)).toMatchObject({ auto: true, items: [] });
-  expect(existsSync(dir)).toBe(false);
-  await phone.call(LEAD_CH.setAuto, false);
-  expect(await desktop.call(LEAD_CH.settings)).toMatchObject({ settings: { agent: "codex", auto: false } });
-  await expect(phone.call(LEAD_CH.updateSettings, { auto: "yes" })).rejects.toThrow("Auto");
- } finally { ext.dispose(); }
+	const dir = join(mkdtempSync(join(tmpdir(), "box-chat-prefs-")), "lead");
+	const preferences = chatPreferences(dir, join(dir, "../settings.json"), async () => true);
+	const ext = engineLead({
+		...fakeEngine(),
+		dir,
+		preferences,
+		spawnClaude: (args) => new FakeClaude(args) as unknown as ChildProcess,
+	});
+	const desktop = connect(ext),
+		phone = connect(ext);
+	try {
+		await desktop.call(LEAD_CH.updateSettings, { agent: "codex", auto: true });
+		expect(await phone.call(LEAD_CH.snapshot)).toMatchObject({ auto: true, items: [] });
+		expect(existsSync(dir)).toBe(false);
+		await phone.call(LEAD_CH.setAuto, false);
+		expect(await desktop.call(LEAD_CH.settings)).toMatchObject({
+			settings: { agent: "codex", auto: false },
+		});
+		await expect(phone.call(LEAD_CH.updateSettings, { auto: "yes" })).rejects.toThrow("Auto");
+	} finally {
+		ext.dispose();
+	}
 });

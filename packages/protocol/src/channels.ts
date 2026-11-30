@@ -53,6 +53,7 @@ export const CH = {
 	loopsUpdate: "loops:update",
 	loopsDelete: "loops:delete",
 	agentsList: "agents:list",
+	agentsEffort: "agents:effort",
 	agentsInstall: "agents:install",
 	searchSessions: "search:sessions",
 	skillsList: "skills:list",
@@ -70,7 +71,18 @@ export const CH = {
 	// The links this box holds to other boxes (cross-box, v30, links.ts). Box-
 	// addressed: the Mac, which holds every box, sets them up.
 	linksList: "links:list",
+	macBrowserSelect: "browser:selectMac",
+	macBrowserCall: "browser:macSessionCall",
+	sharedBrowserSelect: "browser:selectHost",
+	sharedBrowserGrant: "browser:grant",
+	sharedBrowserCall: "browser:call",
+	sharedBrowserView: "browser:hostView",
 	linksSet: "links:set",
+	linksRemove: "links:remove",
+	// The Mac joining a box's links (v40): it can't be dialled, so it offers itself
+	// on the connection it opened and the box calls back down it (duplex.ts).
+	linksOffer: "links:offer",
+	linksWithdraw: "links:withdraw",
 	fsListDir: "fs:listDir",
 	utilPickFiles: "util:pickFiles",
 	utilAttachImages: "util:attachImages",
