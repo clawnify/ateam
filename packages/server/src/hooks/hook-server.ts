@@ -171,6 +171,7 @@ type BrowserRelay = (
 	terminalId: string,
 	service: BrowserService,
 	body: string,
+	signal: AbortSignal,
 ) => Promise<BrowserReply>;
 export class HookServer extends EventEmitter {
 	private server?: http.Server;
@@ -240,6 +241,10 @@ export class HookServer extends EventEmitter {
 					)
 						return json(403, { error: "Unauthorized browser request" });
 					const relay = this.browserRelay;
+					const caller = new AbortController();
+					res.once("close", () => {
+						if (!res.writableEnded) caller.abort();
+					});
 					void (async () => {
 						const chunks: Buffer[] = [];
 						let size = 0;
@@ -253,6 +258,7 @@ export class HookServer extends EventEmitter {
 							terminalId,
 							service as BrowserService,
 							Buffer.concat(chunks).toString("utf8"),
+							caller.signal,
 						);
 						res.writeHead(result.status, { "content-type": "application/json" });
 						res.end(result.body);

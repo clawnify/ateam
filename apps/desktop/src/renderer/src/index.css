@@ -3544,6 +3544,14 @@ input {
 	justify-content: space-between;
 	gap: 12px;
 }
+/* A long worker or browser host name still shares the existing Settings row. */
+.box-browser-row label {
+	overflow-wrap: anywhere;
+}
+.box-browser-row select {
+	min-width: 0;
+	max-width: 60%;
+}
 /* A box's own proxy (BoxProxy): its address, a form to set it, and two switches. */
 .box-proxy {
 	display: flex;
