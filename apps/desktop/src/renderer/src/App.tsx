@@ -4475,7 +4475,7 @@ export function TaskPanel({
 				<BranchLine task={task} machine={alias} />
 			</div>
 
-			<div className="actions">
+			<div className="actions group/tab-row">
 				{/* Left: this task's sessions and saved docs, and the `+` for another tab. What kind
 				    of agent session you get is the composer's question, not a row of
 				    buttons — so the row stays legible however many tabs are open. */}
@@ -4584,29 +4584,30 @@ export function TaskPanel({
 							</button>
 						</div>
 					))}
-					<Menu
-						icon={Plus}
-						label="New tab"
-						items={[
-							{
-								label: "New agent session…",
-								icon: Play,
-								onClick: () => setSessionComposerOpen(true),
-							},
-							{ label: "Terminal", icon: SquareTerminal, onClick: shell },
-							{ label: "Resume last conversation", icon: History, onClick: resumeLast },
-							...pages
-								.filter(
-									(page) => pageChoices.get(page.id) === false && page.id !== task.question?.pageId,
-								)
-								.map((page) => ({
-									label: `Reopen ${page.title}`,
-									icon: FileText,
-									onClick: () => openPage(page),
-								})),
-						]}
-					/>
 				</div>
+				<Menu
+					icon={Plus}
+					label="New tab"
+					className="ml-2 opacity-0 group-hover/tab-row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+					items={[
+						{
+							label: "New agent session…",
+							icon: Play,
+							onClick: () => setSessionComposerOpen(true),
+						},
+						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
+						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
+						...pages
+							.filter(
+								(page) => pageChoices.get(page.id) === false && page.id !== task.question?.pageId,
+							)
+							.map((page) => ({
+								label: `Reopen ${page.title}`,
+								icon: FileText,
+								onClick: () => openPage(page),
+							})),
+					]}
+				/>
 
 				<span className="spacer" />
 
