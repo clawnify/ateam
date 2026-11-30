@@ -536,15 +536,29 @@ them unasked, so the call button stays off until the box is updated.
 
 To keep your laptop as the main Lead and use a fallback while it sleeps, open
 **Settings → Boxes** on the Mac. Turn on **This Mac and your boxes reach each other**,
-then choose **Use as fallback** on a connected box that supports shared Lead roles.
+then choose **Use as fallback and share main history** on a connected box that supports shared Lead roles.
 For two box-hosted Leads, turn on **Boxes reach each other**, choose **Run the Lead
 here** on the main box, then choose the fallback on the other box.
 
-Ateam Go names the active laptop while it is awake. When the laptop stops answering,
-the fallback takes new messages in its own chat. When the laptop returns, its original
-chat resumes. A linked box can find the active machine through `list_peers` while
-the laptop sleeps. If it loses contact with the fallback, it reports the role as
-unknown. **Remove fallback** on the box's card turns off automatic switching.
+With the main machine awake, Ateam Go opens its conversation. If the phone reaches
+it through the fallback, you can read the main history. Send messages, attach files,
+make calls, and approve requests from a direct connection to the active Lead. Both
+machines need an updated Ateam for chat through the fallback, and the phone needs
+a paired connection or SSH. For an existing pair, choose **Share main history** on the fallback’s card in **Settings → Boxes** to enable this access.
+
+Choose **Take control** in the chat to switch to the fallback's own conversation.
+After an automatic takeover, **Keep control here** keeps the fallback selected.
+Choose **View main conversation** to read a reachable main without changing control,
+then **Back to fallback chat** to continue there. A manually selected fallback keeps control across reconnects until you return control to the main. Without
+a manual switch, the fallback takes over when the main stops answering and the
+main resumes when it returns.
+
+If the main loses contact with the fallback, you can still read its history.
+Choose **Take control** to send there during the outage. Both machines may then
+receive messages. When they reconnect, they follow the fallback's selection.
+Each keeps the messages sent to its own conversation. Linked boxes can still find the
+active machine through `list_peers`. **Remove fallback** on the
+box's card turns off automatic switching.
 
 Without a shared fallback, the phone uses the Lead of the box you pick in **Boxes** (swipe the box's
 card, then **Lead**), or the box you used last until you pick one. That box is the

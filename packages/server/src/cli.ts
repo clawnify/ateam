@@ -27,6 +27,9 @@ import {
 	type BoxWake,
 	CH,
 	createAggregate,
+	LEAD_CH,
+	type LeadItem,
+	type LeadSnapshot,
 	splitServerTransport,
 } from "@ateam/protocol";
 import { ownDaemon, startupGate } from "./daemon-ownership";
@@ -37,6 +40,7 @@ import type { Engine } from "./engine";
 import { createEngine } from "./engine";
 import { engineLead } from "./lead/engine-lead";
 import { chatPreferences } from "./lead/settings";
+import { sharedMainChat } from "./lead/shared-chat";
 import { BoxLinks, offerExtension } from "./links";
 import { Pairings } from "./pairing";
 import { BoxProxy } from "./proxy";
@@ -81,6 +85,7 @@ const INSTALL_DIR = dirname(SELF);
 let sleepControl: SleepControl | null = null;
 // Served beside the dispatcher on every connection, once the engine is up.
 let extensions: RpcExtension[] = [];
+let peerChat: import("./rpc").ServeOptions["peerChat"];
 // The links this box holds (links.ts), once the engine is up: the computer on a
 // connection can offer itself as one (links:offer).
 let boxLinks: BoxLinks | null = null;
@@ -246,6 +251,23 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				}),
 		},
 	});
+	const shared = sharedMainChat();
+	lead.subscribe(() => shared.changed());
+	peerChat = async (id, key, request) => {
+		if (!(await links.acceptsMainChat(id, key)))
+			throw new Error("This fallback does not have access to the main chat.");
+		return shared.handle(
+			{
+				snapshot: (tail) => lead.handle(LEAD_CH.snapshot, [{ tail }]) as Promise<LeadSnapshot>,
+				older: (before, limit) =>
+					lead.handle(LEAD_CH.older, [before, limit]) as Promise<{
+						items: LeadItem[];
+						more: boolean;
+					}>,
+			},
+			request,
+		);
+	};
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
 		methods: [CH.linksList, CH.linksSet, CH.linksRemove, CH.sharedBrowserSelect],
@@ -344,10 +366,11 @@ function serveClient(
 	// The Mac, which no box can dial, joins the links from its own connection: the
 	// box reaches it back down the same one (links.ts offerExtension).
 	const { main, back } = splitServerTransport(transport);
-	const offer = boxLinks ? offerExtension(boxLinks, back) : null;
+	const offer = boxLinks ? offerExtension(boxLinks, back, undefined, trusted) : null;
 	if (offer) transport.onClose?.(() => offer.close());
 	serveRpc(engine, dispatcher, main, offer ? [...extensions, offer] : extensions, {
 		trusted,
+		peerChat,
 		pairing,
 		wsAddr,
 		provider: providerReport(

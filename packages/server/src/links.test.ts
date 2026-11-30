@@ -22,6 +22,7 @@ import {
 import { WebSocketServer } from "ws";
 import type { Dispatcher } from "./dispatcher";
 import type { Engine } from "./engine";
+import { sharedMainChat } from "./lead/shared-chat";
 import {
 	BoxLinks,
 	LINKED_BUDGET,
@@ -36,8 +37,9 @@ import {
 	LinkLimiter,
 	LiveConnections,
 	type PairingGuard,
-	type RpcExtension,
 	RedeemLimiter,
+	type RpcExtension,
+	type ServeOptions,
 	type ServerTransport,
 	serveRpc,
 } from "./rpc";
@@ -101,6 +103,7 @@ function fakeBox(tasks: { taskId: string; name: string; branch: string }[]) {
 function pipe(
 	box: ReturnType<typeof fakeBox>,
 	extensions: RpcExtension[] = [],
+	options: ServeOptions = {},
 ): ReturnType<LinkConnector> {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
@@ -123,7 +126,7 @@ function pipe(
 		},
 		close,
 	};
-	serveRpc(box.engine, box.dispatcher, server, extensions, { pairing: box.guard });
+	serveRpc(box.engine, box.dispatcher, server, extensions, { pairing: box.guard, ...options });
 	const transport: ClientTransport = {
 		send: (f) => {
 			if (!closed) queueMicrotask(() => toServer?.(f));
@@ -560,6 +563,10 @@ describe("the Mac in a box's links", () => {
 			CH.tasksRemove,
 			CH.tasksAnswerQuestion,
 			CH.peersSendFromLead,
+			LEAD_ROLE.mainChat,
+			LEAD_ROLE.control,
+			LEAD_ROLE.relayKey,
+			LEAD_ROLE.grantRelay,
 			"pty:write",
 		])
 			await expect(toMac?.handle(method, [{}])).rejects.toThrow(BOX_REFUSED);
@@ -902,6 +909,79 @@ describe("the active Lead on paired machines", () => {
 			mainLinks.dispose();
 		}
 	});
+	it("shares a box main with its configured fallback and reconciles explicit offline control", async () => {
+		const a = fakeBox([]),
+			b = fakeBox([]);
+		let disconnect: (() => void) | undefined;
+		let connected = true;
+		const main: BoxLinks = new BoxLinks({
+			dataDir: dir(),
+			retryMs: [5],
+			connect: () => {
+				if (!connected) throw new Error("offline");
+				const connection = pipe(b, [fallback.leadExtension()]);
+				disconnect = connection.close;
+				return connection;
+			},
+		});
+		const fallback: BoxLinks = new BoxLinks({
+			dataDir: dir(),
+			connect: () =>
+				pipe(a, [main.leadExtension()], {
+					peerChat: async (id, key, request) => {
+						if (!(await main.acceptsMainChat(id, key))) throw new Error("No grant");
+						return (request as { op: string }).op === "version" ? "revision" : "history";
+					},
+				}),
+		});
+		const pair = {
+			id: "boxes",
+			main: "main",
+			fallback: "fallback",
+			mac: false,
+			shareHistory: true as const,
+		};
+		const f = fallback.leadExtension(),
+			m = main.leadExtension();
+		try {
+			await main.set({ self: "main", links: [{ name: "fallback", url: GAMMA }] });
+			await fallback.set({ self: "fallback", links: [{ name: "main", url: BETA }] });
+			fallback.configureLead(pair, null);
+			await tick();
+			const key = await f.handle(LEAD_ROLE.relayKey, [pair.id]);
+			expect(await f.handle(LEAD_ROLE.status, [])).not.toHaveProperty("relay");
+			await expect(f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).rejects.toThrow(
+				"No grant",
+			);
+			await m.handle(LEAD_ROLE.grantRelay, [pair.id, key]);
+			// An earlier denied version check is cached for one second.
+			await Bun.sleep(1010);
+			expect(await f.handle(LEAD_ROLE.status, [])).toMatchObject({
+				relay: true,
+				historyVersion: "revision",
+			});
+			expect(await f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).toBe("history");
+			expect(await main.acceptsMainChat(pair.id, "unrelated")).toBe(false);
+			await f.handle(LEAD_ROLE.control, [pair.id, "fallback"]);
+			expect(await f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
+			connected = false;
+			disconnect?.();
+			expect(await main.leadStatus()).toMatchObject({ active: null });
+			await m.handle(LEAD_ROLE.control, [pair.id, "main"]);
+			expect(await main.leadStatus()).toMatchObject({ active: "main", offline: true });
+			expect(await main.acceptsMainChat(pair.id, key)).toBe(false);
+			connected = true;
+			for (let i = 0; i < 100 && main.status()[0]?.state !== "connected"; i++) await tick();
+			expect(await main.leadStatus()).toMatchObject({ active: "fallback" });
+			await f.handle(LEAD_ROLE.control, [pair.id, "main"]);
+			await m.handle(LEAD_ROLE.grantRelay, [pair.id, null]);
+			expect(await main.acceptsMainChat(pair.id, key)).toBe(false);
+		} finally {
+			main.dispose();
+			fallback.dispose();
+		}
+	});
+
 	it("reports an open but silent laptop, failback, and loss of the fallback over WebSockets", async () => {
 		const dataDir = dir();
 		const fallback = new BoxLinks({ dataDir, probeMs: 15, callTimeoutMs: 80 });
@@ -939,14 +1019,37 @@ describe("the active Lead on paired machines", () => {
 		const client = createRpcClient(phone.transport);
 		const { main, back } = splitClientTransport(desktop.transport);
 		const rpc = createRpcClient(main);
-		const pair = { id: "test-pair", main: "laptop", fallback: "fallback", mac: true };
+		const pair = {
+			id: "test-pair",
+			main: "laptop",
+			fallback: "fallback",
+			mac: true,
+			shareHistory: true as const,
+		};
 		let asleep = false;
 		const mac = fakeBox([]);
 		const dispatch = mac.dispatcher.handle.bind(mac.dispatcher);
 		mac.dispatcher.handle = (m, args, ctx) =>
 			asleep ? new Promise(() => {}) : dispatch(m, args, ctx);
+		const shared = sharedMainChat();
+		const texts = ["from the main"];
 		serveRpc(mac.engine, mac.dispatcher, back, [], {
 			link: { name: "fallback", limiter: new LinkLimiter() },
+			peerChat: async (id, _key, request) => {
+				if (id !== pair.id) throw new Error("Wrong pair");
+				return shared.handle(
+					{
+						snapshot: () => ({
+							busy: false,
+							auto: false,
+							draft: "",
+							items: texts.map((text, i) => ({ kind: "user", id: String(i), text, at: i })),
+						}),
+						older: () => ({ items: [], more: false }),
+					},
+					request,
+				);
+			},
 		});
 		try {
 			await rpc.call(CH.systemHello, [{ token: desktopGrant.token }]);
@@ -957,13 +1060,46 @@ describe("the active Lead on paired machines", () => {
 			});
 			await linksClient(rpc).offer("laptop");
 			expect(await observer.leadStatus()).toBeNull();
-			await rpc.call(LEAD_ROLE.configure, [pair, null]);
-			expect(await client.call(LEAD_ROLE.status)).toEqual({
+			await rpc.call(LEAD_ROLE.configure, [{ ...pair, shareHistory: undefined }, null]);
+			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relay");
+			await rpc.call(LEAD_ROLE.configure, [pair, pair.id]);
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({
+				control: true,
+				relay: true,
 				pair,
 				self: "fallback",
 				active: "main",
 			});
-			expect(await observer.leadStatus()).toEqual({ pair, self: "observer", active: "main" });
+			expect(await observer.leadStatus()).toMatchObject({ pair, self: "observer", active: "main" });
+			const mainChat = (request: unknown) => client.call(LEAD_ROLE.mainChat, [pair.id, request]);
+			expect(
+				await mainChat({ op: "send", text: "from the phone" }).catch((e) => e.message),
+			).toContain("read-only");
+			const first = (await mainChat({ op: "snapshot", count: 20 })) as { version: string };
+			expect(first).toMatchObject({ snapshot: { items: [{ text: "from the main" }] } });
+			expect(await mainChat({ op: "snapshot", count: 20, version: first.version })).toMatchObject({
+				snapshot: null,
+			});
+			expect(await mainChat({ op: "reset" }).catch((e) => e.message)).toContain("read-only");
+			await client.call(LEAD_ROLE.control, [pair.id, "fallback"]);
+			expect((await observer.leadStatus())?.active).toBe("fallback");
+			expect(await mainChat({ op: "snapshot" })).toMatchObject({
+				snapshot: { items: [{ text: "from the main" }] },
+			});
+			expect(await mainChat({ op: "send", text: "late" }).catch((e) => e.message)).toContain(
+				"read-only",
+			);
+			expect(
+				await client.call(LEAD_ROLE.control, ["old-pair", "main"]).catch((e) => e.message),
+			).toContain("changed");
+			const held = new BoxLinks({ dataDir });
+			const detach = held.attach(pair.main, rpc, "gone");
+			expect(held.authority()).toMatchObject({ active: "fallback", held: true });
+			detach();
+			held.dispose();
+			await rpc.call(LEAD_ROLE.control, [pair.id, "main"]);
+			expect(await mainChat({ op: "older", before: "0" })).toEqual({ items: [], more: false });
+			expect(texts).toEqual(["from the main"]);
 			expect(() =>
 				observer.configureLead({ ...pair, id: "another", fallback: "observer" }, null),
 			).toThrow("already coordinates");
@@ -979,7 +1115,12 @@ describe("the active Lead on paired machines", () => {
 			expect(await client.call(LEAD_ROLE.status)).toMatchObject({ active: "fallback" });
 			// A restarted daemon knows the pair even with the Mac still away.
 			const restarted = new BoxLinks({ dataDir });
-			expect(restarted.authority()).toEqual({ pair, self: "fallback", active: "fallback" });
+			expect(restarted.authority()).toEqual({
+				pair,
+				self: "fallback",
+				active: "fallback",
+				control: true,
+			});
 			restarted.dispose();
 			asleep = false;
 			await until("main");

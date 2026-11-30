@@ -26,6 +26,7 @@ import {
 	type LeadPermissionAnswer,
 	type LeadRole,
 	type LeadSnapshot,
+	leadClient,
 	linksClient,
 	type TaskDTO,
 	withTimeout,
@@ -37,6 +38,7 @@ import {
 	LEAD_IDLE_STOP_MS,
 	nudgeFor,
 	readSettings,
+	sharedMainChat,
 	startCall,
 	startLead as startLeadCore,
 	updateSettings,
@@ -71,6 +73,7 @@ export interface LeadDeps {
 }
 
 export interface Lead {
+	mainChat(alias: string, pairId: unknown, request: unknown): Promise<unknown>;
 	role(): Promise<LeadRole | null>;
 	/** Feed every engine's taskUpdated here: followed tasks report back. */
 	onTaskUpdated(task: TaskDTO): void;
@@ -84,7 +87,7 @@ interface Chat {
 		beforeId: string,
 		limit: number,
 	): { items: LeadItem[]; more: boolean } | Promise<{ items: LeadItem[]; more: boolean }>;
-	send(text: string, paths?: string[]): void | Promise<void>;
+	send(text: string, paths?: string[], submissionId?: string): void | Promise<void>;
 	addPaths(paths: string[]): LeadAttachResult | Promise<LeadAttachResult>;
 	attachBytes(name: string, data: Uint8Array): LeadFile | Promise<LeadFile>;
 	thumb(path: string): string | null | Promise<string | null>;
@@ -136,7 +139,7 @@ function localChat(l: CoreLead): Chat {
 	return {
 		snapshot: (tail) => l.snapshot(tail),
 		older: (beforeId, limit) => l.older(beforeId, limit),
-		send: (text, paths) => l.send(text, paths),
+		send: (text, paths, id) => l.send(text, paths, id),
 		addPaths: (paths) => l.attachments.addPaths(paths),
 		attachBytes: (name, data) => l.attachBytes(name, data),
 		// Only attachments: the renderer never names a file on this Mac to be read.
@@ -162,6 +165,7 @@ function localChat(l: CoreLead): Chat {
 export async function startLead(deps: LeadDeps): Promise<Lead> {
 	const projectsDir = join(deps.dir, "projects");
 	const preferences = chatPreferences(deps.dir);
+	const shared = sharedMainChat();
 	// Every chat by project ("" = the main one), started once and kept until
 	// quit: a project chat's followed tasks keep reporting back with its window
 	// closed, and its agent stops itself when idle.
@@ -182,7 +186,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				deliver: (ownerId, paths) => deliverFiles(deps.router, ownerId, paths),
 				// The main chat's events reach the main window only while it shows them.
 				emit: (e) => {
-					if (project || (!remote && (!pair || active))) deps.sendTo(project, LEAD_CH.evtEvent, e);
+					if (!project) shared.changed();
+					if (project || !remote) deps.sendTo(project, LEAD_CH.evtEvent, e);
 				},
 				...(project
 					? {
@@ -209,6 +214,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	let pair = isLeadPair(initial.leadPair) ? initial.leadPair : null;
 	let active: LeadRole["active"] = null;
 	let changing = false;
+	let offlineControl = false;
+	let controlSupported = false;
+	let primaryControl = false;
+	let held = false;
+	let historyVersion: string | undefined;
+	let canReadMain = false;
+	let relayGrant: { id: string; primary: object; fallback: object } | null = null;
 	const chatHome = (): LeadHome =>
 		remote
 			? {
@@ -223,8 +235,16 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		if (!pair) return home;
 		return {
 			...home,
-			role: { pair, active, self: macLabel() },
-			...(active ? {} : { connected: false, canReact: false, canCall: false }),
+			role: {
+				pair,
+				active: offlineControl ? "main" : active,
+				...(offlineControl && { offline: true }),
+				self: macLabel(),
+				...(held && { held: true }),
+				...(canReadMain && { relay: true, historyVersion }),
+				...((controlSupported || primaryControl) && { control: true }),
+			},
+			...(active || offlineControl ? {} : { canReact: false, canCall: false }),
 		};
 	};
 	const tellHome = () => deps.sendTo(null, LEAD_CH.evtHome, homeOf());
@@ -252,18 +272,88 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const target = pair;
 		const link = deps.boxes.boxLink(target.fallback);
 		const run = async () => {
-			const status =
-				link?.supportsLeadRole === true &&
-				((await withTimeout(link.rpc.call(LEAD_ROLE.authority), 4_000, target.fallback).catch(
-					() => null,
-				)) as LeadRole | null);
+			const status = link?.supportsLeadRole
+				? await withTimeout(link.rpc.call(LEAD_ROLE.status), 4_000, target.fallback).catch(
+						() => undefined,
+					)
+				: undefined;
 			if (disposed || pair !== target || link !== deps.boxes.boxLink(target.fallback)) return;
-			const next = isLeadRole(status) && status.pair.id === target.id ? status.active : null;
-			const box = next === "fallback" ? target.fallback : target.mac ? null : target.main;
-			const changed = active !== next;
+			const report =
+				isLeadRole(status) && status.self === target.fallback && status.pair.id === target.id
+					? status
+					: null;
+			const primary = target.mac ? null : deps.boxes.boxLink(target.main);
+			const local =
+				!report && primary?.supportsMainChat
+					? await withTimeout(primary.rpc.call(LEAD_ROLE.status), 4_000, target.main).catch(
+							() => null,
+						)
+					: null;
+			if (
+				disposed ||
+				pair !== target ||
+				link !== deps.boxes.boxLink(target.fallback) ||
+				(primary && primary !== deps.boxes.boxLink(target.main))
+			)
+				return;
+			const localReport =
+				isLeadRole(local) && local.pair.id === target.id && local.self === target.main
+					? local
+					: null;
+			// The main box can still reach its authority when the desktop cannot.
+			const next =
+				report?.active ?? (localReport?.active === "main" && !localReport.offline ? "main" : null);
+			const canWorkOffline = target.mac && status === undefined;
+			const supported = report?.control === true || canWorkOffline;
+			const canClaimBox =
+				!!localReport?.control && (!localReport.active || localReport.offline === true);
+			const offline = target.mac ? canWorkOffline && offlineControl : localReport?.offline === true;
+			const readable = target.mac || !!primary || report?.relay === true;
+			const changed =
+				held !== !!report?.held ||
+				canReadMain !== readable ||
+				historyVersion !== report?.historyVersion ||
+				active !== next ||
+				offline !== offlineControl ||
+				controlSupported !== supported ||
+				primaryControl !== canClaimBox;
+			held = !!report?.held;
+			canReadMain = readable;
+			historyVersion = report?.historyVersion;
+			controlSupported = supported;
+			primaryControl = canClaimBox;
+			offlineControl = offline;
 			active = next;
+			const box = next === "fallback" ? target.fallback : target.mac ? null : target.main;
+
 			if (box !== (remote?.box ?? null)) moveTo(box);
 			else if (changed) tellHome();
+			if (
+				target.shareHistory &&
+				supported &&
+				link &&
+				primary?.supportsMainChat &&
+				(relayGrant?.id !== target.id ||
+					relayGrant.primary !== primary ||
+					relayGrant.fallback !== link)
+			) {
+				try {
+					const key = await withTimeout(
+						link.rpc.call(LEAD_ROLE.relayKey, [target.id]),
+						4_000,
+						target.fallback,
+					);
+					if (disposed || pair !== target || deps.boxes.boxLink(target.main) !== primary) return;
+					await withTimeout(
+						primary.rpc.call(LEAD_ROLE.grantRelay, [target.id, key]),
+						4_000,
+						target.main,
+					);
+					relayGrant = { id: target.id, primary, fallback: link };
+				} catch {
+					/* Keep the direct chat available and retry on the next role check. */
+				}
+			}
 		};
 		const request = run().finally(() => {
 			if (pending === request) pending = null;
@@ -302,15 +392,19 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				chat(id).catch((err) => console.error(`[ateam] Lead chat for ${id} failed:`, err));
 	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
 	/** The chat of the window that called. */
-	const lead = async (e: IpcMainInvokeEvent, expected?: string | null): Promise<Chat> => {
+	const lead = async (
+		e: IpcMainInvokeEvent,
+		expected?: string | null,
+		read = false,
+	): Promise<Chat> => {
 		const project = deps.projectOf(e.sender);
 		if (project) return localChat(await chat(project));
 		const call = callTargets.get(e.sender.id);
 		const before = expected === undefined ? (call ? call.box : (remote?.box ?? null)) : expected;
 		if (pair) {
 			await refresh();
-			if (!active)
-				throw new Error("Active Lead unknown. Reconnect the fallback in Settings → Boxes.");
+			if (!active && !offlineControl && !read)
+				throw new Error("Take control in the Lead chat or reconnect the fallback to send.");
 		}
 		if (before !== (remote?.box ?? null))
 			throw new Error("The active Lead changed. Open its chat and send again.");
@@ -339,18 +433,20 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	);
 	ipcMain.handle(LEAD_CH.snapshot, async (e, opts?: { tail?: unknown }) => {
 		const tail = opts?.tail;
-		return (await lead(e)).snapshot(typeof tail === "number" && tail >= 0 ? tail : undefined);
+		return (await lead(e, undefined, true)).snapshot(
+			typeof tail === "number" && tail >= 0 ? tail : undefined,
+		);
 	});
 	ipcMain.handle(LEAD_CH.older, async (e, beforeId: string, limit: number) =>
-		(await lead(e)).older(
+		(await lead(e, undefined, true)).older(
 			String(beforeId),
 			typeof limit === "number" && limit > 0 ? Math.min(limit, 500) : 100,
 		),
 	);
 	ipcMain.handle(
 		LEAD_CH.send,
-		async (e, text: string, paths?: string[], expected?: string | null) =>
-			(await lead(e, expected)).send(text, paths),
+		async (e, text: string, paths?: string[], expected?: string | null, id?: string) =>
+			(await lead(e, expected)).send(text, paths, id),
 	);
 	// Attach: paths dropped or pasted from Finder, or null for the picker.
 	ipcMain.handle(LEAD_CH.attach, async (e, paths: string[] | null, expected?: string | null) => {
@@ -370,7 +466,9 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			(await lead(e, expected)).attachBytes(String(name), data),
 	);
 	// A preview for an attached image, as a data: URL (the window's CSP allows no files).
-	ipcMain.handle(LEAD_CH.thumb, async (e, path: string) => (await lead(e)).thumb(String(path)));
+	ipcMain.handle(LEAD_CH.thumb, async (e, path: string) =>
+		(await lead(e, undefined, true)).thumb(String(path)),
+	);
 	ipcMain.handle(LEAD_CH.interrupt, async (e) => (await lead(e)).interrupt());
 	ipcMain.handle(LEAD_CH.reset, async (e, expected?: string | null) =>
 		(await lead(e, expected)).reset(),
@@ -442,6 +540,48 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		await refresh();
 		return homeOf();
 	});
+	ipcMain.handle(LEAD_ROLE.mainChat, async (e, id: string, request: unknown) => {
+		const current = pair;
+		if (deps.projectOf(e.sender) || !current || current.id !== id)
+			throw new Error("The Lead pair changed. Reopen the chat.");
+		if (current.mac) return shared.handle(main, request);
+		const link = deps.boxes.boxLink(current.main);
+		if (link) {
+			const client = leadClient(link.rpc);
+			return shared.handle(
+				{ snapshot: (tail) => client.snapshot({ tail }), older: client.older },
+				request,
+			);
+		}
+		const fallback = deps.boxes.boxLink(current.fallback);
+		if (!fallback || !current.shareHistory)
+			throw new Error("Reconnect the main to read its history.");
+		return withTimeout(fallback.rpc.call(LEAD_ROLE.mainChat, [id, request]), 15_000, current.main);
+	});
+	ipcMain.handle(LEAD_ROLE.control, async (e, id: string, target: "main" | "fallback") => {
+		const current = pair;
+		if (deps.projectOf(e.sender) || !current || id !== current.id || changing)
+			throw new Error("The Lead pair changed. Reopen the chat.");
+		await refresh();
+		if (current !== pair) throw new Error("The Lead pair changed.");
+		if (target === "main" && !active && current.mac && controlSupported) {
+			offlineControl = true;
+			tellHome();
+			return;
+		}
+		if (target === "main" && !active && !current.mac && primaryControl) {
+			const host = deps.boxes.boxLink(current.main);
+			if (!host) throw new Error("Reconnect the main machine to take control.");
+			await withTimeout(host.rpc.call(LEAD_ROLE.control, [id, target]), 4_000, current.main);
+			await refresh();
+			return;
+		}
+		const link = deps.boxes.boxLink(current.fallback);
+		if (!link || !controlSupported)
+			throw new Error("Reconnect and update the fallback to switch the Lead.");
+		await withTimeout(link.rpc.call(LEAD_ROLE.control, [id, target]), 4_000, current.fallback);
+		await refresh();
+	});
 	// Settings → Boxes moves the main chat. Only to a box that is held now, so
 	// its engine's version says it has a Lead at all.
 	ipcMain.handle(LEAD_CH.setHome, (_e, box: string | null): LeadHome => {
@@ -460,7 +600,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	});
 	ipcMain.handle(LEAD_CH.setFallback, async (_e, box: string | null): Promise<LeadHome> => {
 		if (changing) throw new Error("The Lead settings are being updated.");
-		if (box && pair) throw new Error("Remove the current fallback before choosing another.");
+		if (box && pair && (box !== pair.fallback || pair.shareHistory))
+			throw new Error("Remove the current fallback before choosing another.");
 		const alias = box ?? pair?.fallback;
 		if (!alias) return homeOf();
 		const link = deps.boxes.boxLink(alias);
@@ -473,7 +614,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				throw new Error(`Connect and update ${mainBox} first.`);
 		}
 		const next = box
-			? { id: randomUUID(), fallback: box, main: mainBox ?? macLabel(), mac: !mainBox }
+			? {
+					id: pair?.id ?? randomUUID(),
+					fallback: box,
+					main: mainBox ?? macLabel(),
+					mac: !mainBox,
+					shareHistory: true as const,
+				}
 			: null;
 		if (next && !isLeadPair(next))
 			throw new Error("Choose a fallback with a different name from the main Lead.");
@@ -489,6 +636,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				)
 					throw new Error(`Enable cross-box links so ${mainBox} can reach ${box}.`);
 			}
+			const previous = pair;
 			const current = (await withTimeout(
 				link.rpc.call(LEAD_ROLE.authority),
 				4_000,
@@ -501,6 +649,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			if (next) {
 				updateSettings({ client: { leadPair: next } });
 				pair = next;
+				offlineControl = false;
 				active = null;
 			}
 			if (next || (current && current.pair.id === pair?.id)) {
@@ -516,16 +665,30 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 						4_000,
 						alias,
 					)) as LeadRole | null;
-					if (next && !confirmed) {
-						updateSettings({ client: { leadPair: null } });
-						pair = null;
+					if (
+						(confirmed?.pair.id ?? null) !== (next?.id ?? null) ||
+						confirmed?.pair.shareHistory !== next?.shareHistory
+					) {
+						if (next) {
+							pair = previous;
+							updateSettings({ client: { leadPair: previous } });
+						}
+						throw error;
 					}
-					if ((confirmed?.pair.id ?? null) !== (next?.id ?? null)) throw error;
 				}
 			}
 			if (!next) {
+				const primary = pair && !pair.mac && deps.boxes.boxLink(pair.main);
+				if (primary && primary.supportsMainChat && pair)
+					await withTimeout(
+						primary.rpc.call(LEAD_ROLE.grantRelay, [pair.id, null]),
+						4_000,
+						pair.main,
+					);
+				relayGrant = null;
 				updateSettings({ client: { leadPair: null } });
 				pair = null;
+				offlineControl = false;
 				active = null;
 				moveTo(mainBox);
 			}
@@ -538,6 +701,12 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		}
 	});
 	return {
+		mainChat: async (alias, id, request) => {
+			const current = pair;
+			if (!current?.mac || !current.shareHistory || current.id !== id || current.fallback !== alias)
+				throw new Error("This box is not the configured fallback.");
+			return shared.handle(main, request);
+		},
 		role: async () => {
 			await refresh();
 			return homeOf().role ?? null;

@@ -1210,6 +1210,7 @@ export interface SystemInfo {
 	protocolVersion: number;
 	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
 	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).

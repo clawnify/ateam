@@ -163,6 +163,8 @@ export interface PairingGuard {
 }
 
 export interface ServeOptions {
+	/** The configured fallback can read main history after the owner enables sharing. */
+	peerChat?: (id: unknown, key: unknown, request: unknown) => Promise<unknown>;
 	/** Authenticated already (SSH, a local socket): never gated. */
 	trusted?: boolean;
 	/** The lock; absent, the connection is never gated (the desktop's own engine, tests). */
@@ -375,6 +377,7 @@ export function serveRpc(
 			return {
 				...info,
 				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
+				...(opts.peerChat && { supportsMainChat: true }),
 				...(installationId && admitted && !link ? { installationId } : {}),
 				...(supportsSharedBrowser ? { supportsSharedBrowser: true } : {}),
 				...(guard ? { pairing: state() } : {}),
@@ -388,6 +391,19 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
+		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat)
+			return opts.peerChat(args[0], args[1], args[2]);
+		if (
+			guard &&
+			!trusted &&
+			!device &&
+			(method === LEAD_ROLE.configure ||
+				method === LEAD_ROLE.mainChat ||
+				method === LEAD_ROLE.relayKey ||
+				method === LEAD_ROLE.grantRelay ||
+				method === LEAD_ROLE.control)
+		)
+			throw new Error("Pair this device with the box to use the shared Lead chat.");
 		if (method === CH.macBrowserCall && !closed && opts.link?.browserCall)
 			return opts.link.browserCall(args[0], args[1]);
 		if (method === CH.sharedBrowserCall) {
@@ -432,6 +448,7 @@ export function serveRpc(
 				paired.locked && paired.devices.find((d) => d.id === paired.you && d.kind === "desktop");
 			return ext.handle(method, args, desktop ? desktop.id : undefined);
 		}
+		if (method === LEAD_ROLE.status && !trusted && !device) return ext.handle(method, [false]);
 		return ext.handle(method, args);
 	};
 
