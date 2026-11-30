@@ -1274,10 +1274,8 @@ input {
 	inset: 0;
 	min-height: 0;
 }
-/* Session tabs: one per live PTY on this task, agents and shells alike, plus the
-   `+` that opens another. Shares the actions row with the git shortcuts, so the
-   tabs are the half that shrinks and scrolls — the shortcuts stay put on the
-   right. `min-width: 0` is what lets this flex child shrink below its content. */
+/* Only the tabs scroll. The new-tab button and toolbar shortcuts sit beside
+   this strip so each keeps its own space when the tabs overflow. */
 .sess-tabs {
 	display: flex;
 	align-items: center;
@@ -1293,23 +1291,6 @@ input {
 }
 .sess-tabs::-webkit-scrollbar {
 	display: none;
-}
-/* The `+` never scrolls away with the tabs — it's how you make the next one.
-   It shows only while the pointer is over the toolbar row (or it has keyboard
-   focus, or its menu is open): a control you reach for, not a permanent tab. */
-.sess-tabs > :last-child {
-	position: sticky;
-	right: 0;
-	flex: none;
-	margin-left: 4px;
-	background: var(--bg);
-	opacity: 0;
-	transition: opacity 0.1s;
-}
-.actions:hover .sess-tabs > :last-child,
-.sess-tabs > :last-child:focus-visible,
-.sess-tabs > [aria-expanded="true"] {
-	opacity: 1;
 }
 /* An editor tab: square, icon + name + close. Only the active one is a surface;
    the rest sit on the row's own background, and it carries a white line along
