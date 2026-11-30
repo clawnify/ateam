@@ -37,6 +37,8 @@ app.setPath('userData',${JSON.stringify(join(dir, "profile"))});
 protocol.registerSchemesAsPrivileged([{scheme:'ateam-page',privileges:{standard:true,secure:true}}]);
 app.whenReady().then(async()=>{
 protocol.handle('ateam-page',()=>new Response('<h1>Saved artifact</h1>'));
+// Keep the fixture offline when the project switcher requests repository avatars.
+protocol.handle('https',()=>new Response(null,{status:204}));
 const win=new BrowserWindow({show:false,width:1450,height:950,webPreferences:{offscreen:true,backgroundThrottling:false}});
 win.webContents.on('console-message',(_e,_level,message)=>console.log(message));
 const timer=setTimeout(()=>{console.error('Task workspace test timed out');app.exit(1)},30000);

@@ -10,6 +10,7 @@
  * plumbing (Origin check, body read, status codes) and hands each parsed
  * message here. Testable with a fake `BoardHandlers`; no HTTP, no I/O.
  */
+import { AGENTS, getAgent } from "@ateam/agents";
 
 /**
  * Request/response handlers for the board tools, injected by the main process
@@ -122,7 +123,7 @@ const TOOLS = [
 	{
 		name: "get_board",
 		description:
-			"List every in-play task (excludes merged) with its project, the repo that project is a clone of (GitHub owner/name, or the clone's path when it has no GitHub remote), its board column and a triage verdict — whether it looks done or still ongoing, and why. For an agent in a task, also lists the tasks and loops proposed there (propose_task, propose_loop) and whether the user created one (and which task it became), dismissed it, or has yet to decide. Read this before moving anything.",
+			"List every in-play task (excludes merged) with its project, the repo that project is a clone of (GitHub owner/name, or the clone's path when it has no GitHub remote), its board column and a triage verdict — whether it looks done or still ongoing, and why. For an agent in a task, pendingQuestionsFromYourTask lists its open questions in display order. Also lists the tasks and loops proposed there (propose_task, propose_loop) and whether the user created one (and which task it became), dismissed it, or has yet to decide. Read this before moving anything.",
 		inputSchema: { type: "object", properties: {}, additionalProperties: false },
 	},
 	{
@@ -134,7 +135,7 @@ const TOOLS = [
 			properties: {
 				agent: {
 					type: "string",
-					enum: ["shell", "claude", "codex", "opencode"],
+					enum: ["shell", ...AGENTS.map((agent) => agent.id)],
 					description: "Which terminal to open: shell, Claude Code, Codex or OpenCode.",
 				},
 				prompt: {
@@ -197,7 +198,7 @@ const TOOLS = [
 	{
 		name: "list_peers",
 		description:
-			"List the user's other tasks you can message with send_message: each task's id, name, project, repo (the project's GitHub owner/name, or its clone's path when it has no GitHub remote), branch, which agent works in it (Claude Code, Codex, OpenCode), its state (working, needs_you, idle, or not_running), what it was asked to do (description), and where it stands in a sentence or two (summary, written a few minutes after its agent goes quiet; null until then). Your own task is marked you: true. Returns { peers, more }. Without search it lists the tasks with an agent up first, then the most recently active: at most 25 on this machine, and a share for each machine linked to it, with more: true when there are others. Tasks that have merged are left out unless you pass search, which looks through every task, merged and archived ones too, and is how you find one that isn't listed. send_message reaches any task by its id or exact name, listed or not. Inspect code and history first; find the original task only if a specific question remains. Discovery is not a reason to message, and task summaries are not proof that a change shipped.",
+			"List the user's other tasks you can message with send_message: each task's id, name, project, repo (the project's GitHub owner/name, or its clone's path when it has no GitHub remote), branch, which agent works in it (Claude Code, Codex, OpenCode), its state (working, needs_you, idle, or not_running), what it was asked to do (description), and where it stands in a sentence or two (summary, written a few minutes after its agent goes quiet; null until then). Your own task is marked you: true. Returns { peers, more } and, when configured, lead with the main and fallback machines and which is active (null while unknown). Without search it lists the tasks with an agent up first, then the most recently active: at most 25 on this machine, and a share for each machine linked to it, with more: true when there are others. Tasks that have merged are left out unless you pass search, which looks through every task, merged and archived ones too, and is how you find one that isn't listed. send_message reaches any task by its id or exact name, listed or not. Inspect code and history first; find the original task only if a specific question remains. Discovery is not a reason to message, and task summaries are not proof that a change shipped.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -233,7 +234,7 @@ const TOOLS = [
 	{
 		name: "ask_user",
 		description:
-			"Ask the user a question you cannot go on without, or for their approval before something hard to undo (deleting data, force-pushing, deploying, spending money, changing permissions). The user sees it as a card on the board, in the Lead chat and on their phone, so they can answer without opening this terminal. Make the decision easy to take: give each option what it means and its tradeoffs, mark the one you recommend, and for a list of things to act on (branches to delete, files to remove) use select many so they untick what to keep. Calling it again replaces the pending question. After calling it, end your turn and do not repeat the question in your reply: the answer arrives as a message starting with [Ateam] that says it comes from the user.",
+			"Ask the user a question you cannot go on without, or for their approval before something hard to undo (deleting data, force-pushing, deploying, spending money, changing permissions). The user sees it as a card on the board, in the Lead chat and on their phone, so they can answer without opening this terminal. Make the decision easy to take: give each option what it means and its tradeoffs, mark the one you recommend, and for a list of things to act on (branches to delete, files to remove) use select many so they untick what to keep. A new question waits behind earlier questions on this task. Before telling the user in a later turn that a question is still open, check pendingQuestionsFromYourTask in get_board. After filing, end your turn. Match a board answer to the ID in the filing receipt and the sender (the user or the Lead relaying their answer). Another task can message you while the question is open.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -340,7 +341,7 @@ const PROPOSAL_FIELDS = {
 	},
 	agent: {
 		type: "string",
-		enum: ["claude", "codex", "opencode"],
+		enum: AGENTS.map((agent) => agent.id),
 		description: "Which coding agent. Leave it out for the user's default.",
 	},
 	yolo: {
@@ -558,8 +559,11 @@ async function callBoardTool(
 				};
 			}
 			const agent = args.agent;
-			if (typeof agent !== "string" || !["shell", "claude", "codex", "opencode"].includes(agent)) {
-				return { text: "agent must be shell, claude, codex or opencode", isError: true };
+			if (typeof agent !== "string" || (agent !== "shell" && !getAgent(agent))) {
+				return {
+					text: "agent must be shell, claude, codex, opencode or antigravity",
+					isError: true,
+				};
 			}
 			if (args.prompt !== undefined) {
 				if (agent === "shell") return { text: "a shell does not accept a prompt", isError: true };

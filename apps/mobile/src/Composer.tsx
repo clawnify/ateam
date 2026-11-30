@@ -32,7 +32,6 @@ import {
 	View,
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
-import { EffortPicker } from "./EffortPicker";
 import {
 	AttachmentStrip,
 	chooseAttachments,
@@ -40,8 +39,10 @@ import {
 	type PickedFile,
 	useLeadAuto,
 } from "./attach";
+import { EffortPicker } from "./EffortPicker";
 import { GLASS, GlassPill } from "./GlassPill";
 import { type ComposerTarget, loadComposerTarget, saveComposerTarget } from "./storage";
+import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { useKeyboardVisible } from "./useKeyboardVisible";
 
 // The last choice, read once from storage and then kept here, so a composer
@@ -95,11 +96,14 @@ export interface RunOn {
 
 export function Composer({
 	agents,
+	preferences,
 	api,
 	effortProjectId,
 	busy,
 	onSubmit,
 	lead,
+	leadNotice,
+	leadChatKey,
 	onLeadSent,
 	switchFaded = false,
 	snack,
@@ -109,6 +113,7 @@ export function Composer({
 	newTaskSeq = 0,
 }: {
 	agents: AgentDTO[];
+	preferences: TaskPreferences;
 	api: AteamApi;
 	effortProjectId?: string;
 	busy: boolean;
@@ -116,6 +121,8 @@ export function Composer({
 	onSubmit: (input: ComposerSubmit) => Promise<string | null>;
 	/** The box's own Lead. Absent when it has none: no switch, it starts tasks. */
 	lead?: LeadClient;
+	leadNotice?: string;
+	leadChatKey?: string | null;
 	/** A message went to the Lead (`open`: show the chat). */
 	onLeadSent?: (open: boolean) => void;
 	/** The list under the floating switch is scrolling: it fades out of the way. */
@@ -130,32 +137,15 @@ export function Composer({
 	 *  the switch to Task and takes the keyboard. */
 	newTaskSeq?: number;
 }) {
-	// Prefer an installed agent; fall back to claude so the picker is never empty
-	// even when the box's availability probe came back empty (non-login daemon).
-	const pickable = agents.length
-		? agents
-		: [{ id: "claude", label: "Claude Code", available: true } as AgentDTO];
+	const { options: pickable, current } = taskAgentOptions(agents, preferences.agentId);
+	const agentId = current.id;
+	const yolo = preferences.auto;
 	// One field, two roles: the agent's first instruction (normal), or the task
 	// name (agent mode, which drives its own interactive board with no prompt).
-	const [text, setText] = useState("");
-	const [agentId, setAgentId] = useState(
-		pickable.find((a) => a.available)?.id ?? pickable[0]?.id ?? "claude",
-	);
-	const [yolo, setYolo] = useState(false);
+
 	const [effort, setEffort] = useState<Effort | null>(null);
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
-	// The agent list arrives after the first render, and it is per-BOX: the
-	// default picked above can turn out to be one this box hasn't got. Drop to
-	// the first it can actually run (the desktop composer does the same when you
-	// switch environment). If it has none, leave the pick alone and let the
-	// launch say so.
-	useEffect(() => {
-		if (!agents.length || agents.some((a) => a.id === agentId && a.available)) return;
-		const first = agents.find((a) => a.available);
-		if (first) setAgentId(first.id);
-	}, [agents, agentId]);
-	const current = pickable.find((a) => a.id === agentId) ?? pickable[0];
 	const keyboardUp = useKeyboardVisible();
 	const [target, setTargetState] = useState<ComposerTarget>(lastTarget ?? "task");
 	useEffect(() => {
@@ -170,7 +160,8 @@ export function Composer({
 		setTargetState(t);
 		void saveComposerTarget(t);
 	};
-	const toLead = target === "lead" && lead !== undefined;
+	const offersLead = !!lead || !!leadNotice;
+	const toLead = target === "lead" && offersLead;
 	// The composer may only be mounting now (the ask came from over a terminal), so
 	// what was already answered is kept outside it. Not saved as the remembered target.
 	const inputRef = useRef<TextInput>(null);
@@ -189,16 +180,35 @@ export function Composer({
 		}).start();
 	}, [switchFaded, switchOpacity]);
 	const [leadAuto, toggleLeadAuto] = useLeadAuto(lead, toLead);
-	const [files, setFiles] = useState<PickedFile[]>([]);
+	// Keep an unfinished Lead message with its machine across automatic switches.
+	const [drafts, setDrafts] = useState<Record<string, { text: string; files: PickedFile[] }>>({});
+	const key = toLead ? `lead:${leadChatKey ?? ""}` : "task";
+	const { text, files } = drafts[key] ?? { text: "", files: [] };
+	const setText = (value: string | ((text: string) => string)) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, text: typeof value === "string" ? value : value(current.text) },
+			};
+		});
+	const setFiles = (value: PickedFile[] | ((files: PickedFile[]) => PickedFile[])) =>
+		setDrafts((all) => {
+			const current = all[key] ?? { text: "", files: [] };
+			return {
+				...all,
+				[key]: { ...current, files: Array.isArray(value) ? value : value(current.files) },
+			};
+		});
 	const [note, setNote] = useState<string | null>(null);
 	const [sending, setSending] = useState(false);
 	// Agent mode starts the tool's own board with no prompt to hang files on.
-	const canAttach = toLead || !agentMode;
+	const canAttach = toLead ? !!lead : !agentMode;
 
 	// Always need something: a prompt (normal) or a task name (agent mode). The
 	// Lead also takes files alone.
 	const canSubmit = toLead
-		? !sending && (text.trim().length > 0 || files.length > 0)
+		? !!lead && !sending && (text.trim().length > 0 || files.length > 0)
 		: !busy && text.trim().length > 0;
 
 	const attach = async () => {
@@ -316,7 +326,7 @@ export function Composer({
 	return (
 		// With the switch, the composer reaches FLOAT up over the content above,
 		// where the switch floats centred; only the switch and the panel take touches.
-		<View pointerEvents="box-none" style={lead ? styles.floatRoot : undefined}>
+		<View pointerEvents="box-none" style={offersLead ? styles.floatRoot : undefined}>
 			{/* Above the switch (or the panel, with no Lead), over the bottom of the
 			    board. It hangs off a zero-height anchor ahead of both rather than off
 			    the panel with bottom: "100%": that percentage resolves against the
@@ -335,7 +345,7 @@ export function Composer({
 					</View>
 				</View>
 			) : null}
-			{lead ? (
+			{offersLead ? (
 				<Animated.View
 					pointerEvents={switchFaded ? "none" : "box-none"}
 					// On glass the pill dissolves its glass and only its contents fade
@@ -375,6 +385,7 @@ export function Composer({
 			) : null}
 			<View style={[styles.wrap, keyboardUp && styles.wrapKeyboard]}>
 				<View style={styles.inner}>
+					{toLead && leadNotice ? <Text style={styles.note}>{leadNotice}</Text> : null}
 					{note ? <Text style={styles.note}>{note}</Text> : null}
 					<AttachmentStrip
 						style={styles.strip}
@@ -394,7 +405,7 @@ export function Composer({
 						value={text}
 						onChangeText={setText}
 						multiline={toLead || !agentMode}
-						editable={toLead || !busy}
+						editable={toLead ? !!lead : !busy}
 					/>
 					{/* On its own line: a box's name (often its address) doesn't fit beside the tools. */}
 					{!toLead && runOn && runOnLabel ? (
@@ -428,7 +439,7 @@ export function Composer({
 						>
 							<Feather name="paperclip" size={16} color={C.muted} />
 						</Pressable>
-						{toLead && (
+						{toLead && lead && (
 							// The Lead's own ⚡: Claude's auto mode for the box's Lead, kept
 							// across conversations (the chat has the same switch).
 							<Pressable
@@ -446,11 +457,15 @@ export function Composer({
 						{!toLead && (
 							<>
 								{/* Agent picker: show only the current agent; tap to open the popover. */}
-								<Pressable style={styles.chip} onPress={() => setPickerOpen(true)} hitSlop={4}>
-									<AgentIcon agentId={current?.id} size={14} />
-									<Text style={styles.chipTextOn}>
-										{current?.label.replace(/ Code$/, "") ?? "Agent"}
-									</Text>
+								<Pressable
+									style={styles.chip}
+									onPress={() => setPickerOpen(true)}
+									hitSlop={4}
+									accessibilityRole="button"
+									accessibilityLabel={`Agent, ${current.label}`}
+								>
+									<AgentIcon agentId={current.id} size={14} />
+									<Text style={styles.chipTextOn}>{current.label.replace(/ Code$/, "")}</Text>
 									{pickable.length > 1 ? <Text style={styles.caret}>▾</Text> : null}
 								</Pressable>
 								<Modal
@@ -467,7 +482,7 @@ export function Composer({
 													style={styles.popRow}
 													disabled={!a.available}
 													onPress={() => {
-														setAgentId(a.id);
+														preferences.pickAgent(a.id);
 														setPickerOpen(false);
 													}}
 												>
@@ -505,7 +520,10 @@ export function Composer({
 								{/* Auto mode (yolo) */}
 								<Pressable
 									style={[styles.mode, yolo && styles.modeAuto]}
-									onPress={() => setYolo((v) => !v)}
+									onPress={() => preferences.setAuto(!yolo)}
+									accessibilityRole="switch"
+									accessibilityLabel="Auto mode"
+									accessibilityState={{ checked: yolo }}
 									hitSlop={4}
 								>
 									<Text style={[styles.modeText, yolo && { color: C.amber }]}>auto</Text>

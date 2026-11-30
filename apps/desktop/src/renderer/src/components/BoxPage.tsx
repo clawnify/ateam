@@ -121,7 +121,13 @@ export function useBoxActions(load: () => Promise<void>, confirm: Confirm) {
 		busy,
 		notes,
 		codes,
-		leadBox: leadHome.box,
+		leadBox: leadHome.role?.active === null ? null : leadHome.box,
+		role: leadHome.role,
+		setFallback: (row: BoxRow, enable: boolean) =>
+			act(row.alias, "Updating Lead…", async () => {
+				await window.ateamLead.setFallback(enable ? row.alias : null);
+				return null;
+			}),
 		setCode: (alias: string, code: string) => setCodes((c) => ({ ...c, [alias]: code })),
 
 		connect: (row: BoxRow) =>
@@ -488,7 +494,25 @@ export function BoxPage({
 			) : null}
 			<div className="box-card-section">
 				<div className="box-card-label">Lead</div>
-				{actions.leadBox === row.alias ? (
+				{actions.role ? (
+					<div className="box-lead-row">
+						<span className="gh-access-muted">
+							Main Lead on {actions.role.pair.main}. Fallback Lead on {actions.role.pair.fallback}.{" "}
+							{actions.role.active
+								? `${actions.role.pair[actions.role.active]} is active.`
+								: "Active Lead unknown."}
+						</span>
+						{actions.role.pair.fallback === row.alias && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, false)}
+							>
+								Remove fallback
+							</Button>
+						)}
+					</div>
+				) : actions.leadBox === row.alias ? (
 					<div className="box-lead-row">
 						<span className="gh-access-muted">
 							The desktop's Lead chat runs here. Your phone shares it when it picks this box as its
@@ -511,6 +535,15 @@ export function BoxPage({
 						<Button size="xs" variant="outline" onClick={() => void actions.moveLead(row)}>
 							Run the Lead here
 						</Button>
+						{row.supportsLeadRole && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, true)}
+							>
+								Use as fallback
+							</Button>
+						)}
 					</div>
 				)}
 			</div>
@@ -527,7 +560,7 @@ export function BoxPage({
 						<div className="box-lead-row">
 							<span className="gh-access-muted">
 								{row.sleeps
-									? "Sleeps when idle, after the idle time in Settings, and wakes when you use it. Waking it from Ateam Go needs your provider's key there."
+									? "Sleeps after the idle time in Settings. Sharing this box’s browser keeps it awake. Waking it from Ateam Go needs your provider's key there."
 									: "Always on: it never sleeps, so nothing needs a key to wake it. It's billed around the clock."}
 							</span>
 							<Button

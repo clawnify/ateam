@@ -47,6 +47,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			waiting_until INTEGER,
 			waiting_fired_at INTEGER,
 			browser_used_at INTEGER,
+			browser_host TEXT,
 			archived_at INTEGER,
 			restored_at INTEGER,
 			last_reply TEXT,
@@ -54,6 +55,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			summary TEXT,
 			summary_as_of INTEGER,
 			question TEXT,
+			queued_questions TEXT,
 			page TEXT,
 			proposals TEXT,
 			proposal_outcomes TEXT,
@@ -112,6 +114,16 @@ export function bootstrap(db: SqliteExecutor): void {
 			notifications_muted INTEGER
 		);
 		INSERT OR IGNORE INTO settings (id) VALUES (1);
+
+		-- One row per observed ordinary directed link on the desktop. After removal
+		-- either endpoint may acknowledge first, or return months later.
+		CREATE TABLE IF NOT EXISTS board_link_cleanup (
+			key TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT, target TEXT NOT NULL,
+			device TEXT, issuer TEXT,
+			removing INTEGER NOT NULL DEFAULT 0,
+			source_done INTEGER NOT NULL DEFAULT 0, target_done INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS board_link_cleanup_removing ON board_link_cleanup(removing);
 
 		CREATE TABLE IF NOT EXISTS loops (
 			id TEXT PRIMARY KEY,
@@ -215,11 +227,13 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE tasks ADD COLUMN waiting_until INTEGER",
 		"ALTER TABLE tasks ADD COLUMN waiting_fired_at INTEGER",
 		"ALTER TABLE tasks ADD COLUMN browser_used_at INTEGER",
+		"ALTER TABLE tasks ADD COLUMN browser_host TEXT",
 		"ALTER TABLE tasks ADD COLUMN archived_at INTEGER",
 		"ALTER TABLE tasks ADD COLUMN restored_at INTEGER",
 		"ALTER TABLE tasks ADD COLUMN last_reply TEXT",
 		"ALTER TABLE tasks ADD COLUMN last_reply_at INTEGER",
 		"ALTER TABLE tasks ADD COLUMN question TEXT",
+		"ALTER TABLE tasks ADD COLUMN queued_questions TEXT",
 		"ALTER TABLE tasks ADD COLUMN page TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposals TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposal_outcomes TEXT",
@@ -256,6 +270,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
+		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_remote TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_tab_label TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN to_terminal_id TEXT",
@@ -266,6 +281,9 @@ export function bootstrap(db: SqliteExecutor): void {
 			/* column already exists */
 		}
 	}
+	db.exec(
+		"UPDATE settings SET installation_id = lower(hex(randomblob(16))) WHERE installation_id IS NULL",
+	);
 	// The column must exist before an older database can create this index.
 	db.exec("CREATE INDEX IF NOT EXISTS tasks_issue_url_idx ON tasks (issue_url)");
 }

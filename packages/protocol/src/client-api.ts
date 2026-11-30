@@ -82,6 +82,8 @@ export function serverHandshake(rpc: RpcClient, token?: string): Promise<SystemI
 export function linksClient(rpc: RpcClient) {
 	return {
 		list: () => rpc.call(CH.linksList) as Promise<BoxLinkDTO[]>,
+		remove: (links: { id: string; device: string | null }[]) =>
+			rpc.call(CH.linksRemove, [links]) as Promise<BoxLinkDTO[]>,
 		set: (req: BoxLinksSetDTO) => rpc.call(CH.linksSet, [req]) as Promise<BoxLinkDTO[]>,
 		/** This Mac, by `name`, as a link the box reaches back down this connection (v40). */
 		offer: (name: string) => rpc.call(CH.linksOffer, [{ name }]) as Promise<void>,

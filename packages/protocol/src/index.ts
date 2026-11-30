@@ -194,7 +194,8 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // (FEATURE_MIN_VERSION.macLink). Settings gained `client.macLink`, read by the
 // desktop alone.
 // v41: model effort discovery and per-launch overrides for tasks and loops.
-export const PROTOCOL_VERSION = 41;
+// v42: installation and stored link IDs, and conditional links:remove.
+export const PROTOCOL_VERSION = 42;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -454,6 +455,7 @@ export const FEATURE_MIN_VERSION = {
 	/** v30 added links between boxes (links:*, peers:list, peers:sendFromBox). An
 	 *  older box is left out of them until it is updated. */
 	crossBox: 30,
+	removeBoardLinks: 42,
 	/** v25 added githubAccess:*. An older box answers "Unknown method", so clients
 	 *  point at its terminal (gh auth login) and at Update box instead. */
 	githubAccess: 25,
@@ -554,6 +556,8 @@ export interface RegisterProjectOptions {
 }
 
 export interface GitStatusSnapshot {
+	/** HEAD has a commit outside the base branch. Absent on older snapshots or unknown bases. */
+	hasBranchCommits?: boolean;
 	ahead: number;
 	behind: number;
 	/** Files in the task's diff against its base that haven't landed there:
@@ -613,6 +617,8 @@ export interface CreateIssueTaskInput {
 }
 
 export interface TaskDTO {
+	/** Paired host URL for this task’s shared browser. */
+	browserHost?: string | null;
 	/** Canonical source issue URL; absent on older engines. */
 	issueUrl?: string | null;
 	id: string;
@@ -635,6 +641,8 @@ export interface TaskDTO {
 	 * the same as empty — a read-only addition, so no protocol bump.
 	 */
 	agentIds?: string[];
+	/** All live and restorable tab icons in launch order. Omitted when identical to agentIds. */
+	tabAgentIds?: string[];
 	/**
 	 * Why an agent live in this task can't use the board tools (ask_user,
 	 * send_message, show_page, proposals): a sentence for the user, set once the
@@ -685,6 +693,8 @@ export interface TaskDTO {
 	 *  waiting on; null when nothing is pending. Absent on an engine older than
 	 *  v19, which reads the same. */
 	question?: TaskQuestionDTO | null;
+	/** Later cards in filing order. Their contents arrive when they become current. */
+	queuedQuestions?: Pick<TaskQuestionDTO, "id" | "pageId">[];
 	/** When the agent last finished a turn with a reply (read it with
 	 *  tasks:lastReply); null until one has. Absent on an engine older than v19. */
 	lastReplyAt?: number | null;
@@ -888,6 +898,7 @@ export interface ClientSettings {
 	 * forgotten.
 	 */
 	leadBox: string | null;
+	leadPair?: import("./lead-role").LeadPair | null;
 	/**
 	 * Whether the boxes this Mac holds reach each other (cross-box, v30): each
 	 * pair gets a link, a pairing of kind "box", that reads the board and sends
@@ -1192,7 +1203,13 @@ export interface CleanupReport {
  * version for the compatibility check, and which agents its box actually has.
  */
 export interface SystemInfo {
+	/** Identifies this engine database across routes and restarts (v42). */
+	installationId?: string | null;
+	/** This connection serves the shared browser routes. */
+	supportsSharedBrowser?: true;
 	protocolVersion: number;
+	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
+	supportsLeadRole?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1205,6 +1222,8 @@ export interface SystemInfo {
 	/** How this connection may use the box (v29; absent from an older engine,
 	 *  which is always open). */
 	pairing?: PairingState;
+	/** Only for a paired box link, so it can discard stale browser selections on reconnect. */
+	browserAccess?: BrowserAccess | null;
 	/** The address the box's network port listens on (`<host>:<port>`), or null
 	 *  when it has none (v30; absent before). What other boxes link to. */
 	wsAddr?: string | null;
@@ -1239,7 +1258,10 @@ export const NO_GIT_IDENTITY =
 	"This box has no name and email for commits yet. Connect GitHub on it, which sets them from your account, or set them in its terminal: git config --global user.name and user.email.";
 
 /** One device paired with a box. */
+export type BrowserAccess = "browser" | "computer";
+
 export interface PairedDeviceDTO {
+	browserAccess?: BrowserAccess;
 	id: string;
 	/** What the user called it ("iPhone", "MacBook Pro"). */
 	label: string;
@@ -1271,6 +1293,10 @@ export interface PairingGrantDTO {
 
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
+	/** Default browser host for new tasks on this worker. */
+	browserAccess?: BrowserAccess;
+	/** Identifies this stored link across reconnects, including unpaired links (v42). */
+	id?: string;
 	/** What the Mac calls the other box (its alias). */
 	name: string;
 	/** Where it is reached: `ws://<host>:<port>`. */
@@ -1951,6 +1977,7 @@ export {
 	LeadCall,
 	UNDO_MS,
 } from "./lead-call";
+export * from "./lead-role";
 export * from "./lead-view";
 // Box providers as data: what a client asks the user for to wake a sleeping box.
 export {

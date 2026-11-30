@@ -12,11 +12,14 @@ import type { HookServer } from "./hooks/hook-server";
 import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
 import type { PtyClient } from "./pty/pty-client";
+import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import { triageTask } from "./task-triage";
 import type { WaitTimers } from "./waits";
 import type { WorktreeGuard } from "./worktree-guard";
 
 export interface Services {
+	browserRoute?: BrowserRoute;
+	sharedBrowser?: SharedBrowserHost;
 	db: AteamDb;
 	pty: PtyClient;
 	hooks: HookServer;
@@ -80,29 +83,31 @@ export function toProjectDTO(p: Project): ProjectDTO {
 	};
 }
 
-/**
- * The agent behind each of a task's live sessions, oldest first: TaskDTO.agentIds.
- * Liveness is the daemon's word (`pty.has`), never the session row's status —
- * the same rule pty:listForTask follows, so the glyphs a card shows are exactly
- * the tabs its panel would open. A live session whose agent quit (`stopped`,
- * see pty/agent-quit.ts) is a shell now, and is drawn as one.
- */
-export function liveAgentIds(
+/** Session icons in launch order. Reclaiming a process leaves its tab in place. */
+export function taskSessionAgents(
 	db: AteamDb,
 	pty: { has(terminalId: string): boolean },
 	taskId: string,
-): string[] {
-	return repo
-		.listSessionsByTask(db, taskId)
-		.filter((s) => pty.has(s.terminalId))
-		.map((s) => (s.status === "stopped" ? "shell" : s.agentId))
-		.reverse();
+): Pick<TaskDTO, "agentIds" | "tabAgentIds"> {
+	const agentIds: string[] = [];
+	const tabAgentIds: string[] = [];
+	for (const s of repo.listSessionsByTask(db, taskId).reverse()) {
+		if (pty.has(s.terminalId)) {
+			// Quitting the agent leaves its live terminal at a shell prompt.
+			const id = s.status === "stopped" ? "shell" : s.agentId;
+			agentIds.push(id);
+			tabAgentIds.push(id);
+		} else if (s.exitReason === "reaped" || s.exitReason === "stranded") {
+			tabAgentIds.push(s.agentId);
+		}
+	}
+	return tabAgentIds.length === agentIds.length ? { agentIds } : { agentIds, tabAgentIds };
 }
 
 /**
  * TaskDTO.boardToolsMissing: the sentence for the first live session of the
  * task whose agent never reached the board tools, or null. Liveness is the
- * daemon's word, as for liveAgentIds.
+ * daemon's word.
  */
 export function boardToolsMissing(
 	pty: { has(terminalId: string): boolean },
@@ -116,7 +121,7 @@ export function boardToolsMissing(
 export function toTaskDTO(
 	t: Task,
 	preparing = false,
-	agentIds: string[] = [],
+	sessions: Pick<TaskDTO, "agentIds" | "tabAgentIds"> = { agentIds: [] },
 	boardTools: string | null = null,
 ): TaskDTO {
 	return {
@@ -132,7 +137,7 @@ export function toTaskDTO(
 		column: t.column,
 		agentStatus: t.agentStatus ?? null,
 		agentId: t.agentId ?? null,
-		agentIds,
+		...sessions,
 		boardToolsMissing: boardTools,
 		mergeStatus: t.mergeStatus ?? null,
 		prNumber: t.prNumber ?? null,
@@ -150,9 +155,13 @@ export function toTaskDTO(
 		waitingReason: t.waitingReason ?? null,
 		waitingUntil: t.waitingUntil ?? null,
 		waitingFiredAt: t.waitingFiredAt ?? null,
+		browserHost: t.browserHost ?? null,
 		browserUsedAt: t.browserUsedAt ?? null,
 		archivedAt: t.archivedAt ?? null,
 		question: t.question ?? null,
+		...(t.queuedQuestions?.length
+			? { queuedQuestions: t.queuedQuestions.map(({ id, pageId }) => ({ id, pageId })) }
+			: {}),
 		lastReplyAt: t.lastReplyAt ?? null,
 		page: t.page ?? null,
 		proposals: t.proposals?.length ? t.proposals : null,

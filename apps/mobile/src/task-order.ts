@@ -1,19 +1,16 @@
-import type { KanbanColumn, TaskDTO } from "@ateam/protocol";
+import {
+	byLatestActivity,
+	byWhatsNext,
+	STATUS_RANK,
+	type TaskDTO,
+	type TaskSortMode,
+} from "@ateam/protocol";
 
-export type TaskSort = "status" | "updated";
-
-// Status order: what needs the user's eyes first (mirrors the desktop sidebar).
-const STATUS_RANK: Record<KanbanColumn, number> = {
-	review: 0,
-	needs_attention: 1,
-	running: 2,
-	todo: 3,
-	merged: 4,
-};
-
-export function sortTasks(tasks: TaskDTO[], mode: TaskSort): TaskDTO[] {
-	const list = [...tasks];
-	if (mode === "status") list.sort((a, b) => STATUS_RANK[a.column] - STATUS_RANK[b.column]);
-	else list.sort((a, b) => (b.lastEventAt ?? 0) - (a.lastEventAt ?? 0));
-	return list;
+/** Sort a fresh sidebar list in place, before grouping and filtering. */
+export function sortTasks(tasks: TaskDTO[], mode: TaskSortMode, customOrder: string[]): TaskDTO[] {
+	if (mode === "next") return tasks.sort(byWhatsNext);
+	if (mode === "updated") return tasks.sort(byLatestActivity);
+	if (mode === "status") return tasks.sort((a, b) => STATUS_RANK[a.column] - STATUS_RANK[b.column]);
+	const rank = new Map(customOrder.map((id, i) => [id, i]));
+	return tasks.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
 }

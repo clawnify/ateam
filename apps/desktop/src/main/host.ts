@@ -129,7 +129,7 @@ import {
 	writeSshConfigEntry,
 } from "./box-setup";
 import { boxForwardFlags, browserLocalPort, editorLocalPort } from "./box-tunnel";
-import { pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
+import { linkUrlOf, pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
 import { offlineBackend } from "./offline";
 
 // The one pre-quoted remote command (ssh space-joins remote args, so `bash -lc`
@@ -284,7 +284,11 @@ export interface Host {
 
 /** A held box's own wire (Host.boxLink). */
 export interface BoxLink {
+	supportsSharedBrowser?: true;
+	/** A stable witness for this engine, when the handshake supplied one. */
+	identity?: string;
 	rpc: RpcClient;
+	supportsLeadRole?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
@@ -702,7 +706,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		if (updates.get(alias)) clearUpdate(alias);
 		links.set(alias, {
 			rpc,
+			supportsLeadRole: info.supportsLeadRole,
 			version: info.protocolVersion,
+			identity: info.installationId ?? info.pairing?.device,
+			supportsSharedBrowser: info.supportsSharedBrowser,
 			wsAddr: info.wsAddr ?? null,
 			back: client.back,
 		});
@@ -1032,6 +1039,9 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	}
 
 	function forget(alias: string): void {
+		const pair = readSettings().settings.client.leadPair;
+		if (pair && (pair.fallback === alias || (!pair.mac && pair.main === alias)))
+			throw new Error("Remove the Lead fallback before forgetting a machine in the pair.");
 		clearUpdate(alias);
 		parked.delete(alias);
 		cancelReconnect(alias);
@@ -1712,10 +1722,25 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			throw new Error(
 				"This task runs on this Mac, so its browser is your own Chrome: use the Chrome button.",
 			);
-		const view = (await agg.handleFor(taskId, CH.browserView, [taskId])) as BrowserViewDTO;
+		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true])) as
+			| BrowserViewDTO
+			| { host: string };
 		let alias: string | null = null;
 		for (const [a, b] of backends) if (b === backend) alias = a;
 		if (!alias) throw new Error("This task's box is no longer connected.");
+		if ("host" in view) {
+			const target = view.host;
+			const found = [...links].find(([name, link]) => {
+				const at = linkUrlOf({ alias: name, wsAddr: link.wsAddr });
+				return "url" in at && at.url === target;
+			});
+			if (!found)
+				throw new Error(
+					`Connect this Mac to the shared browser host ${target} to open its screen.`,
+				);
+			alias = found[0];
+			view = (await found[1].rpc.call(CH.sharedBrowserView)) as BrowserViewDTO;
+		}
 		const ws = endpointUrl(alias);
 		const base = ws
 			? `http://${new URL(ws).hostname}:${view.port}`

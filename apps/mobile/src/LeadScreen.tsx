@@ -63,8 +63,7 @@ const SUGGESTIONS = [
 
 // Kept across tab switches (the screen unmounts) and reconnects, like the
 // desktop's unsent message. Photos go up to the box when the message is sent.
-let draftText = "";
-let draftFiles: PickedFile[] = [];
+const drafts = new Map<string, { text: string; files: PickedFile[] }>();
 
 /** Items per load: the last page first, then older pages as the thread scrolls back. */
 const PAGE = 100;
@@ -506,7 +505,7 @@ function Waiting({
 				<ScrollView style={styles.waitingList} contentContainerStyle={styles.gap}>
 					{tasks.map((t) => (
 						<QuestionCard
-							key={t.id}
+							key={t.question?.id}
 							task={t}
 							onOpenTask={(task) => ctx.openTask(task.id)}
 							onAnswer={onAnswer}
@@ -519,6 +518,8 @@ function Waiting({
 }
 
 export function LeadScreen({
+	notice,
+	chatKey,
 	lead,
 	boxLabel,
 	supported,
@@ -531,6 +532,8 @@ export function LeadScreen({
 	callKeyMissing,
 	onAddCallKey,
 }: {
+	notice?: string;
+	chatKey: string;
 	lead: LeadClient | null;
 	/** The box it runs on, named when the phone holds more than one; else null. */
 	boxLabel?: string | null;
@@ -552,16 +555,21 @@ export function LeadScreen({
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [reload, setReload] = useState(0);
 	const loadingOlder = useRef(false);
-	const [text, setTextState] = useState(draftText);
-	const [files, setFilesState] = useState<PickedFile[]>(draftFiles);
+	const [draft] = useState(() => {
+		const value = drafts.get(chatKey) ?? { text: "", files: [] };
+		drafts.set(chatKey, value);
+		return value;
+	});
+	const [text, setTextState] = useState(draft.text);
+	const [files, setFilesState] = useState<PickedFile[]>(draft.files);
 	const [attaching, setAttaching] = useState(false);
 	const [note, setNote] = useState<string | null>(null);
 	const setText = (t: string) => {
-		draftText = t;
+		draft.text = t;
 		setTextState(t);
 	};
 	const setFiles = (f: PickedFile[]) => {
-		draftFiles = f;
+		draft.files = f;
 		setFilesState(f);
 	};
 
@@ -641,6 +649,13 @@ export function LeadScreen({
 		[tasks],
 	);
 
+	if (notice)
+		return (
+			<View style={styles.center}>
+				<Text style={styles.centerTitle}>{boxLabel}</Text>
+				<Text style={styles.centerText}>{notice}</Text>
+			</View>
+		);
 	if (!supported)
 		return (
 			<View style={styles.center}>
@@ -686,7 +701,7 @@ export function LeadScreen({
 	const attach = async () => {
 		setNote(null);
 		const picked = await chooseAttachments();
-		if (picked.files.length) setFiles([...draftFiles, ...picked.files]);
+		if (picked.files.length) setFiles([...draft.files, ...picked.files]);
 		setNote(picked.note);
 	};
 
@@ -795,7 +810,7 @@ export function LeadScreen({
 				{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
 				<AttachmentStrip
 					files={files}
-					onRemove={(f) => setFiles(draftFiles.filter((x) => x !== f))}
+					onRemove={(f) => setFiles(draft.files.filter((x) => x !== f))}
 				/>
 				<View style={styles.box}>
 					<Pressable

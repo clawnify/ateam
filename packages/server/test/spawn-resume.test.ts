@@ -98,6 +98,25 @@ beforeEach(() => {
 });
 
 describe("the launch line", () => {
+	it("pins the shared browser at first agent launch and keeps it on resume", async () => {
+		let owner = "ws://lead.test:8787";
+		services.browserRoute = {
+			defaultHost: () => owner,
+			access: () => "computer",
+			request: async () => {
+				throw new Error("Launching must not dispatch a tool");
+			},
+		};
+		await spawnAgentInTask(services, () => {}, { taskId, agentId: "codex", prompt: "start" });
+		expect(repo.getTask(db, taskId)?.browserHost).toBe(owner);
+		expect(spawned?.command).toContain("/shared-browser/");
+		expect(spawned?.command).toContain("/taskwindow");
+		expect(spawned?.command).toContain("/desktop");
+		owner = "ws://new-lead.test:8787";
+		await spawnAgentInTask(services, () => {}, { taskId, agentId: "codex", resume: true });
+		expect(repo.getTask(db, taskId)?.browserHost).toBe("ws://lead.test:8787");
+	});
+
 	it("resolves effort in the task worktree and applies only a supported override", async () => {
 		const read = spyOn(effortDiscovery, "readAgentEffort");
 		read

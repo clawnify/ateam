@@ -1,7 +1,8 @@
 // Links between boxes (cross-box): a box linking to another through the real
 // gate (serveRpc, with a pairing store) over an in-memory pipe.
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,12 +10,16 @@ import {
 	type ClientFrame,
 	type ClientTransport,
 	createRpcClient,
+	LEAD_ROLE,
 	linksClient,
+	PROTOCOL_VERSION,
 	type RpcClient,
 	type ServerFrame,
 	splitClientTransport,
 	splitServerTransport,
+	wsClientTransport,
 } from "@ateam/protocol";
+import { WebSocketServer } from "ws";
 import type { Dispatcher } from "./dispatcher";
 import type { Engine } from "./engine";
 import {
@@ -31,10 +36,12 @@ import {
 	LinkLimiter,
 	LiveConnections,
 	type PairingGuard,
+	type RpcExtension,
 	RedeemLimiter,
 	type ServerTransport,
 	serveRpc,
 } from "./rpc";
+import { wsServerTransport } from "./transport/ws";
 
 const dir = () => mkdtempSync(join(tmpdir(), "links-"));
 const tick = () => new Promise((r) => setTimeout(r, 2));
@@ -43,6 +50,9 @@ const tick = () => new Promise((r) => setTimeout(r, 2));
 function fakeBox(tasks: { taskId: string; name: string; branch: string }[]) {
 	const listeners = new Map<string, Set<(p: unknown) => void>>();
 	const engine = {
+		services: {
+			sharedBrowser: { call: async (service: string) => ({ status: 200, body: service }) },
+		},
 		on: (event: string, l: (p: unknown) => void) => {
 			const set = listeners.get(event) ?? new Set();
 			set.add(l);
@@ -88,7 +98,10 @@ function fakeBox(tasks: { taskId: string; name: string; branch: string }[]) {
 }
 
 /** A client and the box's gate, joined in memory. */
-function pipe(box: ReturnType<typeof fakeBox>): ReturnType<LinkConnector> {
+function pipe(
+	box: ReturnType<typeof fakeBox>,
+	extensions: RpcExtension[] = [],
+): ReturnType<LinkConnector> {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
 	const onClose: (() => void)[] = [];
@@ -110,7 +123,7 @@ function pipe(box: ReturnType<typeof fakeBox>): ReturnType<LinkConnector> {
 		},
 		close,
 	};
-	serveRpc(box.engine, box.dispatcher, server, [], { pairing: box.guard });
+	serveRpc(box.engine, box.dispatcher, server, extensions, { pairing: box.guard });
 	const transport: ClientTransport = {
 		send: (f) => {
 			if (!closed) queueMicrotask(() => toServer?.(f));
@@ -146,7 +159,9 @@ describe("links to other boxes", () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const links = linksTo({ [BETA]: beta });
 		const status = await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
-		expect(status).toEqual([{ name: "beta", url: BETA, state: "connected", device: null }]);
+		expect(status).toEqual([
+			{ id: expect.any(String), name: "beta", url: BETA, state: "connected", device: null },
+		]);
 		expect(links.active()).toBe(true);
 
 		const listed = await links.list(undefined);
@@ -221,6 +236,107 @@ describe("links to other boxes", () => {
 		again.dispose();
 	});
 
+	it("checks the paired worker’s current browser grant for every request", async () => {
+		const host = fakeBox([]);
+		host.guard.store.lock("Mac", "desktop");
+		const d = dir();
+		const links = linksTo({ [BETA]: host }, d);
+		try {
+			const [link] = await links.set({
+				self: "worker",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			links.selectBrowser(BETA, "computer");
+			expect(linksTo({ [BETA]: host }, d).defaultHost()).toBe(BETA);
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow("no grant");
+			host.guard.store.setBrowserAccess(link?.device, "browser");
+			expect(await links.request(BETA, "taskwindow", "{}")).toEqual({
+				status: 200,
+				body: "taskwindow",
+			});
+			await expect(links.request(BETA, "desktop", "{}")).rejects.toThrow("no grant");
+			host.guard.store.setBrowserAccess(link?.device, "computer");
+			expect(await links.request(BETA, "desktop", "{}")).toEqual({ status: 200, body: "desktop" });
+			host.guard.store.setBrowserAccess(link?.device, null);
+			await expect(links.request(BETA, "desktop", "{}")).rejects.toThrow("no grant");
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow("no grant");
+			links.selectBrowser(BETA, null);
+			expect(links.defaultHost()).toBeNull();
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("keeps the chosen browser when its host is offline and reconnects after it returns", async () => {
+		const host = fakeBox([]);
+		host.guard.store.lock("Mac", "desktop");
+		const boxes: Record<string, typeof host | "down"> = { [BETA]: host };
+		const dataDir = dir();
+		const setup = linksTo(boxes, dataDir);
+		try {
+			const [link] = await setup.set({
+				self: "alpha",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			host.guard.store.setBrowserAccess(link?.device, "browser");
+			setup.selectBrowser(BETA, "browser");
+		} finally {
+			setup.dispose();
+		}
+		boxes[BETA] = "down";
+		const links = linksTo(boxes, dataDir);
+		try {
+			await expect(links.request(BETA, "taskwindow", "{}")).rejects.toThrow(
+				"running and reachable",
+			);
+			expect(links.defaultHost()).toBe(BETA);
+			boxes[BETA] = host;
+			expect(await links.request(BETA, "taskwindow", "{}")).toEqual({
+				status: 200,
+				body: "taskwindow",
+			});
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("adopts host-side revocation live and after reconnect; new tasks use their own browser", async () => {
+		const host = fakeBox([]);
+		const owner = host.guard.store.lock("Mac", "desktop");
+		const mac = pipe(host);
+		const rpc = createRpcClient(mac.transport);
+		await rpc.call(CH.systemHello, [{ token: owner.token }]);
+		const dataDir = dir();
+		let links = linksTo({ [BETA]: host }, dataDir);
+		try {
+			const [link] = await links.set({
+				self: "alpha",
+				links: [{ name: "lead", url: BETA, code: host.guard.store.invite().code }],
+			});
+			const grant = (access: string | null) =>
+				rpc.call(CH.sharedBrowserGrant, [{ id: link?.device, access }]);
+			await grant("computer");
+			links.selectBrowser(BETA, "computer");
+			await grant("browser");
+			expect(links.access(BETA)).toBe("browser");
+			await grant(null);
+			expect(links.defaultHost()).toBeNull();
+			await grant("browser");
+			expect(links.defaultHost()).toBeNull();
+			links.selectBrowser(BETA, "browser");
+			links.dispose();
+			await grant(null);
+			links = linksTo({ [BETA]: host }, dataDir);
+			links.start();
+			for (let i = 0; i < 50 && links.status()[0]?.state !== "connected"; i++) await tick();
+			expect(links.status()[0]?.state).toBe("connected");
+			expect(links.defaultHost()).toBeNull();
+		} finally {
+			mac.close();
+			links.dispose();
+		}
+	});
+
 	it("is refused by a locked box it isn't paired with, rather than read as down", async () => {
 		const beta = fakeBox([]);
 		beta.guard.store.lock("Mac", "desktop");
@@ -257,6 +373,34 @@ describe("links to other boxes", () => {
 		links.dispose();
 	});
 
+	it("migrates unpaired stored links and ignores a delayed removal after the address is reused", async () => {
+		const d = dir();
+		const file = join(d, LINKS_FILE);
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				self: "alpha",
+				links: [{ name: "beta", url: BETA, device: null, token: null }],
+			}),
+		);
+		const first = linksTo({ [BETA]: "down" }, d);
+		const [original] = first.status();
+		if (!original) throw new Error("Missing migrated link");
+		expect(original.id).toEqual(expect.any(String));
+		first.dispose();
+		const next = linksTo({ [BETA]: "down" }, d);
+		expect(next.status()[0]?.id).toBe(original.id);
+		expect(next.remove([{ id: original.id, device: "different-grant" }])).toHaveLength(1);
+		expect(next.remove([original])).toEqual([]);
+		const [fresh] = await next.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+		if (!fresh) throw new Error("Missing replacement link");
+		expect(fresh.id).not.toBe(original.id);
+		expect(next.remove([original])).toEqual([fresh]);
+		expect(JSON.parse(readFileSync(file, "utf8")).links[0].id).toBe(fresh.id);
+		next.dispose();
+	});
+
 	it("drops a link that is no longer wanted", async () => {
 		const beta = fakeBox([]);
 		const links = linksTo({ [BETA]: beta });
@@ -285,6 +429,7 @@ function macHolding(
 	boxLinks: BoxLinks,
 	mac: ReturnType<typeof fakeBox>,
 	limiter?: LinkLimiter,
+	browserCall?: (session: unknown, body: unknown) => Promise<unknown>,
 ) {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
@@ -323,7 +468,9 @@ function macHolding(
 	server.onClose?.(() => offer.close());
 	serveRpc(box.engine, box.dispatcher, boxEnd.main, [offer], { pairing: box.guard });
 	const macEnd = splitClientTransport(client);
-	serveRpc(mac.engine, mac.dispatcher, macEnd.back, [], { link: { name: "the-box", limiter } });
+	serveRpc(mac.engine, mac.dispatcher, macEnd.back, [], {
+		link: { name: "the-box", limiter, browserCall },
+	});
 	return { rpc: createRpcClient(macEnd.main), close };
 }
 
@@ -336,6 +483,43 @@ const message = (n: number) => ({
 });
 
 describe("the Mac in a box's links", () => {
+	it("routes only the authenticated session's browser to the paired desktop that selected it", async () => {
+		const box = fakeBox([]);
+		const links = linksTo({}, dir());
+		const desktop = box.guard.store.lock("Mac", "desktop");
+		const mac = fakeBox([]);
+		const seen: unknown[] = [];
+		const held = macHolding(box, links, mac, undefined, async (who, body) => {
+			seen.push(who);
+			return { status: 200, body };
+		});
+		const session = { taskId: "task", terminalId: "terminal" };
+		const target = "mac:" + desktop.device.id;
+		try {
+			await expect(held.rpc.call(CH.macBrowserSelect, [true])).rejects.toThrow();
+			await held.rpc.call(CH.systemHello, [{ token: desktop.token }]);
+			expect(
+				await held.rpc.call(CH.linksOffer, [{ name: "Studio", sessionBrowser: true }]),
+			).toEqual({ browserSelected: false });
+			await held.rpc.call(CH.macBrowserSelect, [true]);
+			expect(links.defaultHost()).toBe(target);
+			expect(await links.request(target, "taskwindow", "tool", session)).toEqual({
+				status: 200,
+				body: "tool",
+			});
+			await expect(links.request(target, "desktop", "tool", session)).rejects.toThrow();
+			await expect(links.request(target, "taskwindow", "tool")).rejects.toThrow();
+			await held.rpc.call(CH.macBrowserSelect, [false]);
+			await expect(links.request(target, "taskwindow", "tool", session)).rejects.toThrow();
+			expect(seen).toEqual([session]);
+			await held.rpc.call(CH.macBrowserSelect, [true]);
+			held.close();
+			await expect(links.request(target, "taskwindow", "tool", session)).rejects.toThrow("offline");
+		} finally {
+			held.close();
+			links.dispose();
+		}
+	});
 	it("is reached back down the connection it opened, and never stored", async () => {
 		const d = dir();
 		const boxLinks = linksTo({}, d);
@@ -650,5 +834,173 @@ describe("a linked machine with a big board", () => {
 		await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
 		expect(await links.list(undefined)).toMatchObject({ more: false, unreachable: [] });
 		links.dispose();
+	});
+});
+
+describe("the active Lead on paired machines", () => {
+	it("discovers the role extension per connection even when engines report the same protocol", async () => {
+		const box = fakeBox([]);
+		const answer = box.dispatcher.handle.bind(box.dispatcher);
+		const methods: string[] = [];
+		box.dispatcher.handle = async (method, args, ctx) => {
+			methods.push(method);
+			return method === CH.systemHello
+				? { protocolVersion: 42, agents: [] }
+				: answer(method, args, ctx);
+		};
+		const main = new BoxLinks({ dataDir: dir() });
+		const fallback = new BoxLinks({ dataDir: dir(), connect: () => pipe(box) });
+		const pair = { id: "pair", mac: false, main: "main", fallback: "fallback" };
+		try {
+			const plain = pipe(box);
+			const supported = pipe(box, [main.leadExtension()]);
+			try {
+				const hello = { protocolVersion: 42, agents: [] };
+				expect(await createRpcClient(plain.transport).call(CH.systemHello)).toMatchObject(hello);
+				expect(await createRpcClient(supported.transport).call(CH.systemHello)).toMatchObject({
+					...hello,
+					supportsLeadRole: true,
+				});
+			} finally {
+				plain.close();
+				supported.close();
+			}
+			await fallback.set({ self: "fallback", links: [{ name: "main", url: BETA }] });
+			expect(methods).not.toContain(LEAD_ROLE.authority);
+			expect(() => fallback.configureLead(pair, null)).toThrow("Connect the main");
+		} finally {
+			fallback.dispose();
+			main.dispose();
+		}
+	});
+	it("probes a box serving as main even when nobody is listing its tasks", async () => {
+		const main = fakeBox([]);
+		const mainLinks = new BoxLinks({ dataDir: dir() });
+		const answer = main.dispatcher.handle.bind(main.dispatcher);
+		let quiet = false;
+		main.dispatcher.handle = (method, args, ctx) =>
+			quiet ? new Promise(() => {}) : answer(method, args, ctx);
+		const fallback = new BoxLinks({
+			dataDir: dir(),
+			connect: () => pipe(main, [mainLinks.leadExtension()]),
+			callTimeoutMs: 50,
+			probeMs: 10,
+			retryMs: [15],
+		});
+		const pair = { id: "box-pair", main: "main", fallback: "fallback", mac: false };
+		try {
+			await fallback.set({ self: "fallback", links: [{ name: "main", url: BETA }] });
+			expect(fallback.configureLead(pair, null)?.active).toBe("main");
+			quiet = true;
+			for (let i = 0; i < 200 && fallback.authority()?.active === "main"; i++) await tick();
+			expect(fallback.authority()?.active).toBe("fallback");
+			quiet = false;
+			for (let i = 0; i < 200 && fallback.authority()?.active === "fallback"; i++) await tick();
+			expect(fallback.authority()?.active).toBe("main");
+		} finally {
+			fallback.dispose();
+			mainLinks.dispose();
+		}
+	});
+	it("reports an open but silent laptop, failback, and loss of the fallback over WebSockets", async () => {
+		const dataDir = dir();
+		const fallback = new BoxLinks({ dataDir, probeMs: 15, callTimeoutMs: 80 });
+		const box = fakeBox([]);
+		const answer = box.dispatcher.handle.bind(box.dispatcher);
+		box.dispatcher.handle = async (m, args, ctx) =>
+			m === CH.systemHello
+				? { protocolVersion: PROTOCOL_VERSION, agents: [] }
+				: answer(m, args, ctx);
+		const desktopGrant = box.guard.store.lock("Laptop", "desktop");
+		const phoneCode = box.guard.store.invite().code;
+		const observerCode = box.guard.store.invite().code;
+		const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		await once(server, "listening");
+		const addr = server.address();
+		if (!addr || typeof addr === "string") throw Error("Missing test port");
+		const url = `ws://127.0.0.1:${addr.port}`;
+		server.on("connection", (socket) => {
+			const t = wsServerTransport(socket);
+			const { main, back } = splitServerTransport(t);
+			const offer = offerExtension(fallback, back);
+			t.onClose?.(() => offer.close());
+			serveRpc(box.engine, box.dispatcher, main, [offer, fallback.leadExtension()], {
+				pairing: box.guard,
+			});
+		});
+		const desktop = wsClientTransport(url);
+		const phone = wsClientTransport(url);
+		const observerDir = dir();
+		const observer = new BoxLinks({
+			dataDir: observerDir,
+			connect: (url) => wsClientTransport(url),
+			retryMs: [60_000],
+		});
+		const client = createRpcClient(phone.transport);
+		const { main, back } = splitClientTransport(desktop.transport);
+		const rpc = createRpcClient(main);
+		const pair = { id: "test-pair", main: "laptop", fallback: "fallback", mac: true };
+		let asleep = false;
+		const mac = fakeBox([]);
+		const dispatch = mac.dispatcher.handle.bind(mac.dispatcher);
+		mac.dispatcher.handle = (m, args, ctx) =>
+			asleep ? new Promise(() => {}) : dispatch(m, args, ctx);
+		serveRpc(mac.engine, mac.dispatcher, back, [], {
+			link: { name: "fallback", limiter: new LinkLimiter() },
+		});
+		try {
+			await rpc.call(CH.systemHello, [{ token: desktopGrant.token }]);
+			await client.call(CH.pairingRedeem, [{ code: phoneCode, label: "phone", kind: "phone" }]);
+			await observer.set({
+				self: "observer",
+				links: [{ name: "fallback", url, code: observerCode }],
+			});
+			await linksClient(rpc).offer("laptop");
+			expect(await observer.leadStatus()).toBeNull();
+			await rpc.call(LEAD_ROLE.configure, [pair, null]);
+			expect(await client.call(LEAD_ROLE.status)).toEqual({
+				pair,
+				self: "fallback",
+				active: "main",
+			});
+			expect(await observer.leadStatus()).toEqual({ pair, self: "observer", active: "main" });
+			expect(() =>
+				observer.configureLead({ ...pair, id: "another", fallback: "observer" }, null),
+			).toThrow("already coordinates");
+			asleep = true;
+			const until = async (active: string) => {
+				for (let i = 0; i < 100; i++) {
+					if ((await observer.leadStatus())?.active === active) return;
+					await new Promise((r) => setTimeout(r, 10));
+				}
+				throw Error(`Did not see ${active}`);
+			};
+			await until("fallback");
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({ active: "fallback" });
+			// A restarted daemon knows the pair even with the Mac still away.
+			const restarted = new BoxLinks({ dataDir });
+			expect(restarted.authority()).toEqual({ pair, self: "fallback", active: "fallback" });
+			restarted.dispose();
+			asleep = false;
+			await until("main");
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({ active: "main" });
+			expect(() => fallback.configureLead(null, "obsolete")).toThrow("changed");
+			for (const socket of server.clients) socket.close();
+			await onceClosed();
+			expect(await observer.leadStatus()).toEqual({ pair, self: "observer", active: null });
+			const offline = new BoxLinks({ dataDir: observerDir });
+			expect(await offline.leadStatus()).toEqual({ pair, self: "observer", active: null });
+			offline.dispose();
+		} finally {
+			desktop.close();
+			phone.close();
+			observer.dispose();
+			fallback.dispose();
+			for (const socket of server.clients) socket.terminate();
+			server.close();
+		}
+		async function onceClosed() {
+			for (let i = 0; i < 100 && observer.status()[0]?.state === "connected"; i++) await tick();
+		}
 	});
 });

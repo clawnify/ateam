@@ -14,6 +14,7 @@
 //
 //   agent       an agent mid-turn (Engine.isWorking).
 //   lead        the box's own Lead mid-turn, or someone using its chat.
+//   sharing     a paired box can use this box's browser or desktop, even when idle.
 //   input       someone typing into a terminal on the box: a box shell counts,
 //               though no agent works in it.
 //   connection  a client connecting while the box is released: someone came
@@ -47,10 +48,22 @@ export const LOOP_SOON_MS = 2 * IDLE_CHECK_MS;
 export const HELD_NOTE_MS = 60 * 60_000;
 
 /** What kept the box awake. */
-export type Why = "start" | "agent" | "lead" | "input" | "connection" | "wake" | "off" | "setup";
+export type Why =
+	| "start"
+	| "agent"
+	| "lead"
+	| "input"
+	| "connection"
+	| "wake"
+	| "off"
+	| "setup"
+	| "sharing"
+	| "browser";
 
 const WHY: Record<Why, string> = {
 	setup: "box setup",
+	browser: "shared browser or desktop use",
+	sharing: "browser or desktop sharing is enabled",
 	start: "the engine started",
 	agent: "agent work",
 	lead: "the Lead chat",
@@ -151,6 +164,8 @@ export interface SleepDriver {
 export interface SleepControlDeps {
 	/** Explicit box setup must finish even after the client disconnects. */
 	setupActive?: () => boolean;
+	browser?: () => { working: boolean; lastUse: number } | undefined;
+	sharesBrowser?: () => boolean;
 	/** Agent work in progress (Engine.isWorking). */
 	working: () => boolean;
 	/** When someone last typed into a terminal on this box (Engine.lastInputAt), or null. */
@@ -222,6 +237,9 @@ export async function startSleepControl(
 		const seen: Seen[] = [];
 		if (deps.working()) seen.push({ why: "agent", at: t });
 		if (deps.setupActive?.()) seen.push({ why: "setup", at: t });
+		if (deps.sharesBrowser?.()) seen.push({ why: "sharing", at: t });
+		const browser = deps.browser?.();
+		if (browser) seen.push({ why: "browser", at: browser.working ? t : browser.lastUse });
 		const lead = deps.lead?.();
 		if (lead?.working) seen.push({ why: "lead", at: t });
 		if (lead?.lastUsedAt != null) seen.push({ why: "lead", at: lead.lastUsedAt });

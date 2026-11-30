@@ -8,6 +8,7 @@ import {
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { TaskPanel } from "../src/renderer/src/App";
+import { checkProjectSwitching } from "./project-switch.fixture";
 import "../src/renderer/src/index.css";
 import "@xterm/xterm/css/xterm.css";
 
@@ -79,6 +80,12 @@ window.ateam = {
 	},
 	utils: {},
 } as unknown as AteamApi;
+Object.assign(window, {
+	ateamHost: {
+		macBrowserSessions: async () => [],
+		onMacBrowserSessions: () => () => {},
+	},
+});
 
 function Harness() {
 	const [task, setTask] = useState(initial);
@@ -121,7 +128,8 @@ function Harness() {
 	);
 }
 
-createRoot(document.getElementById("root")!).render(<Harness />);
+const root = createRoot(document.getElementById("root")!);
+root.render(<Harness />);
 const tab = (title: string) =>
 	[...document.querySelectorAll<HTMLButtonElement>(".sess-tab-name")].find(
 		(b) => b.textContent === title,
@@ -188,6 +196,7 @@ Object.assign(window, {
 			"closing a split does not kill either terminal",
 		);
 
+		const release = { id: "release", text: "Release?", options: [], allowText: true, askedAt: 4 };
 		changeTask({
 			...initial,
 			question: {
@@ -198,11 +207,33 @@ Object.assign(window, {
 				askedAt: 3,
 				pageId: "decision",
 			},
+			queuedQuestions: [release],
 		});
 		await pause();
 		check(
 			document.querySelector<HTMLIFrameElement>(".question iframe")?.src.includes("decision"),
 			"a pending question keeps its page when another artifact is latest",
+		);
+		check(
+			document.querySelector(".question-head")?.textContent?.includes("1 more waiting"),
+			"the card shows another decision is waiting",
+		);
+		const draft = document.querySelector<HTMLTextAreaElement>(".question textarea")!;
+		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+			draft,
+			"First answer",
+		);
+		draft.dispatchEvent(new Event("input", { bubbles: true }));
+		await pause();
+		check(
+			!document.querySelector<HTMLButtonElement>(".question [type=submit]")!.disabled,
+			"the first question has a draft",
+		);
+		changeTask({ ...initial, question: release });
+		await pause();
+		check(
+			document.querySelector<HTMLTextAreaElement>(".question textarea")?.value === "",
+			"the next question starts with an empty draft",
 		);
 		tab("Plan")!.click();
 		await pause();
@@ -302,6 +333,7 @@ Object.assign(window, {
 		await pause();
 		check(browser()?.src === "about:blank#task", "a failed restore keeps the next visit's choice");
 		check(errors.length === 0, `no handler errors: ${errors.map(String).join(", ")}`);
+		checks.push(...(await checkProjectSwitching(root)));
 		return `${checks.length} task workspace checks passed\n${checks.join("\n")}`;
 	},
 });

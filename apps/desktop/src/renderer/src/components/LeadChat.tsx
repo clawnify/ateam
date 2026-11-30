@@ -1141,11 +1141,7 @@ function Thinking() {
 /** What the user has typed and not sent. Outlives the component, because the
  *  chat moves between the Lead tab and the sidebar by unmounting one and
  *  mounting the other, and hiding the sidebar unmounts it too. */
-let unsent = "";
-/** The files attached to that draft, kept the same way. */
-let unsentFiles: LeadFile[] = [];
-/** The tasks picked into that draft with "@", kept the same way. */
-let unsentRefs: DraftRef[] = [];
+const drafts = new Map<string | null, { text: string; files: LeadFile[]; refs: DraftRef[] }>();
 // Proposals whose dialog already opened by itself: each does once, as it
 // arrives while the chat is on screen (kept across the tab and the sidebar).
 const autoOpened = new Set<string>();
@@ -1239,14 +1235,19 @@ export function LeadChat({
 		[home.box, tasks, onLeadBox],
 	);
 	useEffect(() => leadCall.answerWith(answerTask), [answerTask]);
-	const [text, setTextState] = useState(() => unsent);
+	const [draft] = useState(() => {
+		const saved = drafts.get(home.box) ?? { text: "", files: [], refs: [] };
+		drafts.set(home.box, saved);
+		return saved;
+	});
+	const [text, setTextState] = useState(draft.text);
 	const setText = (value: string) => {
-		unsent = value;
+		draft.text = value;
 		setTextState(value);
 	};
-	const [refs, setRefsState] = useState<DraftRef[]>(() => unsentRefs);
+	const [refs, setRefsState] = useState<DraftRef[]>(() => draft.refs);
 	const setRefs = (value: DraftRef[]) => {
-		unsentRefs = value;
+		draft.refs = value;
 		setRefsState(value);
 	};
 	const projectName = useMemo(() => {
@@ -1262,12 +1263,11 @@ export function LeadChat({
 		[tasks, onOpenTask],
 	);
 	// Attached to the next message; already copied into the Lead's folder.
-	const [files, setFilesState] = useState<LeadFile[]>(() => unsentFiles);
-	const setFiles = (update: (cur: LeadFile[]) => LeadFile[]) =>
-		setFilesState((cur) => {
-			unsentFiles = update(cur);
-			return unsentFiles;
-		});
+	const [files, setFilesState] = useState<LeadFile[]>(() => draft.files);
+	const setFiles = (update: (cur: LeadFile[]) => LeadFile[]) => {
+		draft.files = update(draft.files);
+		setFilesState(draft.files);
+	};
 	// Why an attach or a send didn't go through, under the composer.
 	const [attachNote, setAttachNote] = useState<string | null>(null);
 	const [dragging, setDragging] = useState(false);
@@ -1392,20 +1392,32 @@ export function LeadChat({
 	);
 	const away = home.box !== null && !home.connected;
 
-	const send = (body = text, attach = files) => {
-		if (!body.trim() && !attach.length) return;
+	const admitting = useRef(false);
+	const send = async (body = text, attach = files) => {
+		if (admitting.current || (!body.trim() && !attach.length)) return;
+		admitting.current = true;
 		pinned.current = true;
 		ownTurn.current = true;
-		window.ateamLead
-			.send(
+		setAttachNote(null);
+		try {
+			await window.ateamLead.send(
 				expandRefs(body, refs),
 				attach.map((f) => f.path),
-			)
-			.catch((e) => setAttachNote(cleanError(e)));
-		setText("");
-		setRefs([]);
-		if (attach.length) setFiles(() => []);
-		setAttachNote(null);
+				home.box,
+			);
+			// A role change can refuse the send. Clear only an accepted draft, and
+			// preserve edits made while waiting for its box to answer.
+			if (draft.text === text && draft.refs === refs && draft.files === files) {
+				setText("");
+				setRefs([]);
+				if (attach.length) setFiles(() => []);
+			}
+		} catch (error) {
+			ownTurn.current = false;
+			setAttachNote(cleanError(error));
+		} finally {
+			admitting.current = false;
+		}
 	};
 
 	const took = (r: LeadAttachResult) => {
@@ -1421,14 +1433,14 @@ export function LeadChat({
 		try {
 			const onDisk = paths.filter(Boolean);
 			if (onDisk.length) {
-				const r = await window.ateamLead.attach(onDisk);
+				const r = await window.ateamLead.attach(onDisk, home.box);
 				result.files.push(...r.files);
 				result.failed.push(...r.failed);
 			}
 			for (const [i, f] of list.entries()) {
 				if (paths[i]) continue;
 				const data = new Uint8Array(await f.arrayBuffer());
-				result.files.push(await window.ateamLead.attachBytes(f.name, data));
+				result.files.push(await window.ateamLead.attachBytes(f.name, data, home.box));
 			}
 		} catch (e) {
 			result.failed.push(cleanError(e));
@@ -1436,7 +1448,7 @@ export function LeadChat({
 		took(result);
 	};
 	const pickFiles = () =>
-		void window.ateamLead.attach(null).then(took, (e) => setAttachNote(cleanError(e)));
+		void window.ateamLead.attach(null, home.box).then(took, (e) => setAttachNote(cleanError(e)));
 	// A copied screenshot or Finder file arrives as files with no text; text
 	// pastes as text.
 	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1451,6 +1463,19 @@ export function LeadChat({
 			send();
 		}
 	};
+
+	if (home.role && !home.role.active)
+		return (
+			<div className="lead-head">
+				<div>
+					<h2>Active Lead unknown</h2>
+					<p>Reconnect {home.role.pair.fallback} in Settings → Boxes to find the active chat.</p>
+				</div>
+			</div>
+		);
+	const roleLabel = home.role?.active
+		? `${home.role.active === "main" ? "Main" : "Fallback"} Lead on ${home.role.pair[home.role.active]}`
+		: null;
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: a file dropped anywhere on the chat attaches it; the paperclip does the same from the keyboard
@@ -1477,8 +1502,8 @@ export function LeadChat({
 				// toggle sits where the top bar's show toggle was, so the button
 				// doesn't move when the sidebar opens.
 				<div className="lead-side-head">
-					<span className="lead-side-title">Lead</span>
-					{home.box && (
+					<span className="lead-side-title">{roleLabel ?? "Lead"}</span>
+					{home.box && !roleLabel && (
 						<button
 							type="button"
 							className="lead-home"
@@ -1494,7 +1519,7 @@ export function LeadChat({
 						label="New conversation"
 						size={14}
 						disabled={snap.items.length === 0}
-						onClick={() => void window.ateamLead.reset()}
+						onClick={() => void window.ateamLead.reset(home.box)}
 					/>
 					{onExpand && (
 						<IconButton
@@ -1518,6 +1543,8 @@ export function LeadChat({
 						<p>
 							{scope ? (
 								`${scope}'s own chat. The main window's chat covers every project.`
+							) : roleLabel ? (
+								roleLabel
 							) : home.box ? (
 								<>
 									Runs on{" "}
@@ -1544,7 +1571,7 @@ export function LeadChat({
 						title="New conversation"
 						aria-label="New conversation"
 						disabled={snap.items.length === 0}
-						onClick={() => void window.ateamLead.reset()}
+						onClick={() => void window.ateamLead.reset(home.box)}
 					>
 						<SquarePen size={14} />
 					</button>
@@ -1664,7 +1691,12 @@ export function LeadChat({
 					<div className="lead-asking-title">Waiting on you</div>
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<QuestionCard key={t.id} task={t} onOpenTask={onOpenTask} onAnswer={answerTask} />
+							<QuestionCard
+								key={t.question?.id}
+								task={t}
+								onOpenTask={onOpenTask}
+								onAnswer={answerTask}
+							/>
 						))}
 					</div>
 				</div>

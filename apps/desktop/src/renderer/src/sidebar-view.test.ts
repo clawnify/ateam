@@ -7,6 +7,7 @@ import {
 	parseView,
 	passesFilters,
 	scopedView,
+	sidebarTileOrder,
 	spliceOrder,
 	toggled,
 	unscopedView,
@@ -38,6 +39,9 @@ test("a missing or corrupt stored view reads as the default", () => {
 	expect(parseView(null)).toEqual(DEFAULT_VIEW);
 	expect(parseView("{not json")).toEqual(DEFAULT_VIEW);
 	expect(parseView("42")).toEqual(DEFAULT_VIEW);
+	expect(parseView('{"grouping":"machine"}').allGrouping).toBe("none");
+	expect(parseView('{"allGrouping":"invalid"}').allGrouping).toBe("none");
+	expect(parseView('{"allGrouping":"project"}').allGrouping).toBe("project");
 });
 
 test("a stored view keeps the values it knows and drops the rest", () => {
@@ -116,6 +120,17 @@ test("status groups follow the sidebar's status order, skip empty ones and keep 
 	expect(ids(groups[2].tasks)).toEqual(["t1", "t2"]);
 });
 
+test("tile order follows sidebar groups, then filtered tasks, skipping archives", () => {
+	const list = [
+		task("hidden", { column: "merged" }),
+		task("a"),
+		task("archived", { archivedAt: NOW }),
+		task("b", { column: "review" }),
+	];
+	const groups = groupTasks(list.filter((t) => t.column !== "merged"), "status", ctx);
+	expect(sidebarTileOrder(groups, list)).toEqual(["b", "a", "hidden"]);
+});
+
 test("machine groups put this Mac first, then boxes by name", () => {
 	const machineOf3 = (t: TaskDTO): Alias =>
 		t.projectId === "pBox" ? "zeta" : t.projectId === "pBox2" ? "alpha" : null;
@@ -162,12 +177,12 @@ test("project groups go by project name, keyed by the repo card", () => {
 test("All has its own grouping: picking one there leaves a project's list alone", () => {
 	const view = { ...DEFAULT_VIEW, grouping: "status" as const };
 	expect(scopedView(view, false).grouping).toBe("status");
-	expect(scopedView(view, true).grouping).toBe("project");
+	expect(scopedView(view, true).grouping).toBe("none");
 
 	const pickedInAll = unscopedView(view, { ...scopedView(view, true), grouping: "updated" }, true);
 	expect([pickedInAll.grouping, pickedInAll.allGrouping]).toEqual(["status", "updated"]);
 	const pickedInOne = unscopedView(view, { ...view, grouping: "machine" }, false);
-	expect([pickedInOne.grouping, pickedInOne.allGrouping]).toEqual(["machine", "project"]);
+	expect([pickedInOne.grouping, pickedInOne.allGrouping]).toEqual(["machine", "none"]);
 	// Filters are shared by both.
 	const filtered = unscopedView(view, { ...scopedView(view, true), showArchived: true }, true);
 	expect(filtered.showArchived).toBe(true);

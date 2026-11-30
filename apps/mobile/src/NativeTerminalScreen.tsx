@@ -97,7 +97,8 @@ export function NativeTerminalScreen({
 			onClose={onClose}
 			autoFocus={autoFocus}
 			// The browser belongs to the box, so only a task that drove it gets it.
-			browserTaskId={task.browserUsedAt != null ? task.id : undefined}
+			browserHost={task.browserHost ?? undefined}
+			browserTaskId={task.browserUsedAt != null && !task.browserHost?.startsWith("mac:") ? task.id : undefined}
 			strip={
 				<TerminalStrip
 					task={task}
@@ -160,6 +161,7 @@ export function NativeTerminal({
 	onClose,
 	autoFocus = false,
 	browserTaskId,
+	browserHost,
 }: {
 	api: AteamApi;
 	/** Find or start the PTY to show (see usePty). */
@@ -171,6 +173,7 @@ export function NativeTerminal({
 	autoFocus?: boolean;
 	/** Show this task's box browser over the terminal (BoxBrowser), when it has one. */
 	browserTaskId?: string;
+	browserHost?: string;
 }) {
 	const termRef = useRef<SwiftTermHandle>(null);
 	const [browserOpen, setBrowserOpen] = useState(false);
@@ -261,6 +264,7 @@ export function NativeTerminal({
 				<BoxBrowser
 					api={api}
 					taskId={browserTaskId}
+					host={browserHost}
 					expanded={browserOpen}
 					onExpanded={setBrowserOpen}
 				/>

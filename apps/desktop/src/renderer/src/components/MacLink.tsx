@@ -16,10 +16,13 @@ const REFRESH_MS = 5_000;
 
 export function MacLink({
 	confirm,
+	status,
+	setStatus,
 }: {
+	status: MacLinkStatusDTO | null;
+	setStatus: (value: MacLinkStatusDTO) => void;
 	confirm: (title: string, body: string) => Promise<boolean>;
 }) {
-	const [status, setStatus] = useState<MacLinkStatusDTO | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -29,7 +32,7 @@ export function MacLink({
 		} catch (e) {
 			setError(errorText(e));
 		}
-	}, []);
+	}, [setStatus]);
 
 	useEffect(() => {
 		void load();
@@ -64,8 +67,8 @@ export function MacLink({
 					<div className="box-card-title">This Mac and your boxes reach each other</div>
 					<div className="gh-access-muted">
 						Agents here see and message the tasks on your boxes, and agents and Leads there see and
-						message the tasks here, while Ateam is open. A box only reads the board and sends
-						messages.
+						message the tasks here, while Ateam is open. Paired boxes can also request access to
+						Chrome for a task session.
 					</div>
 				</div>
 				<div className="box-card-actions">

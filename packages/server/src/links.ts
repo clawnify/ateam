@@ -17,15 +17,22 @@
 // holds to this box (offerExtension), and on the Mac itself the boxes it holds.
 // Such a link is never stored or redialled: it lasts while its connection does.
 
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	type AggregateBackend,
 	type BoxLinkDTO,
 	type BoxLinksSetDTO,
+	type BrowserAccess,
 	CH,
 	type ClientTransport,
 	createRpcClient,
+	isLeadPair,
+	isLeadRole,
+	LEAD_ROLE,
+	type LeadPair,
+	type LeadRole,
 	pairingClient,
 	type RemoteSenderDTO,
 	type RpcClient,
@@ -38,6 +45,7 @@ import WebSocket from "ws";
 import type { PeerRelay } from "./engine";
 import type { PeerSearch, PeerView, SendResult } from "./peer-messages";
 import type { RpcExtension } from "./rpc";
+import { BROWSER_TIMEOUT, type BrowserReply, type BrowserService } from "./shared-browser";
 import { needsTailscaleNc, tailscaleNc } from "./tailnet";
 
 export const LINKS_FILE = "links.json";
@@ -61,6 +69,10 @@ export const LINK_CALL_TIMEOUT_MS = 10_000;
 export const LINK_PROBE_MS = 15_000;
 
 interface StoredLink {
+	browserAccess?: BrowserAccess;
+	/** Last confirmed by this link, so losing it gives an unknown role. */
+	leadPair?: LeadPair;
+	id?: string;
 	name: string;
 	url: string;
 	token: string | null;
@@ -69,6 +81,8 @@ interface StoredLink {
 }
 
 interface LinksFile {
+	macBrowserDevice?: string;
+	leadPair?: LeadPair;
 	version: 1;
 	/** What the Mac calls this box: how its agents are named on the others. */
 	self: string | null;
@@ -78,7 +92,9 @@ interface LinksFile {
 export type LinkConnector = (url: string) => { transport: ClientTransport; close(): void };
 
 interface Live {
+	opening?: Promise<void>;
 	stored: StoredLink;
+	supportsLeadRole?: true;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
@@ -126,6 +142,11 @@ export class BoxLinks implements PeerRelay {
 	private readonly callTimeoutMs: number;
 	private readonly probeMs: number;
 	private self: string | null = null;
+	private macBrowserDevice?: string;
+	private readonly browserMacs = new Map<string, RpcClient>();
+	private pair: LeadPair | null;
+	private mainProbe?: ReturnType<typeof setInterval>;
+	private readonly authorityListeners = new Set<(pair: LeadPair | null) => void>();
 	private readonly lives = new Map<string, Live>();
 	/** The links over a connection the other machine opened, by name (attach). */
 	private readonly attached = new Map<string, Live>();
@@ -133,11 +154,15 @@ export class BoxLinks implements PeerRelay {
 	private readonly where = new Map<string, Live>();
 	private readonly taskListeners = new Set<(task: TaskDTO, backend: AggregateBackend) => void>();
 	private readonly changeListeners = new Set<() => void>();
+	private readonly browserAllowed: () => boolean;
+	private readonly pairedMac: (device: string) => boolean;
 	/** The links' backends, in the order they were added, for the Lead's router. */
 	readonly backends: AggregateBackend[] = [];
 
 	constructor(opts: {
 		dataDir: string;
+		browserAllowed?: () => boolean;
+		pairedMac?: (device: string) => boolean;
 		connect?: LinkConnector;
 		log?: (line: string) => void;
 		retryMs?: readonly number[];
@@ -147,30 +172,304 @@ export class BoxLinks implements PeerRelay {
 		self?: string;
 	}) {
 		this.path = join(opts.dataDir, LINKS_FILE);
+		this.pairedMac = opts.pairedMac ?? (() => true);
+		this.browserAllowed = opts.browserAllowed ?? (() => true);
 		this.log = opts.log ?? (() => {});
 		this.connect = opts.connect ?? tailnetConnector(this.log);
 		this.retryMs = opts.retryMs ?? LINK_RETRY_MS;
 		this.callTimeoutMs = opts.callTimeoutMs ?? LINK_CALL_TIMEOUT_MS;
 		this.probeMs = opts.probeMs ?? LINK_PROBE_MS;
 		const f = this.read();
+		this.macBrowserDevice = f.macBrowserDevice;
+		this.pair = f.leadPair ?? null;
 		this.self = f.self ?? opts.self ?? null;
-		for (const stored of f.links) this.add(stored);
+		let migrated = false;
+		for (const stored of f.links) {
+			if (!stored.id) {
+				stored.id = randomUUID();
+				migrated = true;
+			}
+			this.add(stored);
+		}
+		if (migrated) this.write();
 	}
 
 	/** Connect every stored link (the daemon's start). */
 	start(): void {
+		this.monitorMain();
 		for (const l of this.lives.values()) void this.open(l, null);
+	}
+
+	/** Only the fallback decides, including after a restart with no desktop connected. */
+	authority(): LeadRole | null {
+		const pair = this.pair;
+		if (!pair) return null;
+		return { pair, self: pair.fallback, active: this.mainReady(pair) ? "main" : "fallback" };
+	}
+
+	private primaryLink(pair: LeadPair): Live | undefined {
+		return pair.mac
+			? this.attached.get(pair.main)
+			: [...this.lives.values()].find((l) => l.stored.name === pair.main);
+	}
+
+	private mainReady(pair: LeadPair): boolean {
+		const link = this.primaryLink(pair);
+		return !!link?.rpc && (pair.mac || link.supportsLeadRole === true);
+	}
+
+	private monitorMain(): void {
+		clearInterval(this.mainProbe);
+		const pair = this.pair;
+		// Attached Macs already have a periodic check. A dialled box normally
+		// detects silence only when somebody calls it. Probe just the main box.
+		if (!pair || pair.mac) return;
+		this.mainProbe = setInterval(() => {
+			const main = this.primaryLink(pair);
+			if (main?.rpc) void this.ask(main, CH.systemHello, [], "the main Lead").catch(() => {});
+		}, this.probeMs);
+		this.mainProbe.unref?.();
+	}
+
+	configureLead(pair: unknown, previous: unknown): LeadRole | null {
+		if (pair !== null && !isLeadPair(pair)) throw new Error("Invalid Lead pair.");
+		if ((this.pair?.id ?? null) !== previous)
+			throw new Error("The fallback configuration changed. Check the Lead settings again.");
+		if (pair) {
+			const existing = [...this.lives.values()].find((l) => isLeadPair(l.stored.leadPair));
+			if (existing)
+				throw new Error(
+					`${existing.stored.name} already coordinates the shared Lead. Remove that fallback first.`,
+				);
+		}
+		if (pair && (!this.mainReady(pair) || (this.self && this.self !== pair.fallback)))
+			throw new Error(
+				"Connect the main machine to this fallback first. Enable the Mac link for a laptop, or cross-box links for two boxes.",
+			);
+		const old = this.pair;
+		this.pair = pair;
+		try {
+			this.write();
+		} catch (error) {
+			this.pair = old;
+			throw error;
+		}
+		this.monitorMain();
+		for (const cb of this.authorityListeners) cb(pair);
+		return this.authority();
+	}
+
+	/** A role query on an observer takes one hop to the named fallback. A
+	 * partition never promotes the observer or reuses a cached active answer. */
+	async leadStatus(): Promise<LeadRole | null> {
+		if (this.pair) return this.authority();
+		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
+		const source = sources[0];
+		const pair = source?.stored.leadPair;
+		if (!source || !pair) return null;
+		const unknown: LeadRole = { self: this.self, pair, active: null };
+		if (!source.rpc || !source.supportsLeadRole || sources.length !== 1) return unknown;
+		try {
+			const role = (await this.ask(
+				source,
+				LEAD_ROLE.authority,
+				[],
+				"the Lead fallback",
+			)) as LeadRole | null;
+			if (role === null) return null;
+			if (!isLeadRole(role)) return unknown;
+			if (role.pair.id !== pair.id || role.pair.fallback !== source.stored.name) return unknown;
+			return { pair, active: role.active, self: this.self };
+		} catch {
+			return unknown;
+		}
+	}
+
+	leadExtension(): RpcExtension {
+		return {
+			methods: [LEAD_ROLE.authority, LEAD_ROLE.status, LEAD_ROLE.configure],
+			handle: async (method, args) => {
+				if (method === LEAD_ROLE.configure) return this.configureLead(args[0], args[1]);
+				return method === LEAD_ROLE.authority ? this.authority() : this.leadStatus();
+			},
+			subscribe: (send) => {
+				const cb = (pair: LeadPair | null) => send(LEAD_ROLE.changed, pair);
+				this.authorityListeners.add(cb);
+				return () => this.authorityListeners.delete(cb);
+			},
+		};
+	}
+
+	private async watchAuthority(l: Live, rpc: RpcClient): Promise<void> {
+		const remember = (pair: unknown) => {
+			if (l.rpc !== rpc || l.stopped) return;
+			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
+			if (l.stored.leadPair?.id === pair?.id) return;
+			if (pair) l.stored.leadPair = pair;
+			else delete l.stored.leadPair;
+			this.write();
+		};
+		let changed = false;
+		rpc.on(LEAD_ROLE.changed, (value) => {
+			changed = true;
+			remember(value);
+		});
+		const role = (await this.ask(l, LEAD_ROLE.authority, [], "its Lead role")) as LeadRole | null;
+		if (!changed && (role === null || isLeadRole(role))) remember(role?.pair ?? null);
 	}
 
 	/** links:list: every link and how it is doing. */
 	status(): BoxLinkDTO[] {
 		return [...this.lives.values()].map((l) => ({
+			id: l.stored.id,
 			name: l.stored.name,
 			url: l.stored.url,
 			state: l.state,
 			...(l.reason ? { reason: l.reason } : {}),
 			device: l.stored.device,
+			...(l.stored.browserAccess && { browserAccess: l.stored.browserAccess }),
 		}));
+	}
+
+	defaultHost(): string | null {
+		if (!this.browserAllowed()) return null;
+		if (this.macBrowserDevice && !this.pairedMac(this.macBrowserDevice)) {
+			this.macBrowserDevice = undefined;
+			this.write();
+		}
+		if (this.macBrowserDevice) return `mac:${this.macBrowserDevice}`;
+		return [...this.lives.values()].find((l) => l.stored.browserAccess)?.stored.url ?? null;
+	}
+
+	access(url: string): BrowserAccess | undefined {
+		return this.lives.get(url)?.stored.browserAccess;
+	}
+
+	/** A host can reduce its grant or revoke it independently, including while this box is offline. */
+	private restrictBrowser(l: Live, access: unknown): void {
+		const current = l.stored.browserAccess;
+		if (!current || (access !== null && !(access === "browser" && current === "computer"))) return;
+		if (access === null) delete l.stored.browserAccess;
+		else l.stored.browserAccess = "browser";
+		this.write();
+	}
+
+	selectBrowser(url: unknown, access: unknown): void {
+		if (access && !this.browserAllowed())
+			throw new Error("Make this box private before sharing a browser.");
+		const l = typeof url === "string" ? this.lives.get(url) : undefined;
+		if (!l || !l.stored.device) throw new Error("Pair this box with the browser host first.");
+		if (access !== null && access !== "browser" && access !== "computer")
+			throw new Error("Unknown browser access.");
+		if (access && this.defaultHost() && this.defaultHost() !== url)
+			throw new Error("Disconnect the previous shared browser first.");
+		if (access) l.stored.browserAccess = access;
+		else delete l.stored.browserAccess;
+		this.write();
+	}
+
+	offerBrowserMac(device: string, rpc: RpcClient): (withdraw?: boolean) => void {
+		this.browserMacs.set(device, rpc);
+		return (withdraw) => {
+			if (this.browserMacs.get(device) !== rpc) return;
+			if (withdraw && this.macBrowserDevice === device) {
+				this.macBrowserDevice = undefined;
+				this.write();
+			}
+			this.browserMacs.delete(device);
+		};
+	}
+
+	selectMac(device: string, select?: boolean): boolean {
+		if (!this.browserAllowed() || !this.browserMacs.has(device))
+			throw new Error("Connect and pair this Mac first.");
+		if (select === true && this.defaultHost() && this.defaultHost() !== `mac:${device}`)
+			throw new Error("Disconnect the selected browser host first.");
+		if (select !== undefined && (select || this.macBrowserDevice === device)) {
+			this.macBrowserDevice = select ? device : undefined;
+			this.write();
+		}
+		return this.macBrowserDevice === device;
+	}
+
+	async request(
+		url: string,
+		service: BrowserService,
+		body: string,
+		session?: { taskId: string; terminalId: string },
+		signal?: AbortSignal,
+	): Promise<BrowserReply> {
+		if (!this.browserAllowed())
+			throw new Error("Make this box private before using a shared browser.");
+		if (url.startsWith("mac:")) {
+			if (!session || service !== "taskwindow" || url !== this.defaultHost())
+				throw new Error("Sharing this Mac browser is turned off.");
+			const rpc = this.browserMacs.get(url.slice(4));
+			if (!rpc) throw new Error("The Mac browser is offline. Open Ateam on the Mac.");
+			signal?.throwIfAborted();
+			const cancel = () => {
+				let message;
+				try {
+					message = JSON.parse(body);
+				} catch {
+					return;
+				}
+				if (message?.method !== "tools/call") return;
+				const notification = JSON.stringify({
+					jsonrpc: "2.0",
+					method: "notifications/cancelled",
+					params: { requestId: message.id },
+				});
+				void rpc.call(CH.macBrowserCall, [session, notification]).catch(() => {});
+			};
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				return await withTimeout(
+					rpc.call(CH.macBrowserCall, [session, body]) as Promise<BrowserReply>,
+					BROWSER_TIMEOUT,
+					"the Mac browser",
+				);
+			} finally {
+				signal?.removeEventListener("abort", cancel);
+			}
+		}
+		const l = this.lives.get(url);
+		if (
+			!l?.stored.browserAccess ||
+			(service === "desktop" && l.stored.browserAccess !== "computer")
+		)
+			throw new Error("Sharing this browser or desktop is turned off.");
+		if (!l.rpc && !l.stopped && l.state !== "refused") await this.open(l, null);
+		if (!l.rpc || l.stopped) {
+			const hint = l.state === "unreachable" ? "Check that the host is running and reachable." : "";
+			throw new Error(
+				[`The browser host ${l.stored.name} is ${l.state}.`, hint, l.reason]
+					.filter(Boolean)
+					.join(" "),
+			);
+		}
+		if (
+			!this.browserAllowed() ||
+			!l.stored.browserAccess ||
+			(service === "desktop" && l.stored.browserAccess !== "computer")
+		)
+			throw new Error("Sharing this browser or desktop is turned off.");
+		// A slow tool must never mark the board link unreachable. A lost reply does
+		// not tell us whether a click landed, so a tool call is never replayed.
+		try {
+			return await withTimeout(
+				l.rpc.call(CH.sharedBrowserCall, [service, body]) as Promise<BrowserReply>,
+				BROWSER_TIMEOUT,
+				"the browser host",
+			);
+		} catch (err) {
+			const reason = message(err);
+			if (/timed out|connection closed|fetch failed/i.test(reason))
+				throw new Error(
+					`Lost the reply from ${l.stored.name}. The action may have happened. Check the browser before trying it again.`,
+				);
+			throw err;
+		}
 	}
 
 	/** links:set: hold exactly these links. One held already (the same url) is
@@ -182,16 +481,19 @@ export class BoxLinks implements PeerRelay {
 		const want = new Map(req.links.map((w) => [w.url, w]));
 		for (const [url, l] of this.lives) {
 			if (want.has(url)) continue;
-			this.stop(l);
-			this.lives.delete(url);
-			this.backends.splice(this.backends.indexOf(l.backend), 1);
-			for (const [task, at] of this.where) if (at === l) this.where.delete(task);
+			this.dropStored(l);
 		}
 		const opening: Promise<void>[] = [];
 		for (const w of req.links) {
 			const held = this.lives.get(w.url);
 			if (!held) {
-				const l = this.add({ name: w.name, url: w.url, token: null, device: null });
+				const l = this.add({
+					id: randomUUID(),
+					name: w.name,
+					url: w.url,
+					token: null,
+					device: null,
+				});
 				opening.push(this.open(l, w.code ?? null));
 			} else {
 				held.stored.name = w.name;
@@ -204,6 +506,38 @@ export class BoxLinks implements PeerRelay {
 		return this.status();
 	}
 
+	/** Remove only the stored links observed by the desktop. An old request can be
+	 * retried even if a different link has since taken the same address. */
+	remove(input: unknown): BoxLinkDTO[] {
+		if (!Array.isArray(input)) throw new Error("Expected a list of stored links.");
+		const expected = new Map<string, string | null>();
+		for (const item of input) {
+			if (
+				!item ||
+				typeof item.id !== "string" ||
+				!(item.device === null || typeof item.device === "string")
+			)
+				throw new Error("Expected a link ID and its pairing.");
+			expected.set(item.id, item.device);
+		}
+		const removed = [...this.lives.values()].filter(
+			(l) => l.stored.id && expected.get(l.stored.id) === l.stored.device,
+		);
+		if (!removed.length) return this.status();
+		const urls = new Set(removed.map((l) => l.stored.url));
+		this.write([...this.lives.values()].filter((l) => !urls.has(l.stored.url)));
+		for (const l of removed) this.dropStored(l);
+		this.changed();
+		return this.status();
+	}
+
+	private dropStored(l: Live): void {
+		this.stop(l);
+		this.lives.delete(l.stored.url);
+		this.backends.splice(this.backends.indexOf(l.backend), 1);
+		for (const [task, at] of this.where) if (at === l) this.where.delete(task);
+	}
+
 	/** The box a backend is, by the name the Mac gave it, or null for none. */
 	nameOf(backend: AggregateBackend | undefined): string | null {
 		for (const l of this.all()) if (l.backend === backend) return l.stored.name;
@@ -214,7 +548,7 @@ export class BoxLinks implements PeerRelay {
 	 *  opened or this one already holds: nothing is dialled or stored. Returns the
 	 *  call for when that connection ends; the link then stays, out of reach for
 	 *  the reason `away`, until it is attached again or dropped. */
-	attach(name: string, rpc: RpcClient, away: string): () => void {
+	attach(name: string, rpc: RpcClient, away: string): (withdraw?: boolean) => void {
 		let l = this.attached.get(name);
 		const fresh = !l;
 		if (!l) {
@@ -237,10 +571,14 @@ export class BoxLinks implements PeerRelay {
 		held.timer.unref?.();
 		if (fresh) this.changed();
 		this.log(`[ateam] linked to ${name}, over a connection already open`);
-		return () => {
+		return (withdraw = false) => {
 			off();
 			// Only the connection this link is on now: an earlier one ending late is old news.
 			if (held.rpc !== rpc && held.quiet !== rpc) return;
+			if (withdraw) {
+				this.drop(name);
+				return;
+			}
 			if (held.timer) clearInterval(held.timer);
 			held.timer = null;
 			held.rpc = null;
@@ -278,6 +616,7 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	dispose(): void {
+		clearInterval(this.mainProbe);
 		for (const l of this.all()) this.stop(l);
 	}
 
@@ -515,7 +854,16 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	/** Connect (again), pairing first with `code` when the Mac handed one over. */
-	private async open(l: Live, code: string | null): Promise<void> {
+	private open(l: Live, code: string | null): Promise<void> {
+		if (!code && l.opening) return l.opening;
+		const opening = this.connectLink(l, code).finally(() => {
+			if (l.opening === opening) l.opening = undefined;
+		});
+		l.opening = opening;
+		return opening;
+	}
+
+	private async connectLink(l: Live, code: string | null): Promise<void> {
 		if (l.timer) clearTimeout(l.timer);
 		l.timer = null;
 		l.close?.();
@@ -528,6 +876,9 @@ export class BoxLinks implements PeerRelay {
 			return this.down(l, "unreachable", message(e));
 		}
 		const rpc = createRpcClient(conn.transport);
+		rpc.on("browserAccessChanged", (access) => {
+			if (l.close === conn.close && !l.stopped) this.restrictBrowser(l, access);
+		});
 		l.close = conn.close;
 		let up = false;
 		conn.transport.onClose?.(() => {
@@ -544,6 +895,7 @@ export class BoxLinks implements PeerRelay {
 				this.callTimeoutMs,
 				"the box",
 			)) as SystemInfo;
+			if (l.close !== conn.close || l.stopped) return;
 			if (code) {
 				const grant = await withTimeout(
 					pairingClient(rpc).redeem(code, this.self ?? "box", "box"),
@@ -554,6 +906,7 @@ export class BoxLinks implements PeerRelay {
 				l.stored.device = grant.device.id;
 				this.write();
 			} else if (hello.pairing?.state === "needed") {
+				this.restrictBrowser(l, null);
 				conn.close();
 				return this.down(
 					l,
@@ -562,11 +915,17 @@ export class BoxLinks implements PeerRelay {
 				);
 			}
 			if (l.close !== conn.close || l.stopped) return;
+			if (!code) this.restrictBrowser(l, hello.browserAccess);
 			l.rpc = rpc;
 			l.state = "connected";
 			l.reason = undefined;
 			l.attempt = 0;
 			up = true;
+			l.supportsLeadRole = hello.supportsLeadRole;
+			if (l.supportsLeadRole === true)
+				await this.watchAuthority(l, rpc).catch((e) =>
+					this.log(`[ateam] Lead role on ${l.stored.name}: ${message(e)}`),
+				);
 			rpc.on("taskUpdated", (task) => {
 				for (const cb of this.taskListeners) cb(task as TaskDTO, l.backend);
 			});
@@ -612,18 +971,26 @@ export class BoxLinks implements PeerRelay {
 		try {
 			const raw = JSON.parse(readFileSync(this.path, "utf8")) as Partial<LinksFile>;
 			const links = Array.isArray(raw.links) ? raw.links.filter(isStored) : [];
-			return { version: 1, self: typeof raw.self === "string" ? raw.self : null, links };
+			return {
+				...(typeof raw.macBrowserDevice === "string" && { macBrowserDevice: raw.macBrowserDevice }),
+				...(isLeadPair(raw.leadPair) ? { leadPair: raw.leadPair } : {}),
+				version: 1,
+				self: typeof raw.self === "string" ? raw.self : null,
+				links,
+			};
 		} catch (e) {
 			this.log(`[ateam] ${LINKS_FILE} is unreadable, so this box holds no links: ${message(e)}`);
 			return empty;
 		}
 	}
 
-	private write(): void {
+	private write(lives = [...this.lives.values()]): void {
 		const f: LinksFile = {
+			...(this.macBrowserDevice && { macBrowserDevice: this.macBrowserDevice }),
+			...(this.pair ? { leadPair: this.pair } : {}),
 			version: 1,
 			self: this.self,
-			links: [...this.lives.values()].map((l) => l.stored),
+			links: lives.map((l) => l.stored),
 		};
 		mkdirSync(dirname(this.path), { recursive: true });
 		const tmp = `${this.path}.tmp`;
@@ -650,17 +1017,27 @@ export function offerExtension(
 ): RpcExtension & { close(): void } {
 	let rpc: RpcClient | null = null;
 	let name: string | null = null;
-	let detach: (() => void) | null = null;
+	let generation = 0;
+	let dropBrowser: ((withdraw?: boolean) => void) | undefined;
+	let detach: ((withdraw?: boolean) => void) | null = null;
 	return {
-		methods: [CH.linksOffer, CH.linksWithdraw],
-		handle: async (method, args) => {
+		methods: [CH.linksOffer, CH.linksWithdraw, CH.macBrowserSelect],
+		handle: async (method, args, desktop) => {
+			if (method === CH.macBrowserSelect) {
+				if (!desktop || !dropBrowser || typeof args[0] !== "boolean")
+					throw new Error("Pair and link this Mac first.");
+				return links.selectMac(desktop, args[0]);
+			}
+			const current = ++generation;
 			if (method === CH.linksWithdraw) {
+				dropBrowser?.(true);
+				dropBrowser = undefined;
+				detach?.(true);
 				detach = null;
-				if (name) links.drop(name);
 				name = null;
 				return;
 			}
-			const raw = (args[0] ?? {}) as { name?: unknown };
+			const raw = (args[0] ?? {}) as { name?: unknown; sessionBrowser?: unknown };
 			const want = typeof raw.name === "string" ? raw.name.trim().slice(0, 100) : "";
 			if (!want) throw new Error("Say what this computer is called (name).");
 			if (links.status().some((l) => l.name === want))
@@ -668,13 +1045,21 @@ export function offerExtension(
 			rpc ??= createRpcClient(back);
 			// It has to answer on the way back before anything here counts on it.
 			await withTimeout(rpc.call(CH.systemHello), callTimeoutMs, "the computer");
-			if (name && name !== want) links.drop(name);
-			detach?.();
+			if (generation !== current) throw new Error("This link offer has ended.");
+			dropBrowser?.();
+			dropBrowser = undefined;
+			detach?.(name !== want);
 			detach = links.attach(want, rpc, OFFER_AWAY);
 			name = want;
+			if (desktop && raw.sessionBrowser === true) {
+				dropBrowser = links.offerBrowserMac(desktop, rpc);
+				return { browserSelected: links.selectMac(desktop) };
+			}
 		},
 		subscribe: () => () => {},
 		close: () => {
+			generation++;
+			dropBrowser?.();
 			detach?.();
 			detach = null;
 		},

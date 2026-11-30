@@ -52,6 +52,8 @@ export type LoopRunStatus = "ok" | "error" | "done";
 /** A question an agent asked the user (ask_user); mirrors @ateam/protocol's
  *  TaskQuestionDTO, which documents each field. */
 export interface TaskQuestion {
+	/** The authenticated tab that asked. Absent on older questions. */
+	askingTerminalId?: string;
 	id: string;
 	text: string;
 	options: string[];
@@ -131,6 +133,8 @@ export interface QuestionChoice {
 }
 
 export interface GitStatusSnapshot {
+	/** HEAD has a commit outside the base branch. Absent on older snapshots or unknown bases. */
+	hasBranchCommits?: boolean;
 	ahead: number;
 	behind: number;
 	dirty: number;
@@ -210,6 +214,7 @@ export const tasks = sqliteTable(
 		/** When the task's agent first drove the box's browser (a TaskWindow tool
 		 *  call, see the BrowserUse hook); null while it never has. */
 		browserUsedAt: integer("browser_used_at"),
+		browserHost: text("browser_host"),
 		/**
 		 * Off the board: hidden from every task list (the board, the phone, the
 		 * agents' get_board and list_peers) but kept whole, worktree and branch
@@ -232,9 +237,10 @@ export const tasks = sqliteTable(
 		/** The `lastEventAt` the summary covers. Activity after it makes the
 		 *  summary stale, so the next quiet spell writes a new one. */
 		summaryAsOf: integer("summary_as_of"),
-		/** What the agent asked the user (ask_user) and waits on; null when
-		 *  nothing is pending. One at a time: a new ask replaces it. */
+		/** The question currently shown by every client. */
 		question: text("question", { mode: "json" }).$type<TaskQuestion>(),
+		/** Later questions on the same task, in the order they arrived. */
+		queuedQuestions: text("queued_questions", { mode: "json" }).$type<TaskQuestion[]>(),
 		/** The page the agent made for the user (show_page); its HTML is in
 		 *  task_pages, so listing the board never reads it. */
 		page: text("page", { mode: "json" }).$type<TaskPage>(),
@@ -347,6 +353,7 @@ export const settings = sqliteTable("settings", {
 		mode: "boolean",
 	}).default(true),
 	hookPort: integer("hook_port"),
+	installationId: text("installation_id"),
 	terminalFontFamily: text("terminal_font_family"),
 	terminalFontSize: integer("terminal_font_size"),
 	notificationsMuted: integer("notifications_muted", { mode: "boolean" }),

@@ -164,6 +164,19 @@ function merge(raw: Record<string, unknown>): AteamSettings {
 	};
 }
 
+/** An explicit cross-box choice. A missing or damaged preference file cannot
+ * authorize retiring links previously observed by this desktop. */
+export function crossBoxChoice(path: string = settingsPath()): boolean | null {
+	try {
+		const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return isRecord(raw) && isRecord(raw.client) && typeof raw.client.crossBox === "boolean"
+			? raw.client.crossBox
+			: null;
+	} catch {
+		return null;
+	}
+}
+
 /** Whether the file itself says if this box is always on: a choice made on it, as
  *  opposed to the default filling it in. */
 export function hasBoxChoice(path: string = settingsPath()): boolean {

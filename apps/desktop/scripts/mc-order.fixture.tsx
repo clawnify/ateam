@@ -19,6 +19,7 @@ const initial = Array.from(
 		}) as TaskDTO,
 );
 let updateTasks: (tasks: TaskDTO[]) => void;
+let orderSidebar: (ids: string[]) => void;
 let refresh: () => void;
 let remount: () => void;
 let setLayout: (layout: "auto" | "grid") => void;
@@ -65,11 +66,14 @@ window.ateam = {
 
 function Harness() {
 	const [tasks, setTasks] = useState(initial);
+	const [sidebarOrder, setSidebarOrder] = useState(initial.map((t) => t.id));
+	orderSidebar = setSidebarOrder;
 	const [pins, setPins] = useState<McPins>(() => readMcPins("test.pins"));
 	const [syncSeq, setSync] = useState(0);
 	const [generation, setGeneration] = useState(0);
 	const [layout, chooseLayout] = useState<"auto" | "grid">("auto");
 	const [shown, setShown] = useState({});
+	const [page, setPage] = useState(0);
 	const [highlight, setHighlight] = useState<string | null>(null);
 	updateTasks = setTasks;
 	setLayout = chooseLayout;
@@ -90,12 +94,16 @@ function Harness() {
 	return (
 		<MissionControl
 			key={generation}
+			page={page}
+			setPage={setPage}
+			tasksReady
 			mode="tasks"
 			shownByTask={shown}
 			setShownByTask={setShown}
 			tasks={tasks}
 			agents={[]}
-			order={initial.map((t) => t.id)}
+			order={initial.map((t) => t.id).reverse()}
+			sidebarOrder={sidebarOrder}
 			pins={pins}
 			onPinsChange={savePins}
 			layout={layout}
@@ -123,7 +131,7 @@ function assert(ok: boolean, label: string) {
 	if (!ok) throw new Error(label);
 }
 const order = () =>
-	[...document.querySelectorAll(".bar-name")].map((el) => el.textContent).join("");
+	[...document.querySelectorAll(".bar .tname")].map((el) => el.textContent).join("");
 function element<T extends HTMLElement = HTMLElement>(
 	selector: string,
 	parent: ParentNode = document,
@@ -134,7 +142,7 @@ function element<T extends HTMLElement = HTMLElement>(
 }
 function tile(id: string) {
 	const found = [...document.querySelectorAll<HTMLElement>(".tile")].find(
-		(el) => el.querySelector(".bar-name")?.textContent === id,
+		(el) => el.querySelector(".bar .tname")?.textContent === id,
 	);
 	if (!found) throw new Error(`Missing fixture tile: ${id}`);
 	return found;
@@ -170,163 +178,87 @@ async function run() {
 	const root = createRoot(element("#root"));
 	root.render(<Harness />);
 	await delay(350);
-	assert(order() === "hgfedc", `initial priority: ${order()}`);
-	const grid = element(".mc");
-	const shape = grid.style.cssText;
-	const textarea = element<HTMLTextAreaElement>("textarea", tile("h"));
-	textarea.focus();
+	assert(order() === "abcdef", `Auto must open in sidebar order: ${order()}`);
+	const shape = element(".mc").style.cssText;
 	const before = fetches;
-	// A visible task needing attention has no reason to move its neighbours.
-	let tasks = initial.map((t) =>
-		t.id === "d" ? { ...t, column: "needs_attention" as const, lastEventAt: 100 } : t,
+	const selected = select("b");
+	updateTasks(
+		[...initial].reverse().map((t) => (t.id === "g" ? { ...t, column: "needs_attention" } : t)),
 	);
-	updateTasks(tasks);
-	await delay(5200);
-	assert(order() === "hgfedc", "same-page priority shuffled visible terminals");
-	assert(fetches === before, "priority must not refetch sessions");
-	assert(document.activeElement === textarea, "same-page activity moved focus");
-	assert(
-		tile("h").querySelector("textarea") === textarea,
-		"same-page activity remounted a terminal",
-	);
-	assert(grid.style.cssText === shape, "activity changed the layout shape");
-
-	// Two off-page promotions restart the timer. Metadata-only changes do not.
-	// The selected terminal (e) stays; the lowest of the rest make room.
-	const selected = select("e");
-	tasks = tasks.map((t) =>
-		t.id === "a" ? { ...t, column: "needs_attention" as const, lastEventAt: 200 } : t,
-	);
-	updateTasks(tasks);
-	await delay(2600);
-	tasks = tasks.map((t) =>
-		t.id === "b" ? { ...t, column: "needs_attention" as const, lastEventAt: 300 } : t,
-	);
-	updateTasks(tasks);
-	await delay(2600);
-	assert(order() === "hgfedc", "a superseded priority timer was not cancelled");
-	updateTasks(tasks.map((t) => ({ ...t, isUnread: true })));
-	await delay(2700);
-	assert(order() === "hgbeda", `cross-page replacements moved shared terminals: ${order()}`);
-	assert(document.activeElement === selected, "a promotion took the selected terminal away");
-	assert(
-		tile("h").querySelector("textarea") === textarea,
-		"cross-page replacement remounted a shared terminal",
-	);
-
-	// A same-page-only change after this promotion must also remain stable.
-	tasks = tasks.map((t) =>
-		t.id === "h" ? { ...t, column: "needs_attention" as const, lastEventAt: 400 } : t,
-	);
-	updateTasks(tasks);
-	await delay(5200);
-	assert(order() === "hgbeda", "same-page priority shuffled terminals after a promotion");
-
-	// Refresh bypasses both debounce and same-page stability.
-	updateTasks(initial);
 	await delay();
-	assert(order() === "hgbeda", "priority changed before Refresh");
-	refresh();
-	await delay();
-	assert(order() === "hgfedc", "Refresh did not immediately apply the full priority order");
-	await delay(5200);
-	assert(order() === "hgfedc", "a stale timer changed the order after Refresh");
+	assert(order() === "abcdef", "activity independently changed Auto order");
+	assert(fetches === before, "changing task order fetched sessions");
 
-	// Fresh activity still wins when the session fetch is slow or stale.
 	holdFetch = true;
 	for (const fn of taskListeners) fn();
-	tasks = initial.map((t) =>
-		t.id === "a" ? { ...t, column: "needs_attention" as const, lastEventAt: 200 } : t,
-	);
-	updateTasks(tasks);
-	await delay(5200);
-	assert(order() === "hgfeda", "slow fetch blocked promotion or shuffled shared tiles");
+	const pending = fetches;
+	orderSidebar([..."chadbgfe"]);
+	await delay();
+	assert(order() === "cbhadg", `sidebar reorder during slow discovery: ${order()}`);
+	assert(fetches === pending && pending > before, "sidebar reorder fetched sessions");
+	assert(tile("b").querySelector("textarea") === selected, "selected terminal remounted");
+	assert(document.activeElement === selected, "reorder moved keyboard focus");
+	assert(element(".mc").style.cssText === shape, "sidebar reorder changed the layout shape");
 	holdFetch = false;
 	releaseFetch?.();
 	await delay();
-	assert(order() === "hgfeda", "stale session fetch restored an old task status");
-	updateTasks(initial);
-	await delay();
-	refresh();
-	await delay();
+	assert(order() === "cbhadg", "stale session fetch restored old order");
 
-	// A manual pin is immediate, even when a promotion settles during the drag.
-	await drop("f", "h", async () => {
-		updateTasks(tasks);
-		await delay(5200);
-	});
-	assert(latestPins.f === 0, "drag did not pin the target slot immediately");
-	assert(order() === "fhgeda", `pin or queued promotion lost its position: ${order()}`);
+	const flip = (key: "ArrowDown" | "ArrowUp") =>
+		window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true }));
+	flip("ArrowDown");
+	await delay();
+	assert(order() === "fe", `page two in sidebar order: ${order()}`);
+	const working = select("e");
+	orderSidebar([..."ehgfdcba"]);
+	await delay();
+	assert(order() === "ae", `selected terminal left its page or slot: ${order()}`);
+	assert(document.activeElement === working, "cross-page reorder moved focus");
+	flip("ArrowUp");
+	await delay();
+	assert(order() === "ehgfdc", `leaving the selected page did not release its slot: ${order()}`);
+
+	await drop("g", "e", () => orderSidebar([..."abcdefgh"]));
+	assert(latestPins.g === 0, "drag did not pin the target slot");
+	assert(order() === "gabcde", `queued order or pin was lost: ${order()}`);
 	remount();
 	await delay(200);
-	assert(order().startsWith("f"), "pin did not survive remount");
+	assert(order() === "gabcde", "pin did not survive remount");
 	refresh();
 	await delay();
-	assert(order() === "ahgfed", `Refresh must release pins and fully sort: ${order()}`);
+	assert(order() === "abcdef", "Refresh did not clear pins and fully apply sidebar order");
 	assert(Object.keys(latestPins).length === 0, "Refresh did not clear persisted pins");
 
-	// An off-page arrival replaces only the outgoing slot and never takes focus:
-	// not the selected terminal's (d), the lowest of the rest (e).
-	const working = select("d");
-	tasks = tasks.map((t) =>
-		t.id === "b" ? { ...t, lastEventAt: 300, column: "needs_attention" as const } : t,
-	);
-	updateTasks(tasks);
-	await delay(5200);
-	assert(order() === "ahgfbd", `off-page promotion moved shared tiles: ${order()}`);
-	assert(document.activeElement === working, "an arrival took the selected terminal away");
-
-	// Refresh cancels the placement and focus of a task still waking.
-	tasks = [
-		...tasks,
-		{ ...initial[0], id: "z", name: "z", column: "running", lastEventAt: 500 } as TaskDTO,
-	];
-	updateTasks(tasks);
+	// A late wake must use the latest sidebar position once Refresh clears its pin.
+	updateTasks([...initial, { ...initial[0], id: "z", name: "z" } as TaskDTO]);
+	orderSidebar([..."zabcdefgh"]);
 	await delay();
+	assert(order() === "abcdef", "a task without a live session took a slot");
 	const pill = new DataTransfer();
 	pill.setData(TASK_DRAG_MIME, "z");
 	tile("d").dispatchEvent(
 		new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: pill }),
 	);
 	await delay();
-	assert(latestPins.z === 5, "waking task did not reserve its drop slot");
+	assert(latestPins.z === 3, "waking task did not reserve its drop slot");
 	refresh();
 	await delay();
 	finishWake?.();
-	await delay(5200);
-	assert(order() === "bahgfz", `late wake restored stale placement: ${order()}`);
+	await delay();
+	assert(order() === "zabcde", `late wake restored stale placement: ${order()}`);
 	assert(Object.keys(latestPins).length === 0, "late wake restored cleared pins");
 	assert(!document.activeElement?.closest(".tile"), "late wake restored cleared focus");
-
-	// Working on page 2: the selected terminal turning newest stays on that page
-	// instead of jumping to page 1, and page 1 stays as it was.
-	const flip = (key: "ArrowDown" | "ArrowUp") =>
-		window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true }));
-	const firstPage = order();
-	flip("ArrowDown");
-	await delay(600);
-	const secondPage = order();
-	assert(secondPage.length > 0 && !secondPage.includes("b"), `no second page: ${secondPage}`);
-	const last = secondPage[secondPage.length - 1];
-	select(last);
-	tasks = tasks.map((t) => (t.id === last ? { ...t, lastEventAt: 700 } : t));
-	updateTasks(tasks);
-	await delay(5200);
-	assert(order() === secondPage, `the selected terminal left its page: ${order()}`);
-	flip("ArrowUp");
-	await delay(600);
-	assert(order() === firstPage, `page 1 took the selected terminal: ${order()}`);
 
 	setLayout("grid");
 	await delay();
 	const fixed = order();
-	updateTasks(tasks.map((t) => (t.id === "g" ? { ...t, lastEventAt: 600 } : t)));
+	orderSidebar([..."hgfedcbaz"]);
 	await delay();
 	assert(order() === fixed, "fixed layout began automatically reordering");
-	updateTasks(tasks.filter((t) => t.id !== "a"));
+	updateTasks(initial.filter((t) => t.id !== fixed[0]));
 	await delay();
-	assert(!order().includes("a"), "deleted task retained a tile");
+	assert(!order().includes(fixed[0]), "deleted task retained a tile");
 	root.unmount();
-	return "PASS: same-page stability, minimal cross-page replacements, the selected terminal keeps its page, debounce reset, immediate Refresh, pins, stale fetches, fixed layout and focus safety";
+	return "PASS: live sidebar order, held selection and focus, drag, Refresh, slow discovery and fixed layout";
 }
 (window as unknown as { runMcOrderTests: typeof run }).runMcOrderTests = run;

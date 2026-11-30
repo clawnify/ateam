@@ -78,8 +78,8 @@ import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
 import {
 	boardToolsMissing,
-	liveAgentIds,
 	type Services,
+	taskSessionAgents,
 	toProjectDTO,
 	toSessionDTO,
 	toTaskDTO,
@@ -409,7 +409,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 					toTaskDTO(
 						t,
 						services.pendingSeeds.has(t.id),
-						liveAgentIds(db, services.pty, t.id),
+						taskSessionAgents(db, services.pty, t.id),
 						boardToolsMissing(services.pty, services.boardConnections, t.id),
 					),
 				),
@@ -452,7 +452,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -483,7 +483,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				task,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -508,7 +508,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
-				liveAgentIds(db, services.pty, req.taskId),
+				taskSessionAgents(db, services.pty, req.taskId),
 				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
 			);
 		},
@@ -518,7 +518,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
-				liveAgentIds(db, services.pty, req.taskId),
+				taskSessionAgents(db, services.pty, req.taskId),
 				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
 			);
 		},
@@ -548,7 +548,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -567,7 +567,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			return toTaskDTO(
 				row!,
 				false,
-				liveAgentIds(db, services.pty, id),
+				taskSessionAgents(db, services.pty, id),
 				boardToolsMissing(services.pty, services.boardConnections, id),
 			);
 		},
@@ -789,6 +789,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			const agents = await listAgents();
 			return {
 				protocolVersion: PROTOCOL_VERSION,
+				installationId: repo.getSettings(db).installationId,
 				minClient: MIN_CLIENT_PROTOCOL,
 				agents: agents.filter((a) => a.available).map((a) => a.id),
 				release: ENGINE_RELEASE,
@@ -857,8 +858,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		// The box's browser view (noVNC). Nothing to start: install-browser.sh runs
 		// it as services. taskId only routes the call to the task's engine.
-		[CH.browserView]: async (taskId: string) => {
-			requireTask(services, taskId);
+		[CH.sharedBrowserView]: async () => openBrowserView(services.userDataDir),
+		[CH.browserView]: async (taskId: string, resolveHost?: boolean) => {
+			const task = requireTask(services, taskId);
+			if (task.browserHost?.startsWith("mac:"))
+				throw new Error("This task uses Chrome on its paired Mac. Open Chrome on that Mac to view its tabs.");
+			if (task.browserHost && resolveHost === true) return { host: task.browserHost };
+			if (task.browserHost)
+				throw new Error(
+					"This task uses a shared browser. Open its host in an updated Ateam client.",
+				);
 			return openBrowserView(services.userDataDir);
 		},
 		// Consent-gated like editor:install: clients call this only after the user
@@ -1069,19 +1078,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// mints its own ids, or a tab that started life as a `--continue`),
 			// fall back to the newest conversation in the worktree — the same best
 			// effort the app made before, now at least aimed at the right task.
-			// Retire the old tab only once the new one is actually up. `restored`
-			// is a one-way door — the strip lists `stranded`/`reaped` and nothing
-			// else (repo.listRestorableSessions) — and a launch really can fail
-			// here: spawnAgentInTask refuses when the agent's CLI has gone missing
-			// from this machine. Stamping first would then retire the conversation
-			// with no tab to show for it, and no way back to it.
-			const spawned = await spawnAgentInTask(services, engine.sendTaskUpdated, {
-				taskId: task.id,
-				agentId: dead.agentId,
-				...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
-			});
-			repo.updateSession(db, dead.id, { exitReason: "restored" });
-			return spawned;
+			return spawnAgentInTask(
+				services,
+				engine.sendTaskUpdated,
+				{
+					taskId: task.id,
+					agentId: dead.agentId,
+					...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
+				},
+				dead.id,
+			);
 		},
 	} satisfies Record<string, (...args: never[]) => unknown>;
 
