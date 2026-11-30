@@ -1904,9 +1904,8 @@ export default function App() {
 	const history = activeTarget?.mainHistory;
 	const viewingHistory =
 		!!viewHistory &&
-		viewHistory === activeTarget?.control?.pairId &&
 		leadOpen &&
-		activeTarget.chatKey === JSON.stringify([viewHistory, "fallback"]);
+		activeTarget?.chatKey === JSON.stringify([viewHistory, "fallback"]);
 	const shared = viewingHistory
 		? {
 				...activeTarget,
@@ -1921,13 +1920,8 @@ export default function App() {
 			}
 		: activeTarget;
 	useEffect(() => {
-		if (
-			!leadOpen ||
-			!activeTarget?.control ||
-			activeTarget.chatKey !== JSON.stringify([activeTarget.control.pairId, "fallback"])
-		)
-			setViewHistory(null);
-	}, [leadOpen, activeTarget?.chatKey, activeTarget?.control?.pairId]);
+		if (viewHistory && !viewingHistory) setViewHistory(null);
+	}, [viewHistory, viewingHistory]);
 	const leadKey = shared ? shared.key : defaultBox;
 	waitingOn.current = new Set(
 		[
