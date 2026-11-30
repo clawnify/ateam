@@ -70,7 +70,7 @@ import {
 	proposalsOfTask,
 	takeProposalNote,
 } from "./proposals";
-import { answerQuestion, applyAskUser, CLEAR_QUESTION } from "./questions";
+import { answerQuestion, applyAskUser } from "./questions";
 import { readSettings } from "./settings-file";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
@@ -401,8 +401,16 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		get: async (callerTerminalId) => {
 			const view = await buildBoardView(db);
 			const session = callerTerminalId ? repo.getSessionByTerminal(db, callerTerminalId) : undefined;
-			const mine = session ? proposalsOfTask(db, session.taskId) : [];
-			return mine.length > 0 ? { ...view, proposalsFromYourTask: mine } : view;
+			if (!session) return view;
+			const task = repo.getTask(db, session.taskId);
+			const mine = proposalsOfTask(db, session.taskId);
+			return {
+				...view,
+				pendingQuestionsFromYourTask: task?.question
+					? [task.question, ...(task.queuedQuestions ?? [])].map(({ id, text }) => ({ id, text }))
+					: [],
+				...(mine.length ? { proposalsFromYourTask: mine } : {}),
+			};
 		},
 		createSession: (req) => createSessionInCallerTask(services, sendTaskUpdated, req),
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
@@ -823,8 +831,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				repo.updateTask(db, task.id, { archivedAt: null, restoredAt: Date.now() });
 				sendTaskUpdated(task.id);
 			}
-			// A pending question holds the card in Needs You whatever this says
-			// (repo.updateTask), so a Stop cannot bury it in Review.
+			// Even UserReply can be about something else. Hook activity updates the
+			// task's status, while its open board question holds it in Needs You.
 			const column = mapEventToColumn(e.eventType);
 			// Subagents fire PreToolUse too, so a Working event must never mask a
 			// pending question — only an explicit user reply (UserReply), Stop, or
@@ -853,16 +861,6 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				// unless the Stop is just a loop's tick ending on schedule.
 				isUnread: mapEventToUnread(e.eventType, ownedByLoop),
 				...(cameBack ? CLEAR_WAIT : {}),
-				// The user typed into the task: that is their answer to its question.
-				...(e.eventType === "UserReply" &&
-				task.question &&
-				(!task.question.askingTerminalId ||
-					task.question.askingTerminalId === e.terminalId ||
-					(session.agentSessionId &&
-						repo.getSessionByTerminal(db, task.question.askingTerminalId)?.agentSessionId ===
-							session.agentSessionId))
-					? CLEAR_QUESTION
-					: {}),
 				// What the Lead chat reads back (tasks:lastReply).
 				...(e.eventType === "Stop" && e.lastAssistantMessage
 					? { lastReply: e.lastAssistantMessage, lastReplyAt: Date.now() }
@@ -995,7 +993,11 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		answerQuestion: (req) => {
 			// A permission prompt is answered by resolving the hook that holds it,
 			// not by a message: the agent is mid-turn, waiting on exactly this.
-			if (permissions.holds(req.questionId)) return permissions.answer(req.questionId, req.answer);
+			if (permissions.holds(req.questionId)) {
+				if (repo.getTask(db, req.taskId)?.question?.id !== req.questionId)
+					throw new Error("That prompt is not the current question on this task.");
+				return permissions.answer(req.questionId, req.answer);
+			}
 			return answerQuestion(db, (sender, r) => peers.sendFrom(sender, r), req, sendTaskUpdated);
 		},
 		clearProposal: (req) => clearProposal(db, req, sendTaskUpdated),

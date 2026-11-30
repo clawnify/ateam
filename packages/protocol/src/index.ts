@@ -693,6 +693,8 @@ export interface TaskDTO {
 	 *  waiting on; null when nothing is pending. Absent on an engine older than
 	 *  v19, which reads the same. */
 	question?: TaskQuestionDTO | null;
+	/** Later cards in filing order. Their contents arrive when they become current. */
+	queuedQuestions?: Pick<TaskQuestionDTO, "id" | "pageId">[];
 	/** When the agent last finished a turn with a reply (read it with
 	 *  tasks:lastReply); null until one has. Absent on an engine older than v19. */
 	lastReplyAt?: number | null;

@@ -505,7 +505,7 @@ function Waiting({
 				<ScrollView style={styles.waitingList} contentContainerStyle={styles.gap}>
 					{tasks.map((t) => (
 						<QuestionCard
-							key={t.id}
+							key={t.question?.id}
 							task={t}
 							onOpenTask={(task) => ctx.openTask(task.id)}
 							onAnswer={onAnswer}

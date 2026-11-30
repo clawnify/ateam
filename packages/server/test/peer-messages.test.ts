@@ -835,6 +835,40 @@ function deliveredVia(taskId: string): (string | null)[] {
 }
 
 describe("The user's own words to a Claude conversation", () => {
+	it("keeps an earlier peer's Yes separate from the user's answer to a board question", async () => {
+		const peer = addTask("reviewer");
+		const task = addTask("release", "claude");
+		addSession(peer, "claude", "review-tab");
+		addConversation(task, "release-tab", "running");
+		const sent = messenger.send({ fromTerminalId: "review-tab", to: task.id, body: "Yes" });
+		expect(sent.ok).toBe(true);
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
+
+		const receipt = applyAskUser(db, {
+			taskId: task.id, callerTerminalId: "release-tab", text: "Publish the release?",
+		}, () => {});
+		const question = repo.getTask(db, task.id)!.question!;
+		expect(receipt.reason).toContain(question.id);
+		const peerMessage = await messenger.wait("release-tab").result;
+		if (peerMessage.kind !== "message") throw new Error("expected the queued peer message");
+		expect(peerMessage.text).toContain('task "reviewer"');
+		expect(peerMessage.text).toContain("separate from this peer message");
+		expect(peerMessage.text.endsWith("\n\nYes")).toBe(true);
+		expect(peerMessage.text).not.toContain(question.id);
+		expect(repo.getTask(db, task.id)?.question?.id).toBe(question.id);
+
+		const userInbox = messenger.waitUser("release-tab");
+		answerQuestion(db, (sender, req) => messenger.sendFrom(sender, req), {
+			taskId: task.id, questionId: question.id, answer: "Wait",
+		}, () => {});
+		const answer = await userInbox.result;
+		if (answer.kind !== "message") throw new Error("expected the user's board answer");
+		expect(answer.text).toContain("Message from the user");
+		expect(answer.text).toContain(`Question ID: ${question.id}`);
+		expect(answer.text.endsWith("The user's answer: Wait")).toBe(true);
+		expect(repo.getTask(db, task.id)?.question).toBeNull();
+	});
+
 	it("go to its mod, held until it acks that the prompt went in", async () => {
 		const b = addTask("b", "claude");
 		addConversation(b, "tb");

@@ -223,6 +223,7 @@ export function QuestionCard({
 					</button>
 				)}
 				<span className="question-when">{ago(q.askedAt)}</span>
+				{!!task.queuedQuestions?.length && <span>{task.queuedQuestions.length} more waiting</span>}
 				{onFold && (
 					<button
 						type="button"

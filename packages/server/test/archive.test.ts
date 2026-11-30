@@ -68,6 +68,16 @@ describe("archiveIdleTasks", () => {
 		makeTask(db, "merged", { ...old, column: "merged" });
 		const live = makeTask(db, "live", old);
 		makeTask(db, "waiting", { ...old, waitingReason: "review", waitingUntil: NOW + DAY });
+		makeTask(db, "question", {
+			...old,
+			question: {
+				id: "q",
+				text: "Release?",
+				askedAt: NOW - 90 * DAY,
+				options: [],
+				allowText: true,
+			},
+		});
 		const looped = makeTask(db, "looped", old);
 		repo.ensureLoop(db, {
 			id: "loop-1",

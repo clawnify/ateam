@@ -165,6 +165,9 @@ export function QuestionCard({
 				</Pressable>
 				{q.kind === "permission" && <Text style={styles.kind}>permission</Text>}
 				<Text style={styles.when}>{ago(q.askedAt)}</Text>
+				{!!task.queuedQuestions?.length && (
+					<Text style={styles.kind}>{task.queuedQuestions.length} more waiting</Text>
+				)}
 				<Pressable
 					onPress={() => void answer(null)}
 					disabled={sending}

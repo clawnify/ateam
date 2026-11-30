@@ -80,6 +80,12 @@ window.ateam = {
 	},
 	utils: {},
 } as unknown as AteamApi;
+Object.assign(window, {
+	ateamHost: {
+		macBrowserSessions: async () => [],
+		onMacBrowserSessions: () => () => {},
+	},
+});
 
 function Harness() {
 	const [task, setTask] = useState(initial);
@@ -190,6 +196,7 @@ Object.assign(window, {
 			"closing a split does not kill either terminal",
 		);
 
+		const release = { id: "release", text: "Release?", options: [], allowText: true, askedAt: 4 };
 		changeTask({
 			...initial,
 			question: {
@@ -200,11 +207,33 @@ Object.assign(window, {
 				askedAt: 3,
 				pageId: "decision",
 			},
+			queuedQuestions: [release],
 		});
 		await pause();
 		check(
 			document.querySelector<HTMLIFrameElement>(".question iframe")?.src.includes("decision"),
 			"a pending question keeps its page when another artifact is latest",
+		);
+		check(
+			document.querySelector(".question-head")?.textContent?.includes("1 more waiting"),
+			"the card shows another decision is waiting",
+		);
+		const draft = document.querySelector<HTMLTextAreaElement>(".question textarea")!;
+		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+			draft,
+			"First answer",
+		);
+		draft.dispatchEvent(new Event("input", { bubbles: true }));
+		await pause();
+		check(
+			!document.querySelector<HTMLButtonElement>(".question [type=submit]")!.disabled,
+			"the first question has a draft",
+		);
+		changeTask({ ...initial, question: release });
+		await pause();
+		check(
+			document.querySelector<HTMLTextAreaElement>(".question textarea")?.value === "",
+			"the next question starts with an empty draft",
 		);
 		tab("Plan")!.click();
 		await pause();

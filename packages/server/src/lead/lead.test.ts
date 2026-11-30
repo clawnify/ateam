@@ -252,7 +252,19 @@ describe("lead tools", () => {
 		const tools = createLeadTools({ handle: r.handle, machineOf: () => null });
 		const board = (await tools.call("get_board", {}))?.text ?? "";
 		expect(board).toContain("asks the user: Deploy?");
-		const res = await tools.call("answer_question", { task: "fix login", answer: "Wait" });
+		expect(board).toContain("questionId q1");
+		const stale = await tools.call("answer_question", {
+			task: "fix login",
+			questionId: "old",
+			answer: "Deploy",
+		});
+		expect(stale?.isError).toBe(true);
+		expect(r.calls.some((c) => c.method === CH.tasksAnswerQuestion)).toBe(false);
+		const res = await tools.call("answer_question", {
+			task: "fix login",
+			questionId: "q1",
+			answer: "Wait",
+		});
 		expect(res?.isError).toBeFalsy();
 		const sent = r.calls.find((c) => c.method === CH.tasksAnswerQuestion);
 		expect(sent?.args[0]).toEqual({ taskId: "t1", questionId: "q1", via: "lead", answer: "Wait" });
