@@ -63,19 +63,30 @@ export function holdMcTile(
 	return { ...pins, [selected]: slot };
 }
 
+// A manual drop edits the layout on screen, including pins compressed by a
+// smaller grid. Retain the requested slots of tasks that have no visible tile.
+function visiblePinSlots(pins: McPins, ids: string[]): McPins {
+	const tiles = ids.map((id) => ({ task: { id } }));
+	const slots = { ...pins };
+	orderMcTiles(tiles, pins, ids).forEach(({ task }, i) => {
+		if (pins[task.id] !== undefined) slots[task.id] = i;
+	});
+	return slots;
+}
+
 /** Pin the dragged tile; a pinned destination trades slots with it. */
 export function pinMcSwap(pins: McPins, ids: string[], from: string, onto: string): McPins {
 	const a = ids.indexOf(from);
 	const b = ids.indexOf(onto);
 	if (a < 0 || b < 0 || a === b) return pins;
-	return { ...pins, [from]: b, ...(pins[onto] === undefined ? {} : { [onto]: a }) };
+	return { ...visiblePinSlots(pins, ids), [from]: b, ...(pins[onto] === undefined ? {} : { [onto]: a }) };
 }
 
 /** A task pill with no live tile reserves its destination while waking. */
 export function pinMcArrival(pins: McPins, ids: string[], id: string, onto: string | null): McPins {
 	const target = onto === null ? -1 : ids.indexOf(onto);
 	const slot = target < 0 ? ids.length : target;
-	const updated = { ...pins, [id]: slot };
+	const updated = { ...visiblePinSlots(pins, ids), [id]: slot };
 	if (onto && pins[onto] !== undefined) {
 		const occupied = new Set(
 			Object.entries(updated)

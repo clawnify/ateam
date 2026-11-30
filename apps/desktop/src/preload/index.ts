@@ -1,3 +1,4 @@
+import "./task-pins";
 import {
 	type AteamApi,
 	type AteamLead,

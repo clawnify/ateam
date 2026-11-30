@@ -1,9 +1,10 @@
-import type { AteamApi, TaskDTO } from "@ateam/protocol";
-import { type SetStateAction, useState } from "react";
+import { type AteamApi, groupTasks, type TaskDTO } from "@ateam/protocol";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MissionControl } from "../src/renderer/src/App";
-import { type McPins, readMcPins } from "../src/renderer/src/mc-order";
+import type { McPins } from "../src/renderer/src/mc-order";
 import { TASK_DRAG_MIME } from "../src/renderer/src/task-drag";
+import { usePinnedTasks } from "../src/renderer/src/usePinnedTasks";
 import "@xterm/xterm/css/xterm.css";
 
 const delay = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,13 +25,15 @@ let refresh: () => void;
 let remount: () => void;
 let setLayout: (layout: "auto" | "grid") => void;
 let latestPins: McPins = {};
+let sidebarPins: ReadonlySet<string>;
+let unpin: (id: string) => void;
 let fetches = 0;
 const taskListeners = new Set<() => void>();
 const exitListeners = new Set<() => void>();
 let holdFetch = false;
 let releaseFetch: (() => void) | undefined;
 let awake = false;
-let finishWake: (() => void) | undefined;
+let finishWake: ((success?: boolean) => void) | undefined;
 const sessions = (id: string) => [
 	{ terminalId: `term-${id}`, taskId: id, agentId: "claude", status: "running" },
 ];
@@ -64,11 +67,35 @@ window.ateam = {
 	skills: { list: async () => [] },
 } as unknown as AteamApi;
 
+const fail = (message: string) => {
+	throw new Error(message);
+};
+
 function Harness() {
 	const [tasks, setTasks] = useState(initial);
 	const [sidebarOrder, setSidebarOrder] = useState(initial.map((t) => t.id));
 	orderSidebar = setSidebarOrder;
-	const [pins, setPins] = useState<McPins>(() => readMcPins("test.pins"));
+	const {
+		mcPins: pins,
+		edit,
+		pinnedIds,
+		setPinned,
+		clearPositions,
+	} = usePinnedTasks("all:tasks", fail);
+	latestPins = pins;
+	sidebarPins = pinnedIds;
+	unpin = (id) => setPinned(id, false);
+	const byId = new Map(tasks.map((t) => [t.id, t]));
+	const groups = groupTasks(
+		sidebarOrder.flatMap((id) => byId.get(id) ?? []),
+		"none",
+		{
+			machineOf: () => null,
+			statusLabel: (s) => s,
+			now: 0,
+		},
+		pinnedIds,
+	);
 	const [syncSeq, setSync] = useState(0);
 	const [generation, setGeneration] = useState(0);
 	const [layout, chooseLayout] = useState<"auto" | "grid">("auto");
@@ -77,18 +104,13 @@ function Harness() {
 	const [highlight, setHighlight] = useState<string | null>(null);
 	updateTasks = setTasks;
 	setLayout = chooseLayout;
-	const savePins = (update: SetStateAction<McPins>) => {
-		const next = typeof update === "function" ? update(readMcPins("test.pins")) : update;
-		latestPins = next;
-		setPins(next);
-		localStorage.setItem("test.pins", JSON.stringify(next));
-	};
 	refresh = () => {
-		savePins({});
+		// Clicking the toolbar takes focus out of the selected terminal.
+		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		clearPositions();
 		setSync((s) => s + 1);
 	};
 	remount = () => {
-		setPins(readMcPins("test.pins"));
 		setGeneration((g) => g + 1);
 	};
 	return (
@@ -103,9 +125,10 @@ function Harness() {
 			tasks={tasks}
 			agents={[]}
 			order={initial.map((t) => t.id).reverse()}
-			sidebarOrder={sidebarOrder}
+			sidebarOrder={groups.flatMap((g) => g.tasks.map((t) => t.id))}
 			pins={pins}
-			onPinsChange={savePins}
+			onPinEdit={edit}
+			gridKey="all:tasks"
 			layout={layout}
 			syncSeq={syncSeq}
 			onExpand={() => {}}
@@ -116,9 +139,9 @@ function Harness() {
 			onReorder={() => {}}
 			onWake={() =>
 				new Promise<boolean>((resolve) => {
-					finishWake = () => {
-						awake = true;
-						resolve(true);
+					finishWake = (success = true) => {
+						awake = success;
+						resolve(success);
 						for (const fn of taskListeners) fn();
 					};
 				})
@@ -219,16 +242,60 @@ async function run() {
 	assert(order() === "ehgfdc", `leaving the selected page did not release its slot: ${order()}`);
 
 	await drop("g", "e", () => orderSidebar([..."abcdefgh"]));
-	assert(latestPins.g === 0, "drag did not pin the target slot");
+	assert(latestPins.g === 0 && sidebarPins.has("g"), "drag did not pin the slot and the task");
+	assert(
+		!!tile("g").querySelector('[aria-label="Pinned position"]'),
+		"placed tile has no pin marker",
+	);
 	assert(order() === "gabcde", `queued order or pin was lost: ${order()}`);
 	remount();
 	await delay(200);
 	assert(order() === "gabcde", "pin did not survive remount");
+	await drop("g", "c");
+	assert(latestPins.g === 3, "second drag lost the chosen slot");
 	refresh();
 	await delay();
-	assert(order() === "abcdef", "Refresh did not clear pins and fully apply sidebar order");
+	assert(sidebarPins.has("g"), "Refresh removed the sidebar pin");
+	assert(order() === "gabcde", "Refresh did not apply pinned sidebar order");
+	unpin("g");
+	await delay();
+	assert(
+		!sidebarPins.has("g") && !order().includes("g"),
+		`unpin kept g at the front: ${order()}, pins=${[...sidebarPins]}`,
+	);
 	assert(Object.keys(latestPins).length === 0, "Refresh did not clear persisted pins");
 
+	// Removing a task pin in any view also releases that task's other saved task slots.
+	await drop("a", "d");
+	select("a");
+	for (const [grid, id, onto] of [
+		["project:tasks", "a", "c"],
+		["project:tasks", "b", "d"],
+		["project:loops", "loop", "other"],
+	] as const) {
+		await window.ateamPins.edit({
+			type: "swap",
+			grid,
+			id,
+			onto,
+			ids: ["a", "c", "b", "d", "loop", "other"],
+		});
+	}
+	unpin("a");
+	await delay();
+	assert(order() === "bacdef", `unpin kept the selected tile in its saved slot: ${order()}`);
+	assert(!sidebarPins.has("a") && latestPins.a === undefined, "unpin left a saved slot");
+	assert(sidebarPins.has("b") && !sidebarPins.has("loop"), "project or loop pins leaked");
+	assert(
+		Object.keys(
+			(await window.ateamPins.read({ tasks: [], grids: {} })).grids["project:tasks"],
+		).join() === "b",
+		"other grid still pins a",
+	);
+	unpin("b");
+	await delay();
+	refresh();
+	await delay();
 	// A late wake must use the latest sidebar position once Refresh clears its pin.
 	updateTasks([...initial, { ...initial[0], id: "z", name: "z" } as TaskDTO]);
 	orderSidebar([..."zabcdefgh"]);
@@ -240,7 +307,23 @@ async function run() {
 		new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: pill }),
 	);
 	await delay();
-	assert(latestPins.z === 3, "waking task did not reserve its drop slot");
+	assert(latestPins.z === 3 && sidebarPins.has("z"), "waking task did not pin");
+	finishWake?.(false);
+	await delay();
+	assert(!sidebarPins.has("z") && latestPins.z === undefined, "failed wake retained a pin");
+	tile("d").dispatchEvent(
+		new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: pill }),
+	);
+	await delay();
+	refresh();
+	await delay();
+	finishWake?.(false);
+	await delay();
+	assert(!sidebarPins.has("z"), "Refresh preserved a failed reservation as a sidebar pin");
+	tile("d").dispatchEvent(
+		new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: pill }),
+	);
+	await delay();
 	refresh();
 	await delay();
 	finishWake?.();
@@ -255,6 +338,12 @@ async function run() {
 	orderSidebar([..."hgfedcbaz"]);
 	await delay();
 	assert(order() === fixed, "fixed layout began automatically reordering");
+	await drop(fixed[0], fixed[1]);
+	assert(order().startsWith(fixed[1] + fixed[0]), "fixed drag did not swap tiles");
+	assert(
+		!sidebarPins.has(fixed[0]) && latestPins[fixed[0]] === undefined,
+		"fixed drag pinned a task",
+	);
 	updateTasks(initial.filter((t) => t.id !== fixed[0]));
 	await delay();
 	assert(!order().includes(fixed[0]), "deleted task retained a tile");
