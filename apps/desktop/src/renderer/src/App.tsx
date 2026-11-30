@@ -154,6 +154,7 @@ import {
 	readMcPins,
 	undoMcPins,
 } from "./mc-order";
+import { watchMcSessions } from "./mc-sessions";
 import { bumpProject, orderProjects, readProjectOrder, saveProjectOrder } from "./project-order";
 import { panelOnScreen, proposalToOpen, shownWhileOpen } from "./proposal-open";
 import {
@@ -191,6 +192,7 @@ const COLUMNS: { key: KanbanColumn; label: string }[] = [
 	{ key: "merged", label: "Done" },
 ];
 
+const MAX_MC_COUNT = 10;
 // The topbar's Mission Control layout buttons, in the order they sit.
 const MC_LAYOUTS = [
 	["grid", LayoutGrid, "Grid"],
@@ -447,6 +449,23 @@ export function App() {
 		if (!scopeKey) return;
 		localStorage.setItem(`ateam.mcLayout.${viewKey}`, l);
 		setMcLayoutSet((m) => ({ ...m, [viewKey]: l }));
+	};
+	// The count override belongs to the same project as the layout choice.
+	const [mcCounts, setMcCounts] = useState<Record<string, number | null>>({});
+	const countKey = `ateam.mcCount.${viewKey}`;
+	const mcCount = useMemo(() => {
+		if (viewKey in mcCounts) return mcCounts[viewKey];
+		const saved = Number(localStorage.getItem(countKey));
+		return Number.isInteger(saved) && saved >= 1 && saved <= MAX_MC_COUNT ? saved : null;
+	}, [countKey, mcCounts, viewKey]);
+	const [mcFitCount, setMcFitCount] = useState(1);
+	const displayedCount = mcCount ?? mcFitCount;
+	const nextCount = displayedCount >= MAX_MC_COUNT ? 1 : displayedCount + 1;
+	const saveMcCount = (count: number | null) => {
+		if (!scopeKey) return;
+		if (count === null) localStorage.removeItem(countKey);
+		else localStorage.setItem(countKey, String(count));
+		setMcCounts((counts) => ({ ...counts, [viewKey]: count }));
 	};
 	// Bumped by Refresh: discard manual placement and reapply the grid's order.
 	const [mcSyncSeq, setMcSyncSeq] = useState(0);
@@ -1044,8 +1063,10 @@ export function App() {
 
 	// Every loaded task, for the Lead chat to name and open the ones it touches.
 	// A task being deleted is already gone from all of these.
-	const shown = (list: TaskDTO[]) =>
-		deletingIds.size ? list.filter((t) => !deletingIds.has(t.id)) : list;
+	const shown = useCallback(
+		(list: TaskDTO[]) => (deletingIds.size ? list.filter((t) => !deletingIds.has(t.id)) : list),
+		[deletingIds],
+	);
 	const allTasks = useMemo(
 		() =>
 			Object.values(tasksByProject)
@@ -1077,24 +1098,36 @@ export function App() {
 	// The active card's board unions tasks from every engine that has the repo;
 	// under All, every card's.
 	const { sessions: browserSessions } = useMacBrowserSessions();
-	const activeTasks = shown(
-		allProjects || activeCard
-			? scopeMembers.flatMap((m) => tasksByProject[m.projectId] ?? [])
-			: activeProjectId
-				? (tasksByProject[activeProjectId] ?? [])
-				: [],
-	).map((task): TaskDTO => {
-		const request = browserSessions.find(
-			(s) => s.state === "pending" && s.taskId === task.id && s.box === originOf(task.projectId),
-		);
-		return request
-			? {
-					...task,
-					column: "needs_attention",
-					triage: { ...task.triage, reason: "Asks to use Chrome on this Mac" },
-				}
-			: task;
-	});
+	const scopedTasks = useMemo(
+		() =>
+			shown(
+				allProjects || activeCard
+					? scopeMembers.flatMap((m) => tasksByProject[m.projectId] ?? [])
+					: activeProjectId
+						? (tasksByProject[activeProjectId] ?? [])
+						: [],
+			),
+		[allProjects, activeCard, scopeMembers, tasksByProject, activeProjectId, shown],
+	);
+	const withBrowserRequest = useCallback(
+		(task: TaskDTO): TaskDTO => {
+			const request = browserSessions.find(
+				(s) => s.state === "pending" && s.taskId === task.id && s.box === originOf(task.projectId),
+			);
+			return request
+				? {
+						...task,
+						column: "needs_attention",
+						triage: { ...task.triage, reason: "Asks to use Chrome on this Mac" },
+					}
+				: task;
+		},
+		[browserSessions, originOf],
+	);
+	const activeTasks = useMemo(
+		() => scopedTasks.map(withBrowserRequest),
+		[scopedTasks, withBrowserRequest],
+	);
 	// Archived tasks of the project Clean up opens on, which is where they are
 	// shown and brought back.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: archivedTick is the trigger, not a value the body reads: it re-counts after a card leaves the board.
@@ -1265,6 +1298,7 @@ export function App() {
 	};
 	// The Auto button. The grid fits itself (see MissionControl).
 	const chooseAutoLayout = () => {
+		if (mcGridShown && mcChoice === "auto" && mcCount != null) saveMcCount(null);
 		setMcLayout("auto");
 		goToView("mission");
 	};
@@ -1398,11 +1432,8 @@ export function App() {
 		[sortedLoops],
 	);
 	const missionTasks = useMemo(
-		() =>
-			mcMode === "loops"
-				? activeTasks.filter((t) => loopTaskIds.has(t.id))
-				: activeTasks.filter((t) => !loopTaskIds.has(t.id)),
-		[mcMode, activeTasks, loopTaskIds],
+		() => scopedTasks.filter((t) => loopTaskIds.has(t.id) === (mcMode === "loops")),
+		[scopedTasks, loopTaskIds, mcMode],
 	);
 	const missionBaseIds = mcMode === "loops" ? loopOrderIds : sidebarOrderIds;
 	// The rank Mission Control lays tiles out by when it mounts or syncs: its
@@ -1667,8 +1698,13 @@ export function App() {
 	const openSessionHit = (hit: SessionHitDTO) => {
 		const task = activeTasks.find((t) => t.id === hit.taskId);
 		if (!task) return;
-		if (hit.terminalId) setTermByTask((m) => ({ ...m, [task.id]: hit.terminalId }));
-		openTask(task);
+		const terminalId = hit.terminalId;
+		if (terminalId) {
+			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
+			if (mcGridShown)
+				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
+		}
+		openFromSidebar(task);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -2527,7 +2563,7 @@ export function App() {
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openTask}
+						onOpenTask={openFromSidebar}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
@@ -2562,13 +2598,29 @@ export function App() {
 							<button
 								type="button"
 								className={`navbtn icon ${view === "mission" && mcChoice === "auto" ? "active" : ""}`}
-								title="Auto layout follows the sidebar order. Drag a tile to pin its position."
+								title={
+									mcGridShown && mcChoice === "auto" && mcCount != null
+										? "Restore automatic terminals per page"
+										: "Auto layout follows the sidebar order. Drag a tile to pin its position."
+								}
 								aria-label="Mission Control: Auto layout"
 								aria-pressed={view === "mission" && mcChoice === "auto"}
 								onClick={chooseAutoLayout}
 							>
 								<LayoutDashboard size={14} strokeWidth={1.75} />
 							</button>
+							{mcGridShown && mcChoice === "auto" && (
+								<button
+									type="button"
+									className="navbtn icon"
+									title={`Terminals per page: ${displayedCount}. Click for ${nextCount}.`}
+									aria-label={`Terminals per page: ${displayedCount}. Set to ${nextCount}`}
+									disabled={!scopeKey}
+									onClick={() => saveMcCount(nextCount)}
+								>
+									{displayedCount}
+								</button>
+							)}
 							{MC_LAYOUTS.map(([mode, Icon, label]) => (
 								<button
 									key={mode}
@@ -2819,12 +2871,15 @@ export function App() {
 							shownByTask={mcShownByTask}
 							setShownByTask={setMcShownByTask}
 							tasks={missionTasks}
+							withBrowserRequest={withBrowserRequest}
 							agents={agents}
 							order={missionOrderIds}
 							sidebarOrder={missionBaseIds}
 							pins={mcPins}
 							onPinsChange={saveMcPins}
 							layout={mcChoice}
+							autoCount={mcCount}
+							onFitCount={setMcFitCount}
 							syncSeq={mcSyncSeq}
 							onExpand={openFromMission}
 							highlightId={mcHighlightId}
@@ -4983,12 +5038,15 @@ export function MissionControl({
 	shownByTask,
 	setShownByTask,
 	tasks,
+	withBrowserRequest,
 	agents,
 	order,
 	sidebarOrder,
 	pins,
 	onPinsChange,
 	layout,
+	autoCount,
+	onFitCount,
 	syncSeq,
 	onExpand,
 	highlightId,
@@ -5011,6 +5069,7 @@ export function MissionControl({
 	shownByTask: Record<string, TileTab>;
 	setShownByTask: Dispatch<SetStateAction<Record<string, TileTab>>>;
 	tasks: TaskDTO[];
+	withBrowserRequest?: (task: TaskDTO) => TaskDTO;
 	/** Agent catalog, for naming a session's tab the way the task panel does. */
 	agents: AgentDTO[];
 	/** The rank tiles take on mount and on Sync; read at no other time. */
@@ -5022,6 +5081,8 @@ export function MissionControl({
 	onPinsChange: Dispatch<SetStateAction<McPins>>;
 	/** A fixed layout, or "auto": each page shaped to the grid's own size. */
 	layout: McChoice;
+	autoCount?: number | null;
+	onFitCount?: (count: number) => void;
 	/** Bumped by the Sync button: re-sort the tiles to `order` once. */
 	syncSeq: number;
 	onExpand: (task: TaskDTO, terminalId: string) => void;
@@ -5053,9 +5114,11 @@ export function MissionControl({
 		const current = new Map(tasks.map((t) => [t.id, t]));
 		return placedTiles.flatMap((tile) => {
 			const task = current.get(tile.task.id);
-			return task ? [task === tile.task ? tile : { ...tile, task }] : [];
+			if (!task) return [];
+			const displayed = withBrowserRequest?.(task) ?? task;
+			return [displayed === tile.task ? tile : { ...tile, task: displayed }];
 		});
-	}, [placedTiles, tasks]);
+	}, [placedTiles, tasks, withBrowserRequest]);
 	const onPinsChangeRef = useRef(onPinsChange);
 	onPinsChangeRef.current = onPinsChange;
 	const pendingFocusRef = useRef<string | null>(null);
@@ -5106,14 +5169,15 @@ export function MissionControl({
 
 	// Pages instead of a scroll area: each layout shows a fixed number of tiles
 	// at once (Auto, as many as its grid fits), and the rest live on further pages.
-	const taskIds = tasks
-		.map((t) => t.id)
-		.sort()
-		.join(" ");
+	const taskIds = useMemo(() => tasks.map((t) => t.id).sort().join(" "), [tasks]);
 	const [loadedIds, setLoadedIds] = useState<string | null>(null);
 	const loaded = loadedIds !== null;
 	const pageReady = tasksReady && loadedIds === taskIds && (layout !== "auto" || fit !== null);
-	const pageSize = layout === "auto" ? (fit?.capacity ?? 1) : MC_PAGE_SIZE[layout];
+	const fitCount = Math.min(fit?.capacity ?? 1, MAX_MC_COUNT);
+	useLayoutEffect(() => {
+		onFitCount?.(fitCount);
+	}, [fitCount, onFitCount]);
+	const pageSize = layout === "auto" ? (autoCount ?? fitCount) : MC_PAGE_SIZE[layout];
 	const pageCount = Math.max(1, Math.ceil(freshTiles.length / pageSize));
 	// Clamp in-render (sessions can die, the layout can change page size) so a
 	// stale page never shows an empty grid, then sync the state.
@@ -5260,48 +5324,26 @@ export function MissionControl({
 		for (const t of tiles) placeRef.current.delete(t.task.id);
 	}, [tiles, loaded]);
 
-	// Sessions announce themselves, so this listens instead of polling. Both spawn
-	// paths broadcast taskUpdated and a dying PTY broadcasts ptyExit — including from
-	// a box, whose events the host forwards — so a timer could never learn anything
-	// first. It could only cost: listForTask is routed per task, so for box-owned
-	// tasks every pass was one SSH round-trip PER TASK, and the old 2.5s tick issued
-	// them in a serial await chain that could outlast its own interval.
+	// App already receives task updates, and reloads the task lists after a box
+	// reconnects. Use those same DTOs for discovery so both paths stay in sync.
+	const discovery = useRef<ReturnType<typeof watchMcSessions> | null>(null);
 	useEffect(() => {
-		let cancelled = false;
-		let inFlight = false;
-		const refresh = async (): Promise<void> => {
-			if (inFlight) return; // a slow box must not let passes pile up on each other
-			inFlight = true;
-			try {
-				const perTask = await Promise.all(
-					tasksRef.current.map(async (task) => ({
-						task,
-						sessions: await window.ateam.pty.listForTask(task.id),
-					})),
-				);
-				if (cancelled) return;
-				// listForTask hands sessions back latest-first; reverse so the tabs
-				// read oldest to newest, exactly as they do in the task panel. A task
-				// with no live agent gets no tile (tileSessions); the task panel
-				// still has its shells.
-				sessionsRef.current = perTask
-					.map(({ task, sessions }) => ({ task, sessions: tileSessions(sessions).reverse() }))
-					.filter(({ sessions }) => sessions.length > 0);
-				resort();
-				setLoadedIds(taskIds);
-			} finally {
-				inFlight = false;
-			}
-		};
-		void refresh();
-		const offUpdated = window.ateam.events.onTaskUpdated(() => void refresh());
-		const offExit = window.ateam.pty.onExit(() => void refresh());
+		const watcher = watchMcSessions(window.ateam.pty.listForTask, (tiles, ready) => {
+			sessionsRef.current = tiles;
+			resort();
+			if (ready !== null) setLoadedIds(ready);
+		});
+		discovery.current = watcher;
+		const offExit = window.ateam.pty.onExit(({ terminalId }) => watcher.exit(terminalId));
 		return () => {
-			cancelled = true;
-			offUpdated();
 			offExit();
+			watcher.dispose();
+			discovery.current = null;
 		};
-	}, [resort, taskIds]);
+	}, [resort]);
+	useEffect(() => {
+		discovery.current?.sync(tasks, taskIds);
+	}, [tasks, taskIds]);
 
 	// The tiles this page actually shows. Computed before the empty-state return
 	// so the arrival effect below runs on every render, as hooks must.

@@ -177,18 +177,24 @@ describe("links to other boxes", () => {
 		expect((await links.find("nobody")).box).toBeNull();
 
 		const sent = await links.deliver("beta", {
-			to: "t-api",
+			to: "tab:t-api:term-api",
 			body: "please rebase",
 			hop: 3,
-			from: { taskId: "t-here", name: "web", agent: "Claude Code" },
+			from: { taskId: "t-here", name: "web", agent: "Claude Code 2", terminalId: "term-web" },
 		});
 		expect(sent).toEqual({ ok: true, reason: "on the box beta: sent." });
 		expect(beta.received).toEqual([
 			{
-				to: "t-api",
+				to: "tab:t-api:term-api",
 				body: "please rebase",
 				hop: 3,
-				from: { taskId: "t-here", name: "web", agent: "Claude Code", box: "alpha" },
+				from: {
+					taskId: "t-here",
+					name: "web",
+					agent: "Claude Code 2",
+					terminalId: "term-web",
+					box: "alpha",
+				},
 			},
 		]);
 		// The Lead here: as this box's Lead, which beta weighs as a colleague.

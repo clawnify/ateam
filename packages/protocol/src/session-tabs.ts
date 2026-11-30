@@ -29,7 +29,7 @@ export interface SessionTab {
  */
 export function sessionTabs(
 	sessions: SessionDTO[],
-	agents: AgentDTO[],
+	agents: readonly Pick<AgentDTO, "id" | "label">[],
 	restorable: SessionDTO[] = [],
 ): SessionTab[] {
 	const seen = new Map<string, number>();

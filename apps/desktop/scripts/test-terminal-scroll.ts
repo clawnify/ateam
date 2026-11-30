@@ -4,6 +4,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rendererAlias } from "./renderer-alias";
 
 const dir = await mkdtemp(join(tmpdir(), "ateam-terminal-scroll-"));
 try {
@@ -11,13 +12,14 @@ try {
 		entrypoints: [join(import.meta.dir, "terminal-scroll.fixture.tsx")],
 		outdir: dir,
 		target: "browser",
+		plugins: [rendererAlias],
 	});
 	if (!build.success) throw new AggregateError(build.logs, "Fixture build failed");
 	await Bun.write(
 		join(dir, "index.html"),
 		`<link rel="stylesheet" href="terminal-scroll.fixture.css">
 <style>body{margin:0}#root{display:flex;width:700px;height:500px}</style>
-<div id="root"></div><script src="terminal-scroll.fixture.js"></script>`,
+<div id="root"></div><script type="module" src="terminal-scroll.fixture.js"></script>`,
 	);
 	await Bun.write(
 		join(dir, "main.cjs"),

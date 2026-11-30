@@ -453,6 +453,9 @@ export const peerMessages = sqliteTable(
 		/** An agent on another box (cross-box): JSON of RemoteSenderDTO, for the
 		 *  recipient's header. Its fromTerminalId is then `ateam:task:<its task id>`. */
 		fromRemote: text("from_remote"),
+		/** The sender's tab label at send time, before a sibling can close and renumber it. */
+		fromTabLabel: text("from_tab_label"),
+		/** Null for task-wide delivery. Otherwise identifies the addressed tab's session row. */
 		toTerminalId: text("to_terminal_id"),
 		toTaskId: text("to_task_id")
 			.notNull()

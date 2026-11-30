@@ -69,6 +69,16 @@ async function scrollUp() {
 async function run() {
 	await mount("first");
 	bottom("snapshot");
+	// Updating a status line while following output should only repaint that row.
+	let fullRepaints = 0;
+	const watch = term.onRender(({ start, end }) => {
+		if (start === 0 && end === term.rows - 1) fullRepaints++;
+	});
+	send("\rstatus");
+	await delay(150);
+	watch.dispose();
+	assert(fullRepaints === 0, "One status update repainted every terminal row");
+	bottom("status update");
 	// An ED3 redraw split across writes races native scroll events in xterm 5.
 	// Vary the gap across a frame boundary; the unfixed view jumps to row zero.
 	for (let i = 0; i < 40; i++) {
