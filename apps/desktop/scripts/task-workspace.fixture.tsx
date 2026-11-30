@@ -80,6 +80,12 @@ window.ateam = {
 	},
 	utils: {},
 } as unknown as AteamApi;
+Object.assign(window, {
+	ateamHost: {
+		macBrowserSessions: async () => [],
+		onMacBrowserSessions: () => () => {},
+	},
+});
 
 function Harness() {
 	const [task, setTask] = useState(initial);
