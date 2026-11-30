@@ -4010,6 +4010,8 @@ input {
    the blocks of a turn, a wider break before each of the user's messages, and
    body text a step up from the app's 13px chrome because this is prose. */
 .lead-thread {
+	border: 0;
+	min-inline-size: 0;
 	max-width: 776px;
 	margin: 0 auto;
 	/* The last message keeps clear of the composer and what waits above it. */
@@ -4019,6 +4021,13 @@ input {
 	gap: 20px;
 	font-size: 14px;
 	line-height: 1.5;
+}
+.lead-box[hidden] {
+	display: none;
+}
+.lead-scroll > .lead-earlier {
+	display: block;
+	margin: 12px auto 0;
 }
 .lead-thread > .lead-user:not(:first-child) {
 	margin-top: 16px;

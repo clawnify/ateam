@@ -34,6 +34,7 @@ import {
 	type LeadPair,
 	type LeadRole,
 	pairingClient,
+	type RemoteSenderDTO,
 	type RpcClient,
 	type SystemInfo,
 	type TaskDTO,
@@ -80,6 +81,9 @@ interface StoredLink {
 }
 
 interface LinksFile {
+	heldFallback?: true;
+	relayKey?: string;
+	mainGrant?: { pairId: string; key: string };
 	macBrowserDevice?: string;
 	leadPair?: LeadPair;
 	version: 1;
@@ -94,6 +98,7 @@ interface Live {
 	opening?: Promise<void>;
 	stored: StoredLink;
 	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
@@ -144,6 +149,19 @@ export class BoxLinks implements PeerRelay {
 	private macBrowserDevice?: string;
 	private readonly browserMacs = new Map<string, RpcClient>();
 	private pair: LeadPair | null;
+	private heldFallback: boolean;
+	private offlineMain: string | null = null;
+	private relayKey?: string;
+	private mainGrant?: LinksFile["mainGrant"];
+	// Role readers share a lightweight version check. A new link or pair never
+	// inherits a previous connection’s confirmation.
+	private historyProbe?: {
+		rpc: RpcClient;
+		pair: LeadPair;
+		at: number;
+		version: string | null;
+		pending?: Promise<void>;
+	};
 	private mainProbe?: ReturnType<typeof setInterval>;
 	private readonly authorityListeners = new Set<(pair: LeadPair | null) => void>();
 	private readonly lives = new Map<string, Live>();
@@ -181,6 +199,9 @@ export class BoxLinks implements PeerRelay {
 		const f = this.read();
 		this.macBrowserDevice = f.macBrowserDevice;
 		this.pair = f.leadPair ?? null;
+		this.heldFallback = !!this.pair && f.heldFallback === true;
+		this.relayKey = f.relayKey;
+		this.mainGrant = f.mainGrant;
 		this.self = f.self ?? opts.self ?? null;
 		let migrated = false;
 		for (const stored of f.links) {
@@ -203,7 +224,50 @@ export class BoxLinks implements PeerRelay {
 	authority(): LeadRole | null {
 		const pair = this.pair;
 		if (!pair) return null;
-		return { pair, self: pair.fallback, active: this.mainReady(pair) ? "main" : "fallback" };
+		return {
+			pair,
+			self: pair.fallback,
+			control: true,
+			active: !this.heldFallback && this.mainReady(pair) ? "main" : "fallback",
+			...(this.heldFallback && { held: true }),
+		};
+	}
+
+	private async historyStatus(pair: LeadPair): Promise<LeadRole | null> {
+		const main = this.primaryLink(pair);
+		const rpc = main?.rpc;
+		if (!pair.shareHistory || !rpc || !main.supportsMainChat || (!pair.mac && !this.relayKey))
+			return this.authority();
+		if (this.historyProbe?.rpc !== rpc || this.historyProbe.pair !== pair)
+			this.historyProbe = { rpc, pair, at: 0, version: null };
+		const probe = this.historyProbe;
+		if (!probe.pending && Date.now() - probe.at >= 1000) {
+			probe.at = Date.now();
+			probe.pending = withTimeout(
+				rpc.call(LEAD_ROLE.peerChat, [pair.id, this.relayKey, { op: "version" }]),
+				this.callTimeoutMs,
+				"main history",
+			)
+				.then(
+					(value) => {
+						probe.version = typeof value === "string" ? value : null;
+					},
+					() => {
+						probe.version = null;
+					},
+				)
+				.finally(() => {
+					probe.pending = undefined;
+				});
+		}
+		// An unavailable history service must never make a healthy authority
+		// look disconnected. The shared probe can finish after this reply.
+		if (probe.pending && !probe.version)
+			await withTimeout(probe.pending, 150, "main history").catch(() => {});
+		const role = this.authority();
+		return role && this.pair === pair && main.rpc === rpc && probe.version
+			? { ...role, relay: true, historyVersion: probe.version }
+			: role;
 	}
 
 	private primaryLink(pair: LeadPair): Live | undefined {
@@ -246,11 +310,20 @@ export class BoxLinks implements PeerRelay {
 				"Connect the main machine to this fallback first. Enable the Mac link for a laptop, or cross-box links for two boxes.",
 			);
 		const old = this.pair;
+		const oldHeld = this.heldFallback;
+		const oldKey = this.relayKey;
 		this.pair = pair;
+		if (!pair || pair.id !== old?.id) {
+			this.heldFallback = false;
+			this.relayKey = undefined;
+		}
+		this.historyProbe = undefined;
 		try {
 			this.write();
 		} catch (error) {
 			this.pair = old;
+			this.heldFallback = oldHeld;
+			this.relayKey = oldKey;
 			throw error;
 		}
 		this.monitorMain();
@@ -265,8 +338,21 @@ export class BoxLinks implements PeerRelay {
 		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
 		const source = sources[0];
 		const pair = source?.stored.leadPair;
-		if (!source || !pair) return null;
-		const unknown: LeadRole = { self: this.self, pair, active: null };
+		if (!source || !pair) {
+			this.offlineMain = null;
+			return null;
+		}
+		const here = sources.length === 1 && !pair.mac && this.self === pair.main;
+		const unknown: LeadRole = {
+			self: this.self,
+			pair,
+			active: null,
+			...(here && { control: true }),
+		};
+		if (here && this.offlineMain === pair.id) {
+			unknown.active = "main";
+			unknown.offline = true;
+		}
 		if (!source.rpc || !source.supportsLeadRole || sources.length !== 1) return unknown;
 		try {
 			const role = (await this.ask(
@@ -275,21 +361,142 @@ export class BoxLinks implements PeerRelay {
 				[],
 				"the Lead fallback",
 			)) as LeadRole | null;
-			if (role === null) return null;
+			if (role === null) {
+				this.offlineMain = null;
+				return null;
+			}
 			if (!isLeadRole(role)) return unknown;
 			if (role.pair.id !== pair.id || role.pair.fallback !== source.stored.name) return unknown;
-			return { pair, active: role.active, self: this.self };
+			this.offlineMain = null;
+			return { ...role, pair, self: this.self };
 		} catch {
 			return unknown;
 		}
 	}
 
+	/** A box-hosted main accepts only the grant its owner's desktop installed.
+	 * Role reports (visible to every linked box) never contain this key. */
+	async acceptsMainChat(id: unknown, key: unknown): Promise<boolean> {
+		const grant = this.mainGrant;
+		if (!grant || grant.pairId !== id || grant.key !== key) return false;
+		const role = await this.leadStatus();
+		return (
+			grant === this.mainGrant &&
+			role?.pair.id === id &&
+			role.pair.shareHistory === true &&
+			!!role.active &&
+			!role.offline &&
+			!role.pair.mac &&
+			role.self === role.pair.main
+		);
+	}
+
+	private async controlLead(id: unknown, target: unknown) {
+		if (target !== "main" && target !== "fallback") throw new Error("Choose a Lead.");
+		if (!this.pair && target === "main") {
+			const role = await this.leadStatus();
+			if (
+				role &&
+				role.pair.id === id &&
+				!role.pair.mac &&
+				role.self === role.pair.main &&
+				role.control &&
+				(!role.active || role.offline)
+			) {
+				this.offlineMain = role.pair.id;
+				return { ...role, active: "main", offline: true };
+			}
+		}
+		const pair = this.requirePair(id);
+		if (target === "main" && !this.mainReady(pair))
+			throw new Error("Reconnect the main machine before handing control back.");
+		const held = target === "fallback";
+		if (held !== this.heldFallback) {
+			this.heldFallback = held;
+			try {
+				this.write();
+			} catch (e) {
+				this.heldFallback = !held;
+				throw e;
+			}
+			for (const cb of this.authorityListeners) cb(pair);
+		}
+		return this.authority();
+	}
+
+	private requirePair(id: unknown): LeadPair {
+		if (!this.pair || this.pair.id !== id)
+			throw new Error("The Lead pair changed. Reopen the chat.");
+		return this.pair;
+	}
+
 	leadExtension(): RpcExtension {
 		return {
-			methods: [LEAD_ROLE.authority, LEAD_ROLE.status, LEAD_ROLE.configure],
-			handle: async (method, args) => {
-				if (method === LEAD_ROLE.configure) return this.configureLead(args[0], args[1]);
-				return method === LEAD_ROLE.authority ? this.authority() : this.leadStatus();
+			methods: [
+				LEAD_ROLE.authority,
+				LEAD_ROLE.status,
+				LEAD_ROLE.configure,
+				LEAD_ROLE.control,
+				LEAD_ROLE.mainChat,
+				LEAD_ROLE.relayKey,
+				LEAD_ROLE.grantRelay,
+			],
+			handle: async (method, [id, arg]) => {
+				switch (method) {
+					case LEAD_ROLE.authority:
+						return this.authority();
+					case LEAD_ROLE.status:
+						return this.pair && id !== false ? this.historyStatus(this.pair) : this.leadStatus();
+					case LEAD_ROLE.configure:
+						return this.configureLead(id, arg);
+					case LEAD_ROLE.control:
+						return this.controlLead(id, arg);
+					case LEAD_ROLE.grantRelay: {
+						if (
+							typeof id !== "string" ||
+							(arg !== null && (typeof arg !== "string" || arg.length !== 36))
+						)
+							throw new Error("Invalid main chat grant.");
+						if (arg === null && this.mainGrant?.pairId !== id) return;
+						const old = this.mainGrant;
+						this.mainGrant = arg === null ? undefined : { pairId: id, key: arg };
+						try {
+							this.write();
+						} catch (e) {
+							this.mainGrant = old;
+							throw e;
+						}
+						return;
+					}
+					case LEAD_ROLE.relayKey:
+						this.requirePair(id);
+						if (!this.relayKey) {
+							this.relayKey = randomUUID();
+							try {
+								this.write();
+							} catch (e) {
+								this.relayKey = undefined;
+								throw e;
+							}
+						}
+						return this.relayKey;
+					case LEAD_ROLE.mainChat: {
+						const pair = this.requirePair(id);
+						const op = (arg as { op?: unknown } | null)?.op;
+						if (op !== "snapshot" && op !== "older") throw new Error("Main history is read-only.");
+						const main = this.primaryLink(pair);
+						if (
+							!pair.shareHistory ||
+							!main?.rpc ||
+							!main.supportsMainChat ||
+							(!pair.mac && !this.relayKey)
+						)
+							throw new Error("The main chat is unavailable. Reopen the active Lead.");
+						return this.ask(main, LEAD_ROLE.peerChat, [id, this.relayKey, arg], "the main chat");
+					}
+					default:
+						throw new Error("Unknown Lead method.");
+				}
 			},
 			subscribe: (send) => {
 				const cb = (pair: LeadPair | null) => send(LEAD_ROLE.changed, pair);
@@ -303,7 +510,11 @@ export class BoxLinks implements PeerRelay {
 		const remember = (pair: unknown) => {
 			if (l.rpc !== rpc || l.stopped) return;
 			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
-			if (l.stored.leadPair?.id === pair?.id) return;
+			if (
+				l.stored.leadPair?.id === pair?.id &&
+				l.stored.leadPair?.shareHistory === pair?.shareHistory
+			)
+				return;
 			if (pair) l.stored.leadPair = pair;
 			else delete l.stored.leadPair;
 			this.write();
@@ -547,7 +758,12 @@ export class BoxLinks implements PeerRelay {
 	 *  opened or this one already holds: nothing is dialled or stored. Returns the
 	 *  call for when that connection ends; the link then stays, out of reach for
 	 *  the reason `away`, until it is attached again or dropped. */
-	attach(name: string, rpc: RpcClient, away: string): (withdraw?: boolean) => void {
+	attach(
+		name: string,
+		rpc: RpcClient,
+		away: string,
+		mainChat = false,
+	): (withdraw?: boolean) => void {
 		let l = this.attached.get(name);
 		const fresh = !l;
 		if (!l) {
@@ -557,6 +773,7 @@ export class BoxLinks implements PeerRelay {
 		}
 		const held = l;
 		held.rpc = rpc;
+		held.supportsMainChat = mainChat ? true : undefined;
 		held.quiet = null;
 		held.away = away;
 		held.state = "connected";
@@ -704,7 +921,7 @@ export class BoxLinks implements PeerRelay {
 			to: string;
 			body: string;
 			hop: number;
-			from: { taskId: string; name: string; agent: string; lead?: boolean };
+			from: Omit<RemoteSenderDTO, "box">;
 		},
 	): Promise<SendResult> {
 		const l = this.all().find((x) => x.stored.name === box);
@@ -921,6 +1138,7 @@ export class BoxLinks implements PeerRelay {
 			l.attempt = 0;
 			up = true;
 			l.supportsLeadRole = hello.supportsLeadRole;
+			l.supportsMainChat = hello.supportsMainChat;
 			if (l.supportsLeadRole === true)
 				await this.watchAuthority(l, rpc).catch((e) =>
 					this.log(`[ateam] Lead role on ${l.stored.name}: ${message(e)}`),
@@ -973,6 +1191,10 @@ export class BoxLinks implements PeerRelay {
 			return {
 				...(typeof raw.macBrowserDevice === "string" && { macBrowserDevice: raw.macBrowserDevice }),
 				...(isLeadPair(raw.leadPair) ? { leadPair: raw.leadPair } : {}),
+				...(raw.heldFallback === true && { heldFallback: true }),
+				...(typeof raw.relayKey === "string" && { relayKey: raw.relayKey }),
+				...(typeof raw.mainGrant?.pairId === "string" &&
+					typeof raw.mainGrant.key === "string" && { mainGrant: raw.mainGrant }),
 				version: 1,
 				self: typeof raw.self === "string" ? raw.self : null,
 				links,
@@ -987,6 +1209,9 @@ export class BoxLinks implements PeerRelay {
 		const f: LinksFile = {
 			...(this.macBrowserDevice && { macBrowserDevice: this.macBrowserDevice }),
 			...(this.pair ? { leadPair: this.pair } : {}),
+			...(this.heldFallback && { heldFallback: true }),
+			...(this.relayKey && { relayKey: this.relayKey }),
+			...(this.mainGrant && { mainGrant: this.mainGrant }),
 			version: 1,
 			self: this.self,
 			links: lives.map((l) => l.stored),
@@ -1013,6 +1238,7 @@ export function offerExtension(
 	links: BoxLinks,
 	back: ClientTransport,
 	callTimeoutMs: number = LINK_CALL_TIMEOUT_MS,
+	trusted = false,
 ): RpcExtension & { close(): void } {
 	let rpc: RpcClient | null = null;
 	let name: string | null = null;
@@ -1043,12 +1269,21 @@ export function offerExtension(
 				throw new Error(`A box linked here is called "${want}" already.`);
 			rpc ??= createRpcClient(back);
 			// It has to answer on the way back before anything here counts on it.
-			await withTimeout(rpc.call(CH.systemHello), callTimeoutMs, "the computer");
+			const info = (await withTimeout(
+				rpc.call(CH.systemHello),
+				callTimeoutMs,
+				"the computer",
+			)) as SystemInfo;
 			if (generation !== current) throw new Error("This link offer has ended.");
 			dropBrowser?.();
 			dropBrowser = undefined;
 			detach?.(name !== want);
-			detach = links.attach(want, rpc, OFFER_AWAY);
+			detach = links.attach(
+				want,
+				rpc,
+				OFFER_AWAY,
+				(!!desktop || trusted) && info?.supportsMainChat === true,
+			);
 			name = want;
 			if (desktop && raw.sessionBrowser === true) {
 				dropBrowser = links.offerBrowserMac(desktop, rpc);

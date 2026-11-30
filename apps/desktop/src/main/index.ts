@@ -400,6 +400,10 @@ app
 			macLabel(),
 			(line) => console.log(line),
 			process.platform === "darwin" ? macBrowser : undefined,
+			async (alias, id, request) => {
+				if (!lead) throw new Error("The main Lead is starting.");
+				return lead.mainChat(alias, id, request);
+			},
 		);
 		const boardUrl = new URL(
 			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),

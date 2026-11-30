@@ -307,9 +307,11 @@ Mission Control grid (one tile per task, its sessions as read-only tabs; tiles
 keep their own order, drag to swap them across pages, Sync to take the sidebar's;
 an Auto layout that shapes each page to the grid's space, its tiles growing to
 fill the page so no slot sits empty, and refits as they come and go or the
-window resizes, so deleting a task closes its gap; each tile's +N -N opens its changes and diffs
-in place of its terminal),
-task pinning from either desktop task menu (Auto layout also pins a task when you drag its tile;
+window resizes, so deleting a task closes its gap. On desktop, click the number
+beside Auto to cycle through 1 to 10 terminals per page for the current project.
+Click Auto again to restore automatic sizing. Each tile's +N -N opens its changes
+and diffs in place of its terminal),
+task pinning from either desktop task menu (Auto layout also pins a task when you drag its tile, and
 unpinning releases its saved positions across project views), collapsible sidebar rail, image drag-drop & paste into
 agent terminals, skills on each agent terminal's toolbar (a menu of every skill
 that agent can invoke, read from its own skill folders on the machine it runs

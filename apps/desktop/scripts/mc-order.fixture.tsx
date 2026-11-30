@@ -19,7 +19,7 @@ const initial = Array.from(
 			lastEventAt: 10 + i,
 		}) as TaskDTO,
 );
-let updateTasks: (tasks: TaskDTO[]) => void;
+let updateTasks: (tasks: SetStateAction<TaskDTO[]>) => void;
 let orderSidebar: (ids: string[]) => void;
 let refresh: () => void;
 let remount: () => void;
@@ -28,11 +28,14 @@ let latestPins: McPins = {};
 let sidebarPins: ReadonlySet<string>;
 let unpin: (id: string) => void;
 let fetches = 0;
-const taskListeners = new Set<() => void>();
-const exitListeners = new Set<() => void>();
+const exitListeners = new Set<(e: { terminalId: string; exitCode: number }) => void>();
 let holdFetch = false;
 let releaseFetch: (() => void) | undefined;
 let awake = false;
+let boxConnected = true;
+let boxTerminal = "term-a";
+let failRead = false;
+let shellOpen = false;
 let finishWake: ((success?: boolean) => void) | undefined;
 const sessions = (id: string) => [
 	{ terminalId: `term-${id}`, taskId: id, agentId: "claude", status: "running" },
@@ -41,13 +44,20 @@ window.ateam = {
 	pty: {
 		listForTask: async (id: string) => {
 			fetches++;
+			if (id === "a" && failRead) throw Error("box timeout");
+			const reply =
+				(id === "z" && !awake) || (id === "a" && !boxConnected)
+					? []
+					: sessions(id).map((s) => (id === "a" ? { ...s, terminalId: boxTerminal } : s));
+			if (id === "a" && shellOpen)
+				reply.unshift({ taskId: id, terminalId: "shell-a", agentId: "shell", status: "idle" });
 			if (holdFetch && id === "a")
 				await new Promise<void>((resolve) => {
 					releaseFetch = resolve;
 				});
-			return id === "z" && !awake ? [] : sessions(id);
+			return reply;
 		},
-		onExit: (fn: () => void) => {
+		onExit: (fn: (e: { terminalId: string; exitCode: number }) => void) => {
 			exitListeners.add(fn);
 			return () => exitListeners.delete(fn);
 		},
@@ -55,12 +65,6 @@ window.ateam = {
 		snapshot: async () => ({ data: "test terminal\r\n", seq: 0 }),
 		write() {},
 		resize() {},
-	},
-	events: {
-		onTaskUpdated: (fn: () => void) => {
-			taskListeners.add(fn);
-			return () => taskListeners.delete(fn);
-		},
 	},
 	git: { diff: async () => ({ files: [], additions: 0, deletions: 0 }) },
 	settings: { get: async () => ({ settings: { client: { pinnedSkills: [] } } }) },
@@ -142,7 +146,7 @@ function Harness() {
 					finishWake = (success = true) => {
 						awake = success;
 						resolve(success);
-						for (const fn of taskListeners) fn();
+						updateTasks((tasks) => tasks.map((t) => (t.id === "z" ? { ...t } : t)));
 					};
 				})
 			}
@@ -210,10 +214,11 @@ async function run() {
 	);
 	await delay();
 	assert(order() === "abcdef", "activity independently changed Auto order");
-	assert(fetches === before, "changing task order fetched sessions");
+	assert(fetches === before + 1, "the one updated task should get one session read");
 
 	holdFetch = true;
-	for (const fn of taskListeners) fn();
+	updateTasks((tasks) => tasks.map((t) => (t.id === "a" ? { ...t } : t)));
+	await delay();
 	const pending = fetches;
 	orderSidebar([..."chadbgfe"]);
 	await delay();
@@ -222,9 +227,15 @@ async function run() {
 	assert(tile("b").querySelector("textarea") === selected, "selected terminal remounted");
 	assert(document.activeElement === selected, "reorder moved keyboard focus");
 	assert(element(".mc").style.cssText === shape, "sidebar reorder changed the layout shape");
+	updateTasks((tasks) => tasks.map((t) => (t.id === "a" ? { ...t } : t)));
+	await delay();
+	updateTasks((tasks) => tasks.map((t) => (t.id === "a" ? { ...t } : t)));
+	await delay();
+	assert(fetches === pending, "overlapping updates started duplicate reads");
 	holdFetch = false;
 	releaseFetch?.();
 	await delay();
+	assert(fetches === pending + 1, "the last update during a read was lost");
 	assert(order() === "cbhadg", "stale session fetch restored old order");
 
 	const flip = (key: "ArrowDown" | "ArrowUp") =>
@@ -332,6 +343,58 @@ async function run() {
 	assert(Object.keys(latestPins).length === 0, "late wake restored cleared pins");
 	assert(!document.activeElement?.closest(".tile"), "late wake restored cleared focus");
 
+	// Connection changes deliver a fresh project list, even when the task IDs
+	// and agent names are identical. Here the box contains task a.
+	const reloadBox = () => updateTasks((tasks) => tasks.map((t) => (t.id === "a" ? { ...t } : t)));
+	failRead = true;
+	reloadBox();
+	await delay();
+	assert(
+		tile("a").querySelector('[data-terminal-id="term-a"]') !== null,
+		"a transient read error removed the last good tile",
+	);
+	failRead = false;
+	holdFetch = true;
+	reloadBox();
+	await delay();
+	const atExit = fetches;
+	boxConnected = false;
+	for (const fn of exitListeners) fn({ terminalId: "term-a", exitCode: 0 });
+	await delay();
+	assert(
+		!order().includes("a") && fetches === atExit,
+		"PTY exit alone must retire a tile without a board scan",
+	);
+	holdFetch = false;
+	releaseFetch?.();
+	await delay();
+	assert(!order().includes("a"), "a stale in-flight response revived the exited terminal");
+	reloadBox();
+	await delay();
+	assert(!order().includes("a"), "offline box still has a tile");
+	boxConnected = true;
+	boxTerminal = "replacement";
+	reloadBox();
+	await delay();
+	assert(
+		tile("a").querySelector('[data-terminal-id="replacement"]') !== null,
+		"same-ID reconnect missed the replacement terminal",
+	);
+
+	shellOpen = true;
+	reloadBox();
+	await delay();
+	assert(tile("a").querySelectorAll(".mc-tab").length === 2, "agent and shell need separate tabs");
+	const agentView = element('[data-terminal-id="replacement"]', tile("a"));
+	const beforeShellExit = fetches;
+	shellOpen = false;
+	for (const fn of exitListeners) fn({ terminalId: "shell-a", exitCode: 0 });
+	await delay();
+	assert(
+		!tile("a").querySelector(".mc-tab") && agentView.isConnected && fetches === beforeShellExit,
+		"a shell-only exit must keep the agent mounted",
+	);
+
 	setLayout("grid");
 	await delay();
 	const fixed = order();
@@ -348,6 +411,6 @@ async function run() {
 	await delay();
 	assert(!order().includes(fixed[0]), "deleted task retained a tile");
 	root.unmount();
-	return "PASS: live sidebar order, held selection and focus, drag, Refresh, slow discovery and fixed layout";
+	return "PASS: live sidebar order, held selection and focus, drag, Refresh, per-task reads, exit during discovery, same-ID reconnect and fixed layout";
 }
 (window as unknown as { runMcOrderTests: typeof run }).runMcOrderTests = run;
