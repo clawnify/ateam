@@ -123,7 +123,7 @@ const TOOLS = [
 	{
 		name: "get_board",
 		description:
-			"List every in-play task (excludes merged) with its project, the repo that project is a clone of (GitHub owner/name, or the clone's path when it has no GitHub remote), its board column and a triage verdict — whether it looks done or still ongoing, and why. For an agent in a task, also lists the tasks and loops proposed there (propose_task, propose_loop) and whether the user created one (and which task it became), dismissed it, or has yet to decide. Read this before moving anything.",
+			"List every in-play task (excludes merged) with its project, the repo that project is a clone of (GitHub owner/name, or the clone's path when it has no GitHub remote), its board column and a triage verdict — whether it looks done or still ongoing, and why. For an agent in a task, pendingQuestionsFromYourTask lists its open questions in display order. Also lists the tasks and loops proposed there (propose_task, propose_loop) and whether the user created one (and which task it became), dismissed it, or has yet to decide. Read this before moving anything.",
 		inputSchema: { type: "object", properties: {}, additionalProperties: false },
 	},
 	{
@@ -234,7 +234,7 @@ const TOOLS = [
 	{
 		name: "ask_user",
 		description:
-			"Ask the user a question you cannot go on without, or for their approval before something hard to undo (deleting data, force-pushing, deploying, spending money, changing permissions). The user sees it as a card on the board, in the Lead chat and on their phone, so they can answer without opening this terminal. Make the decision easy to take: give each option what it means and its tradeoffs, mark the one you recommend, and for a list of things to act on (branches to delete, files to remove) use select many so they untick what to keep. Calling it again replaces the pending question. After calling it, end your turn and do not repeat the question in your reply: the answer arrives as a message starting with [Ateam] that says it comes from the user.",
+			"Ask the user a question you cannot go on without, or for their approval before something hard to undo (deleting data, force-pushing, deploying, spending money, changing permissions). The user sees it as a card on the board, in the Lead chat and on their phone, so they can answer without opening this terminal. Make the decision easy to take: give each option what it means and its tradeoffs, mark the one you recommend, and for a list of things to act on (branches to delete, files to remove) use select many so they untick what to keep. A new question waits behind earlier questions on this task. Before telling the user in a later turn that a question is still open, check pendingQuestionsFromYourTask in get_board. After filing, end your turn. Match a board answer to the ID in the filing receipt and the sender (the user or the Lead relaying their answer). Another task can message you while the question is open.",
 		inputSchema: {
 			type: "object",
 			properties: {

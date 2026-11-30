@@ -260,13 +260,17 @@ const toolsFor = (w: Words, scoped = false) => [
 			type: "object",
 			properties: {
 				task: { type: "string", description: "The task's id from get_board (or its exact name)." },
+				questionId: {
+					type: "string",
+					description: "The id of the question the user answered, from get_board or read_task.",
+				},
 				answer: {
 					anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
 					description:
 						"The user's answer, in their words or as the option they chose. For a checklist (select many), the labels they want ticked.",
 				},
 			},
-			required: ["task", "answer"],
+			required: ["task", "questionId", "answer"],
 			additionalProperties: false,
 		},
 	},
@@ -330,8 +334,9 @@ const clipLine = (text: string, max: number) => {
 	return `${text.slice(0, cut > 0 ? cut : max)}…`;
 };
 
-/** A pending question as the Lead reads it (no ids: it answers by task). */
+/** The Lead must pass back the id of the question it showed the user. */
 const questionView = (q: TaskQuestionDTO) => ({
+	id: q.id,
 	text: q.text,
 	...(q.choices ? { options: q.choices } : q.options.length ? { options: q.options } : {}),
 	...(q.select === "many" ? { checklist: true } : {}),
@@ -499,7 +504,9 @@ export function createLeadTools(deps: LeadToolDeps): McpToolServer & {
 				const extra = [
 					t.summary ? `now: ${clipLine(t.summary, SUMMARY_IN_BOARD)}` : "",
 					t.waitingReason ? `waits for: ${t.waitingReason}` : "",
-					t.question ? `asks the user: ${firstLine(t.question.text)}` : "",
+					t.question
+						? `asks the user: ${firstLine(t.question.text)} (questionId ${t.question.id})`
+						: "",
 					t.proposals?.length
 						? `proposes: ${t.proposals.map((p) => `${p.kind} ${p.name}`).join("; ")}`
 						: "",
@@ -675,6 +682,11 @@ export function createLeadTools(deps: LeadToolDeps): McpToolServer & {
 		if (no) return { text: no, isError: true };
 		if (!task.question) return { text: `"${task.name}" has no question waiting.`, isError: true };
 		const question = task.question;
+		if (args.questionId !== question.id)
+			return {
+				text: "That question id does not match the open card. Read the current question and ask the user before answering it.",
+				isError: true,
+			};
 		const given = Array.isArray(args.answer) ? args.answer.map(String) : String(args.answer ?? "");
 		const run = async (): Promise<McpToolResult> => {
 			try {

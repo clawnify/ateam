@@ -4055,8 +4055,12 @@ export function TaskPanel({
 		if (at < 0) pages.push(task.page);
 		else pages[at] = task.page;
 	}
+	const questionPages = new Set([
+		task.question?.pageId,
+		...(task.queuedQuestions ?? []).map((q) => q.pageId),
+	]);
 	const pageTabs = pages.filter(
-		(page) => page.id !== task.question?.pageId && pageChoices.get(page.id) !== false,
+		(page) => !questionPages.has(page.id) && pageChoices.get(page.id) !== false,
 	);
 	const side = companion?.taskId === task.id ? companion : null;
 
@@ -4551,9 +4555,7 @@ export function TaskPanel({
 							{ label: "Terminal", icon: SquareTerminal, onClick: shell },
 							{ label: "Resume last conversation", icon: History, onClick: resumeLast },
 							...pages
-								.filter(
-									(page) => pageChoices.get(page.id) === false && page.id !== task.question?.pageId,
-								)
+								.filter((page) => pageChoices.get(page.id) === false && !questionPages.has(page.id))
 								.map((page) => ({
 									label: `Reopen ${page.title}`,
 									icon: FileText,
@@ -4753,7 +4755,12 @@ export function TaskPanel({
 
 			{task.question && (
 				<div className="panel-question">
-					<QuestionCard task={task} folded={questionFolded} onFold={toggleQuestion} />
+					<QuestionCard
+						key={task.question.id}
+						task={task}
+						folded={questionFolded}
+						onFold={toggleQuestion}
+					/>
 				</div>
 			)}
 			{!!task.proposals?.length && (

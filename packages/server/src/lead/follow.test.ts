@@ -56,6 +56,9 @@ describe("Follower", () => {
 		await follower.onTaskUpdated(task({ lastReplyAt: 200, question }));
 		expect(items).toHaveLength(0);
 		expect(reads).toHaveLength(0);
+		// An unrelated turn while the same card waits still belongs in chat.
+		await follower.onTaskUpdated(task({ lastReplyAt: 300, question }));
+		expect(items).toMatchObject([{ kind: "agent", text: "Done, tests pass." }]);
 	});
 
 	it("draws a followed task's new page once, but not the one it had or a question's", async () => {

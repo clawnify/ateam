@@ -144,6 +144,20 @@ describe("tasks", () => {
 			expect(repo.getTask(db, made[0] as string)?.column).toBe("needs_attention");
 		});
 
+		it("recovers queued board questions in order when the engine restarts with a live prompt", () => {
+			const t = seed();
+			const q = { id: "permission", askedAt: 1, text: "Allow?", options: [], allowText: false };
+			repo.enqueueTaskQuestion(db, t.id, { ...q, kind: "permission" });
+			repo.enqueueTaskQuestion(db, t.id, { ...q, id: "first" });
+			repo.enqueueTaskQuestion(db, t.id, { ...q, id: "hook", kind: "askUserQuestion" });
+			repo.enqueueTaskQuestion(db, t.id, { ...q, id: "second" });
+			repo.clearStalePermissionPrompts(db);
+			const task = repo.getTask(db, t.id)!;
+			expect(task.question?.id).toBe("first");
+			expect(task.queuedQuestions?.map((q) => q.id)).toEqual(["second"]);
+			expect(task.column).toBe("needs_attention");
+		});
+
 		it("drops the at-a-prompt mark of a task with no session open, and only those", () => {
 			const gone = seed();
 			const live = repo.createTask(db, {

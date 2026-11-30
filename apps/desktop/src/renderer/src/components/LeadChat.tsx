@@ -1691,7 +1691,12 @@ export function LeadChat({
 					<div className="lead-asking-title">Waiting on you</div>
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<QuestionCard key={t.id} task={t} onOpenTask={onOpenTask} onAnswer={answerTask} />
+							<QuestionCard
+								key={t.question?.id}
+								task={t}
+								onOpenTask={onOpenTask}
+								onAnswer={answerTask}
+							/>
 						))}
 					</div>
 				</div>
