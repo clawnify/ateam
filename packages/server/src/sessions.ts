@@ -307,14 +307,24 @@ export function isCodexSideThreadEvent(
  * turn's end. With the id on the row, a restart or a restored tab resumes it by
  * id, and two of them at once meet in spawnAgentInTask instead of putting two
  * agents on it. Never over an id already there: Ateam minted it, or a resume
- * picked it.
+ * picked it. Except in a pane whose agent quit (`stopped`, pty/agent-quit.ts):
+ * a Start there is an agent the user ran by hand (engine.ts,
+ * sessionStatusAfter), and the conversation is the one it reports. Kept on
+ * the old id, a restart would kill it and reopen the one that quit.
  */
 export function adoptReportedConversation(
 	db: Services["db"],
-	session: { id: string; agentId: string; agentSessionId: string | null },
+	session: { id: string; agentId: string; agentSessionId: string | null; status?: string },
 	reportedId: string | undefined,
+	eventType?: string,
 ): void {
-	if (!reportedId || session.agentSessionId) return;
+	if (!reportedId) return;
+	if (eventType === "Start" && session.status === "stopped") {
+		if (reportedId !== session.agentSessionId)
+			repo.updateSession(db, session.id, { agentSessionId: reportedId });
+		return;
+	}
+	if (session.agentSessionId) return;
 	if (getAgent(session.agentId)?.sessionIdFlag) return;
 	repo.updateSession(db, session.id, { agentSessionId: reportedId });
 }
