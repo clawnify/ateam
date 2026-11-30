@@ -1667,8 +1667,13 @@ export function App() {
 	const openSessionHit = (hit: SessionHitDTO) => {
 		const task = activeTasks.find((t) => t.id === hit.taskId);
 		if (!task) return;
-		if (hit.terminalId) setTermByTask((m) => ({ ...m, [task.id]: hit.terminalId }));
-		openTask(task);
+		const terminalId = hit.terminalId;
+		if (terminalId) {
+			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
+			if (mcGridShown)
+				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
+		}
+		openFromSidebar(task);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -2527,7 +2532,7 @@ export function App() {
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openTask}
+						onOpenTask={openFromSidebar}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
