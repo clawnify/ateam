@@ -1324,8 +1324,10 @@ export interface RemoteSenderDTO {
 	box: string;
 	taskId: string;
 	name: string;
-	/** The agent's label ("Claude Code"). */
+	/** Sender's display label, including its tab number when known. */
 	agent: string;
+	/** Paired with taskId to address a reply to this tab. Older boxes omit it. */
+	terminalId?: string;
 	/** The Lead chat on that box rather than a task's agent. Through a link it is
 	 *  weighed as a colleague's request, never as the user's own words. */
 	lead?: boolean;
