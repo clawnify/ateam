@@ -590,6 +590,14 @@ export class PeerMessenger {
 		return { peers, more: rows.length > PEER_SEARCH_LIMIT };
 	}
 
+	/** Resolve a remote send against the same recipients as a local send. */
+	recipientPeers(to: string): PeerView[] {
+		return this.matchingTasks(to).flatMap((task) => {
+			const project = repo.getProject(this.deps.db, task.projectId);
+			return project ? [this.peerView(task, project, undefined)] : [];
+		});
+	}
+
 	private callerTaskId(callerTerminalId: string | undefined): string | undefined {
 		return callerTerminalId
 			? repo.getSessionByTerminal(this.deps.db, callerTerminalId)?.taskId
@@ -1616,25 +1624,26 @@ export class PeerMessenger {
 	 * the first name still reaches it, since the branch keeps those words.
 	 */
 	private resolveTask(to: string): Task | string {
-		const { db } = this.deps;
 		if (!to) return "say who to send it to: a task id from list_peers";
+		const matches = this.matchingTasks(to);
+		if (matches.length === 1 && matches[0]) return matches[0];
+		if (matches.length > 1)
+			return `"${to}" matches ${matches.length} tasks; use a task id from list_peers`;
+		return notFound(to);
+	}
+
+	private matchingTasks(to: string): Task[] {
+		const { db } = this.deps;
 		const byId = repo.getTask(db, to);
-		if (byId) return byId;
+		if (byId) return [byId];
 		const want = to.toLowerCase();
-		const all = repo
-			.listProjects(db)
-			// Archived too: a task named outright is still reachable, and the
-			// delivery's activity brings it back.
-			.flatMap((p) => repo.listTasks(db, p.id, { includeArchived: true }));
+		const all = repo.listTaskAddresses(db);
 		const exact = all.filter(
 			(t) => t.name.toLowerCase() === want || t.branch.toLowerCase() === want,
 		);
 		// A name a task no longer carries only counts when no task carries it now.
 		const matches = exact.length > 0 ? exact : all.filter((t) => isBranchForName(t.branch, to));
-		if (matches.length === 1 && matches[0]) return matches[0];
-		if (matches.length > 1)
-			return `"${to}" matches ${matches.length} tasks; use a task id from list_peers`;
-		return notFound(to);
+		return matches.flatMap(({ id }) => repo.getTask(db, id) ?? []);
 	}
 }
 

@@ -175,7 +175,7 @@ export interface Engine {
 	): { ok: boolean; reason: string };
 	/** This box's tasks for an agent on a linked box (peers:list, cross-box):
 	 *  every task in play, or the ones matching a search. */
-	peersForBox(search?: string): PeerView[] | PeerSearch;
+	peersForBox(search?: string, recipient?: string): PeerView[] | PeerSearch;
 	/** A message to a task here from an agent on a linked box (peers:sendFromBox). */
 	messageFromBox(
 		req: { to: unknown; body: unknown; hop?: unknown; from: unknown },
@@ -990,8 +990,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			emitter.emit("loopsUpdated", loopRunner.describe());
 		},
 		messageFrom: (sender, req) => peers.sendFrom(sender, req),
-		peersForBox: (search) =>
-			search ? peers.searchPeers(undefined, search) : peers.listPeers(undefined),
+		peersForBox: (search, recipient) => {
+			if (recipient) return peers.recipientPeers(recipient);
+			return search ? peers.searchPeers(undefined, search) : peers.listPeers(undefined);
+		},
 		messageFromBox: (req, viaBox) => peers.receive(req, viaBox),
 		answerQuestion: (req) => {
 			// A permission prompt is answered by resolving the hook that holds it,

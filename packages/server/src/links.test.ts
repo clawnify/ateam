@@ -158,6 +158,26 @@ const BETA = "ws://100.64.0.2:8787";
 const GAMMA = "ws://100.64.0.3:8787";
 
 describe("links to other boxes", () => {
+	it("resolves a recipient absent from the default list by ID and by exact name", async () => {
+		for (const to of ["t-merged", "Video carousel"]) {
+			const box = fakeBox([]);
+			const handle = box.dispatcher.handle.bind(box.dispatcher);
+			box.dispatcher.handle = async (method, args, ctx) => {
+				if (method === CH.peersList && (args[0] as { recipient?: string })?.recipient === to)
+					return [{ taskId: "t-merged", name: "Video carousel", branch: "feat/video" }];
+				return handle(method, args, ctx);
+			};
+			const links = linksTo({ [BETA]: box });
+			try {
+				await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+				expect((await links.list(undefined)).peers).toEqual([]);
+				expect(await links.find(to)).toEqual({ box: "beta", taskId: "t-merged" });
+			} finally {
+				links.dispose();
+			}
+		}
+	});
+
 	it("link to an open box, list its tasks with their box, and deliver naming this box", async () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const links = linksTo({ [BETA]: beta });
