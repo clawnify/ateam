@@ -242,6 +242,16 @@ Ateam uses the highest supported level at or below it, or the CLI default if
 none qualifies. Loops save the requested level, check it on each run, and let
 you change it in **Edit loop**.
 
+**Moving a loop to another machine.** In **Edit loop**, pick another environment
+(this Mac or a box that has the repo) and save. The loop is created there and
+removed from where it was; if that machine can't be reached, nothing moves. Its
+notes (`.ateam/loop-state.md`) go with it, ending with a line that says when and
+from where it moved, and its first run there starts a new task. The task it
+leaves is archived with its worktree. A run still going on the old machine isn't
+stopped, and the dialog says so. Both machines need a **v43** engine to carry
+the notes and archive the old task; with an older box the loop still moves, and
+the dialog says what stays behind.
+
 > **Editing files by hand on the box.** A task's toolbar has an **Edit files**
 > button that opens VS Code *running on the box*, scoped to that task's worktree,
 > inside the Ateam window — so you can fix a `.env` or anything else the agent
@@ -533,7 +543,7 @@ page, paged with the control at the bottom right; tap a tile to highlight it and
 drive it from the shortcut bar, or expand it to type), and **Loops** (create, edit,
 run, pause and delete loops, the same ones the Mac shows; a loop that runs every day
 at a set time is scheduled from the Mac, and the phone shows that schedule without
-changing it). Opening a task keeps the
+changing it; moving a loop to another machine is done from the Mac too). Opening a task keeps the
 navbar; the back arrow is the first key in the shortcut bar.
 
 The speech bubble at the navbar's right corner opens the **Lead**, the chat that reads

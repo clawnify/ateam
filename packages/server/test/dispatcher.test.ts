@@ -1183,6 +1183,54 @@ describe("pty sizing across clients", () => {
 		expect(e.calls).toEqual(["resize t 10x10", "resize t 11x11", "write t k"]);
 	});
 
+	it("loops:delete archives the loop's task when a move asks, and only then", async () => {
+		const db = createTestDb();
+		const { engine, taskUpdated } = makeEngine(db);
+		(engine.services as unknown as { loopRunner: unknown }).loopRunner = {
+			describe: () => [],
+			deleteUserLoop: (id: string) => {
+				repo.deleteLoop(db, id);
+				return [];
+			},
+		};
+		const d = createDispatcher(engine);
+		const project = repo.upsertProject(db, { repoPath: "/r/m", name: "M", defaultBranch: "main" });
+		const seed = (n: string) => {
+			const task = repo.createTask(db, {
+				projectId: project!.id,
+				name: n,
+				slug: n,
+				branch: n,
+				baseBranch: "main",
+				worktreePath: `/r/m/.ateam/worktrees/${n}`,
+			});
+			repo.ensureLoop(db, {
+				id: `loop-${n}`,
+				definitionId: `loop-${n}`,
+				scopeKey: null,
+				kind: "user",
+				templateId: "agent-session",
+				name: n,
+				projectId: project!.id,
+				config: { prompt: "p", taskId: task.id },
+				enabled: true,
+			});
+			return task.id;
+		};
+		const moved = seed("moved");
+		const deleted = seed("deleted");
+
+		await d.handle(CH.loopsDelete, ["loop-moved", { archiveTask: true }]);
+		expect(repo.getTask(db, moved)?.archivedAt).toBeNumber();
+		expect(taskUpdated).toEqual([moved]);
+
+		// A plain delete, as the Loops panel's trash button sends it (and as an
+		// RPC carries a missing option: null), leaves the task as it was.
+		await d.handle(CH.loopsDelete, ["loop-deleted", null]);
+		expect(repo.getTask(db, deleted)?.archivedAt ?? null).toBeNull();
+		expect(repo.getLoop(db, "loop-deleted")).toBeUndefined();
+	});
+
 	describe("loop schedules", () => {
 		const update = (input: Record<string, unknown>) =>
 			createDispatcher(makeEngine(createTestDb()).engine).handle(CH.loopsUpdate, [

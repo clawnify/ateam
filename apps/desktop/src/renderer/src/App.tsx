@@ -3088,6 +3088,9 @@ export function App() {
 					}
 					agents={agents}
 					envProtocol={envProtocol}
+					loopTask={
+						editingLoop?.taskId ? allTasks.find((t) => t.id === editingLoop.taskId) : undefined
+					}
 					onInstallAgent={installAgentOn}
 					onCancel={() => setLoopDialog(null)}
 					onSaved={() => {

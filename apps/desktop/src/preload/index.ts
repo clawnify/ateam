@@ -121,7 +121,8 @@ const api: AteamApi = {
 		templates: () => ipcRenderer.invoke(CH.loopsTemplates),
 		create: (input) => ipcRenderer.invoke(CH.loopsCreate, input),
 		update: (input) => ipcRenderer.invoke(CH.loopsUpdate, input),
-		remove: (id) => ipcRenderer.invoke(CH.loopsDelete, id),
+		remove: (id, opts) => ipcRenderer.invoke(CH.loopsDelete, id, opts),
+		state: (id) => ipcRenderer.invoke(CH.loopsState, id),
 		onUpdated: (cb: (loops: LoopDTO[]) => void) => {
 			const handler = (_: unknown, loops: LoopDTO[]) => cb(loops);
 			ipcRenderer.on(CH.evtLoopsUpdated, handler);

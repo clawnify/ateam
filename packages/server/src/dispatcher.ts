@@ -72,7 +72,7 @@ import { GithubIssues } from "./github-issues";
 import { createIssueTask } from "./issue-tasks";
 import { refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
-import { LOOP_TEMPLATES } from "./loops/templates";
+import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
 import type { ClearProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
@@ -972,8 +972,18 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			engine.sendLoopsUpdated();
 			return loops;
 		},
-		[CH.loopsDelete]: (id: string) => {
+		// A loop's notes, read by a move to another environment (readLoopNotes).
+		[CH.loopsState]: (id: string) => readLoopNotes(db, id),
+		// `archiveTask`: a move to another environment. The loop's task stays here
+		// with its worktree, archived, rather than turning into a plain task in
+		// the sidebar that starts its agent again when opened.
+		[CH.loopsDelete]: (id: string, opts?: { archiveTask?: boolean }) => {
+			const archive = opts?.archiveTask ? loopTaskId(db, id) : null;
 			const loops = loopRunner.deleteUserLoop(id);
+			if (archive) {
+				repo.updateTask(db, archive, { archivedAt: Date.now() });
+				engine.sendTaskUpdated(archive);
+			}
 			engine.sendLoopsUpdated();
 			return loops;
 		},
