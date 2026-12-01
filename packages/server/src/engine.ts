@@ -768,7 +768,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			return;
 		// Before anything below can act on this event: the peer messenger
 		// restarts an agent at its Stop, and that restart must resume by id.
-		adoptReportedConversation(db, session, e.sessionId);
+		adoptReportedConversation(db, session, e.sessionId, e.eventType);
 		// The agent moving on means a prompt held for an Ateam client was answered
 		// in its terminal (or abandoned): take that card down. Its own
 		// PermissionRequest notification is not moving on.
