@@ -144,6 +144,7 @@ async function fixture(version = 42, browser = true) {
 			return changed(alias, "forgotten");
 		},
 		set: (on: boolean) => desktop.set(on),
+		setLinked: (alias: string, on: boolean) => desktop.setLinked(alias, on),
 		hold(box: typeof a, on: boolean, alias = box.alias) {
 			if (on) {
 				known.add(alias);
@@ -182,6 +183,31 @@ it("finishes both halves of switch-off across restart even if the boxes never re
 	await hold(a, true);
 	expect(a.store.status(null).devices.some((d) => d.id === onA)).toBe(false);
 	expect(a.store.status(null).devices.map((d) => d.kind)).toEqual(["desktop"]);
+});
+
+it("links the boxes put in Linked on the map, and unpairs one taken out", async () => {
+	const { a, b, setLinked, status, forget } = await fixture();
+	// From off, the first box put in leaves every other box out: nothing links yet.
+	await setLinked(a.alias, true);
+	expect(crossBoxChoice()).toBe(true);
+	expect((await status()).unlinked).toEqual([b.alias]);
+	expect(a.links.status()).toEqual([]);
+	await setLinked(b.alias, true);
+	expect((await status()).unlinked).toEqual([]);
+	const [{ device: onB }] = a.links.status();
+	const [{ device: onA }] = b.links.status();
+	expect(onA).toBeTruthy();
+	expect(onB).toBeTruthy();
+	// Out again: both directions go, with their pairings, and stay out on later passes.
+	await setLinked(b.alias, false);
+	expect((await status()).unlinked).toEqual([b.alias]);
+	for (const box of [a, b]) {
+		expect(box.links.status()).toEqual([]);
+		expect(box.store.status(null).devices.map((d) => d.kind)).toEqual(["desktop"]);
+	}
+	// Forgotten, it leaves the list: added again under that name, it starts linked.
+	await forget(b.alias);
+	expect((await status()).unlinked).toEqual([]);
 });
 
 it("keeps links through a release while enabled, and pairs afresh after off/on while a box is away", async () => {

@@ -139,6 +139,34 @@ describe("the links each box should hold", () => {
 		expect(want.get("beta")).toEqual([]);
 	});
 
+	it("gives a box taken out of Linked no links, and no other box a link to it", () => {
+		const { want } = planLinks({
+			on: true,
+			held: [
+				v30("alpha", "100.64.0.1:8787"),
+				v30("beta", "100.64.0.2:8787"),
+				v30("gamma", "100.64.0.3:8787"),
+			],
+			known: new Set(["alpha", "beta", "gamma"]),
+			current: new Map([["gamma", [link("alpha", "ws://100.64.0.1:8787")]]]),
+			excluded: new Set(["gamma"]),
+		});
+		expect(want.get("alpha")).toEqual([{ name: "beta", url: "ws://100.64.0.2:8787" }]);
+		expect(want.get("beta")).toEqual([{ name: "alpha", url: "ws://100.64.0.1:8787" }]);
+		expect(want.get("gamma")).toEqual([]);
+	});
+
+	it("drops the kept link to a box the Mac isn't holding once it is taken out", () => {
+		const { want } = planLinks({
+			on: true,
+			held: [v30("alpha", "100.64.0.1:8787")],
+			known: new Set(["alpha", "away"]),
+			current: new Map([["alpha", [link("away", "ws://100.64.0.4:8787")]]]),
+			excluded: new Set(["away"]),
+		});
+		expect(want.get("alpha")).toEqual([]);
+	});
+
 	it("never links a box to itself, held under two names", () => {
 		const { want } = planLinks({
 			on: true,

@@ -80,7 +80,9 @@ export function phonePairLinkOf(boxes: PhoneBox[]): { link: string | null; unrea
 /**
  * The links each held box should have. With cross-box on: one to every other held
  * box the others can reach, by its alias, and every link it has now to a box the
- * Mac isn't holding but still knows. Off: none. Plus why a box is left out.
+ * Mac isn't holding but still knows. Off: none. A box left out of Linked
+ * (`excluded`, client.unlinked) has none and is no other box's link. Plus why a
+ * box is left out.
  */
 export function planLinks(input: {
 	on: boolean;
@@ -89,7 +91,10 @@ export function planLinks(input: {
 	known: ReadonlySet<string>;
 	/** Each held box's links now (absent: it couldn't say). */
 	current: ReadonlyMap<string, BoxLinkDTO[]>;
+	/** Boxes the user took out of Linked on the Settings → Boxes map. */
+	excluded?: ReadonlySet<string>;
 }): { want: Map<string, { name: string; url: string }[]>; problems: Map<string, string> } {
+	const excluded = input.excluded ?? new Set<string>();
 	const want = new Map<string, { name: string; url: string }[]>();
 	const problems = new Map<string, string>();
 	const able: CrossBoxBox[] = [];
@@ -105,7 +110,7 @@ export function planLinks(input: {
 	}
 	const heldNames = new Set(input.held.map((b) => b.alias));
 	for (const b of able) {
-		if (!input.on) {
+		if (!input.on || excluded.has(b.alias)) {
 			want.set(b.alias, []);
 			continue;
 		}
@@ -116,11 +121,12 @@ export function planLinks(input: {
 		};
 		for (const other of able) {
 			const url = urlOf.get(other.alias);
-			if (other.alias !== b.alias && url) add(other.alias, url);
+			if (other.alias !== b.alias && url && !excluded.has(other.alias)) add(other.alias, url);
 		}
 		// A box the Mac isn't holding right now: the link stays while it is known.
 		for (const l of input.current.get(b.alias) ?? [])
-			if (!heldNames.has(l.name) && input.known.has(l.name)) add(l.name, l.url);
+			if (!heldNames.has(l.name) && input.known.has(l.name) && !excluded.has(l.name))
+				add(l.name, l.url);
 		want.set(b.alias, links);
 	}
 	return { want, problems };

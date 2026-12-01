@@ -315,8 +315,10 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
 
 #### Use the Chrome profile on your Mac
 
-In **Settings → Boxes**, enable **This Mac and your boxes reach each other**.
-Under **Shared browser**, choose **This Mac** for the paired box.
+In the **Settings → Boxes** map, link **This Mac** and the paired box (drag a tile into
+**Workers**, or choose **Link it** under **Leads** for the machine the Lead runs on). Then drag the box's dot onto **This Mac →
+Chrome** under **Shared browsers**, or choose **Use This Mac's Chrome** in the box's
+**···** menu.
 This requires an updated box engine and the session-scoped endpoint in the
 Mac's TaskWindow daemon and Chrome extension. Open Chrome with TaskWindow
 connected to the profile you want to use.
@@ -333,18 +335,18 @@ exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
 hour passes. Changing the connected Chrome profile requires fresh approval. A
 cancelled request waiting for approval is discarded. A browser action already
 sent to Chrome can finish. Waking the
-Mac requires a fresh approval. Select **Use own browser** to turn off the route
-for that box. Lead fallback still takes messages while the Mac sleeps.
+Mac requires a fresh approval. Drag the box's wire off, or choose **Use its own
+Chrome** in its **···** menu, to turn off the route for that box. Lead fallback still takes messages while the Mac sleeps.
 
 #### Share Chrome hosted on a box
 
 To use one signed-in Chrome from several boxes, install the browser on the box
 that will host it. This can be a different machine from the Lead. Make the host
-and the box running tasks private, then enable **Settings → Boxes → Boxes reach
-each other**. Under **Shared browser**, choose the host and **Browser** for each
-box you trust with that Chrome profile’s signed-in accounts. **Browser and
-computer** also grants whole-desktop control. One agent at a time can control
-the desktop. Choose **Use own browser** to stop sharing with that box. If the
+and the box running tasks private, then link both on the **Settings → Boxes** map.
+Under **Shared browsers**, drag the dot of each box you trust with that Chrome
+profile’s signed-in accounts onto the host's **Chrome**. **Chrome and desktop** also
+grants whole-desktop control. One agent at a time can control the desktop. Drag the
+wire off, or choose **Use its own Chrome**, to stop sharing with that box. If the
 host is offline, Settings shows its pending revocation until this Mac reconnects
 to the original host and confirms it.
 
@@ -363,12 +365,13 @@ the box running the task, open a URL reachable from the host. Screenshots saved 
 land on the host. Open the task’s Browser panel from a desktop or phone connected
 to that host to watch or take over.
 
-To stop sharing, select **Use own browser** for that box. If the box is offline,
+To stop sharing, drag that box's wire off, or choose **Use its own Chrome** in its
+**···** menu. If the box is offline,
 open **Access** on the host and revoke its browser or computer grant. That takes
 effect on the next call, including from tasks that already have tabs. After the
 last grant is revoked, the host follows its configured idle sleep setting again.
-Turning off **Boxes reach each other** also revokes the browser grants set up
-from that Mac. An unreachable host may still accept requests until the Mac can
+Taking a box out of Linked (dragging it to **Not linked**) also revokes the browser
+grants it shares or uses. An unreachable host may still accept requests until the Mac can
 deliver the revocation. Settings lists those hosts, and the Mac retries after a
 reconnect or app restart.
 
@@ -535,11 +538,12 @@ box, and a voice call with that Lead from the desktop needs a **v32** box: durin
 the Lead's messages and answers to tasks wait for your tap, and an older box would send
 them unasked, so the call button stays off until the box is updated.
 
-To keep your laptop as the main Lead and use a fallback while it sleeps, open
-**Settings → Boxes** on the Mac. Turn on **This Mac and your boxes reach each other**,
-then choose **Use as fallback and share main history** on a connected box that supports shared Lead roles.
-For two box-hosted Leads, turn on **Boxes reach each other**, choose **Run the Lead
-here** on the main box, then choose the fallback on the other box.
+To keep your laptop as the main Lead and use a fallback while it sleeps, open the
+**Settings → Boxes** map on the Mac. With **This Mac** in **Leads**, drag a linked,
+connected box that supports shared Lead roles into **Leads**: it becomes the fallback
+and shares the main history. For two box-hosted Leads, link both boxes, drag the
+**LEAD** badge onto the main box, then drag the other box into **Leads**. Drag the
+fallback back down to **Workers** to remove it.
 
 With the main machine awake, Ateam Go opens its conversation. If the phone reaches
 it through the fallback, you can read the main history. Send messages, attach files,
@@ -634,8 +638,18 @@ the Mac in its encrypted store, the phone in its Keychain.
 
 ### Let boxes reach each other (v30)
 
-With two boxes or more, **Settings → Boxes → Boxes reach each other → Turn on** links
-every box this Mac holds to every other one:
+**Settings → Boxes** opens on a map of your machines: a **Workspace** frame holds
+**Boxes** and, beside it, **Shared browsers**. **Boxes** shows each machine as a tile, coloured by state (green connected, amber connecting, red not
+connected, blue asleep), in three groups:
+
+- **Leads:** the machine your Lead chat runs on (**LEAD**) and its fallback
+  (**FALLBACK**). Drag the **LEAD** badge onto another machine to move the Lead.
+- **Workers:** every other linked machine. Leads see and message them, and they reach
+  each other.
+- **Not linked:** machines left out. Drag a tile into **Workers** to link it, and back
+  out to unlink it. Each tile's **···** menu does the same without dragging.
+
+Every box in **Leads** or **Workers** is linked to every other one:
 
 - **Agents on one box reach the tasks on the others.** `list_peers` lists them too, each
   with the box it is on, and `send_message` to one of them goes across. The agent there
@@ -652,8 +666,9 @@ every box this Mac holds to every other one:
   Both boxes must support browser sharing for the host to appear in Settings.
   Terminal and git RPCs remain restricted to full clients.
 - **Each link is a pairing** of kind "box" on the box it reaches, listed under
-  **Access** there. Unpair it to cut that link; turning this off and on again sets it up
-  anew. The Mac sets the pairings up, since it holds every box: it asks the box being
+  **Access** there. Dragging a box to **Not linked** takes its links down and revokes
+  their pairings, and it stays out until you drag it back. A box added later starts
+  linked. The Mac sets the pairings up, since it holds every box: it asks the box being
   reached for a one-time code and hands it to the other box, which redeems it itself, so
   the token never comes through the Mac. An open box takes a link as it takes any
   device, and once you make it private, the Mac pairs the links to it.
@@ -668,12 +683,13 @@ every box this Mac holds to every other one:
   Tailscale runs in userspace mode (boxd again) can't dial the tailnet itself, so its
   links go through `tailscale nc`. If your tailnet policy limits which devices reach
   which, let the boxes reach each other on that port.
-- **Your Mac's own tasks** aren't part of this switch: see the next section.
+- **Your Mac's own tasks** join when **This Mac** is in **Leads** or **Workers**: see the
+  next section.
 
-Turning the switch off removes outgoing links and revokes their pairings as each box
-reconnects to this Mac. Cleanup survives a desktop restart, and the two boxes can
+Taking a box out removes its links and revokes their pairings as each box reconnects to
+this Mac. Cleanup survives a desktop restart, and the two boxes can
 reconnect at different times. If an earlier desktop left links configured with the
-switch already off, choose **Remove remaining links** in **Settings → Boxes** when
+box links turned off, choose **Remove remaining links** in **Settings → Boxes** when
 the box is connected. This also handles links the Mac had never observed and
 unpaired links on older boxes. Updated boxes identify each stored link, so a
 replacement at the same address keeps its own configuration.
@@ -685,8 +701,8 @@ The box keeps its links in `~/.ateam/links.json`, readable by you alone.
 ### Let this Mac and your boxes reach each other (v40)
 
 A box can't dial your Mac: it sleeps, it has no port open, and a tailnet policy may let
-no box reach it. So the Mac joins from its own side. **Settings → Boxes → This Mac and
-your boxes reach each other → Turn on**, and on each connection the Mac already holds,
+no box reach it. So the Mac joins from its own side. Link **This Mac** on the
+**Settings → Boxes** map, and on each connection the Mac already holds to a linked box,
 the box calls back down that same connection:
 
 - **Agents on this Mac reach the tasks on your boxes,** and agents on a box reach the
@@ -706,8 +722,8 @@ the box calls back down that same connection:
   wakes it is taken back by itself.
 - **What a box needs:** v40. An older box is left out of both directions until it is
   updated. No network port and no tailnet rule is needed: it works over SSH too.
-- It is a switch of its own, off until you turn it on, and separate from the one above:
-  with one box and a Mac, this is the one you want.
+- **This Mac** starts unlinked, so nothing is shared until you link it: when the Lead
+  runs on it, choose **Link it** under **Leads**; otherwise drag its tile into **Workers**.
 
 Not part of it: this Mac's tasks don't show as rows in Ateam Go, which reads each box's
 own board.

@@ -3619,6 +3619,461 @@ input {
 	flex: 1;
 	color: var(--text);
 }
+/* Settings → Boxes map (MachineMap.tsx): a Linked frame and a Not linked shelf of
+   machine cards, a Shared browsers column, and wires from a box to the browser it uses. */
+.mmap-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.mmap-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 20px;
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.mmap-legend > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+}
+.mmap-lg-wire {
+	width: 24px;
+	height: 0;
+	border-top: 1.5px dashed var(--diagram-line);
+}
+.mmap-legend > .mmap-lg-tones {
+	gap: 3px;
+}
+.mmap-lg-tones svg:last-of-type {
+	margin-right: 4px;
+}
+.mmap-refuse {
+	font-size: 12px;
+	color: var(--text);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.mmap {
+	position: relative;
+	display: grid;
+	/* The gap matches the Workspace's padding; the frames' own padding leaves the
+	   wires room between a box's dot and a browser's. */
+	grid-template-columns: minmax(0, 1.2fr) var(--mmap-pad) minmax(0, 0.8fr);
+	align-items: start;
+}
+.mmap.stacked {
+	grid-template-columns: minmax(0, 1fr);
+}
+.mmap.stacked .mmap-gutter {
+	display: none;
+}
+.mmap.stacked .mmap-browsers {
+	margin-top: var(--mmap-top);
+}
+.mmap-browsers > .mmap-tag + .mmap-host {
+	margin-top: 0;
+}
+.mmap-wires {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	overflow: visible;
+	z-index: 2;
+}
+.mmap-wire {
+	fill: none;
+	stroke: var(--diagram-line);
+	stroke-width: 1.5;
+	stroke-dasharray: 4 4;
+}
+.mmap-wire.temp {
+	stroke: var(--text);
+	stroke-dasharray: 5 5;
+}
+.mmap-arrow {
+	fill: var(--diagram-line);
+}
+.mmap-wrap {
+	/* One spacing for the whole map: inside every labeled group, between groups, and
+	   between Boxes and Shared browsers. The top leaves room for the group's label. */
+	--mmap-pad: 20px;
+	--mmap-top: 32px;
+}
+.mmap-workspace {
+	position: relative;
+	margin-top: 12px;
+	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	border: 1px dashed var(--border-hover);
+	border-radius: 16px;
+}
+.mmap-boxes,
+.mmap-browsers {
+	position: relative;
+	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	border: 1px dashed var(--diagram-border);
+	border-radius: 14px;
+}
+.mmap-zone {
+	position: relative;
+	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	border-radius: 12px;
+	transition:
+		border-color 0.15s,
+		background 0.15s;
+}
+.mmap-zone.leads,
+.mmap-zone.workers {
+	border: 1px dashed var(--diagram-line);
+}
+.mmap-zone.shelf {
+	margin-top: var(--mmap-top);
+	border: 1px dashed var(--border-hover);
+}
+/* Leads see and message Workers: one dashed connector between the two groups. */
+.mmap-flow {
+	position: relative;
+	height: 40px;
+	margin-left: 44px;
+	border-left: 1.5px dashed var(--diagram-line);
+}
+.mmap-flow::after {
+	content: "";
+	position: absolute;
+	bottom: -1px;
+	left: -6px;
+	border: 5px solid transparent;
+	border-top: 6px solid var(--diagram-line);
+	border-bottom: 0;
+}
+.mmap-flow span {
+	position: absolute;
+	top: 50%;
+	left: 10px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	transform: translateY(-50%);
+	font-size: 12px;
+	color: var(--text-dim);
+	white-space: nowrap;
+}
+.mmap-flow.off {
+	border-left-color: var(--border-hover);
+}
+.mmap-flow.off::after {
+	border-top-color: var(--border-hover);
+}
+.mmap-zone.over {
+	border-color: var(--text);
+	background: rgb(var(--ink) / 0.03);
+}
+.mmap-tag {
+	position: absolute;
+	top: -10px;
+	left: var(--mmap-pad);
+	max-width: calc(100% - 2 * var(--mmap-pad));
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-right: 6px;
+	background: var(--bg);
+	pointer-events: none;
+}
+.mmap-tag b {
+	flex: none;
+	padding: 1px 7px;
+	border: 1px solid var(--diagram-border);
+	border-radius: 5px;
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--text);
+}
+.mmap-zone.shelf .mmap-tag b {
+	border-color: var(--border-hover);
+	color: var(--text-dim);
+}
+.mmap-tag span {
+	font-size: 12px;
+	color: var(--text-dim);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* Square tiles, as Dawnguard draws a node. */
+.mmap-tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+	gap: 14px;
+}
+.mmap-slot {
+	display: grid;
+	place-items: center;
+	min-height: 118px;
+	padding: 12px;
+	border: 1px dashed var(--border-hover);
+	border-radius: 8px;
+	font-size: 12px;
+	color: var(--text-faint);
+	text-align: center;
+}
+.mmap-empty {
+	grid-column: 1 / -1;
+	padding: 12px 4px;
+	font-size: 12px;
+	color: var(--text-faint);
+	text-align: center;
+}
+.mmap-card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 118px;
+	min-width: 0;
+	padding: 10px 12px 11px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+.mmap-card:hover {
+	border-color: var(--border-hover);
+}
+.mmap-card.asleep {
+	background: var(--bg);
+}
+.mmap-card.lifted {
+	opacity: 0.35;
+}
+.mmap-card.ghost {
+	position: fixed;
+	z-index: 1000;
+	pointer-events: none;
+	border-color: var(--border-focus);
+	box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+	opacity: 0.95;
+}
+.mmap-r1 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.mmap-foot {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin-top: auto;
+	min-width: 0;
+}
+.mmap-icon {
+	flex: none;
+	color: var(--text-dim);
+}
+/* The machine's own icon carries its state: green connected, amber connecting,
+   red not connected, blue asleep. */
+.mmap-state {
+	flex: none;
+}
+.mmap-state.on {
+	color: var(--green);
+}
+.mmap-state.busy {
+	color: var(--amber);
+}
+.mmap-state.off {
+	color: var(--red);
+}
+.mmap-state.asleep {
+	color: var(--blue);
+}
+.mmap-name {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: ui-monospace, Menlo, monospace;
+	font-size: 13px;
+	color: var(--text);
+}
+.mmap-card.asleep .mmap-name {
+	color: var(--text-dim);
+}
+.mmap-grow {
+	flex: 1;
+}
+.mmap-lead {
+	flex: none;
+	padding: 1px 7px;
+	border-radius: 4px;
+	background: var(--primary);
+	color: var(--primary-fg);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	cursor: grab;
+	touch-action: none;
+}
+.mmap-lead.static,
+.mmap-fallback.static {
+	cursor: default;
+	margin: 0 4px;
+}
+.mmap-fallback {
+	flex: none;
+	padding: 0 6px;
+	border: 1px solid var(--text-dim);
+	border-radius: 4px;
+	color: var(--text);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+}
+.mmap-lead.ghost {
+	position: fixed;
+	z-index: 1000;
+	pointer-events: none;
+}
+.mmap-badge {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 17px;
+	height: 17px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--red) 18%, transparent);
+	color: var(--red);
+	font-size: 11px;
+	font-weight: 700;
+}
+.mmap-more {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--text-dim);
+	cursor: pointer;
+}
+.mmap-more:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+.mmap-more:focus-visible {
+	outline: 1px solid var(--text);
+}
+.mmap-meta,
+.mmap-problem {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.mmap-meta.faint {
+	color: var(--text-faint);
+}
+.mmap-failed {
+	color: var(--red);
+}
+.mmap-problem {
+	color: var(--red);
+}
+.mmap-port,
+.mmap-in {
+	position: absolute;
+	top: 50%;
+	width: 14px;
+	height: 14px;
+	margin-top: -7px;
+	border: 2px solid var(--text-faint);
+	border-radius: 50%;
+	background: var(--bg-elev);
+}
+.mmap-port {
+	right: -8px;
+	z-index: 3;
+	cursor: crosshair;
+	touch-action: none;
+}
+.mmap-port::after {
+	content: "";
+	position: absolute;
+	inset: -9px;
+}
+.mmap-port:hover {
+	border-color: var(--text);
+}
+.mmap-port.on {
+	border-color: var(--diagram-line);
+	background: var(--diagram-line);
+}
+.mmap-host {
+	position: relative;
+	margin-top: 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev);
+}
+.mmap-hhead {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.mmap-offer {
+	position: relative;
+	display: flex;
+	gap: 8px;
+	padding: 8px 12px 9px 18px;
+	border-top: 1px solid var(--border);
+}
+.mmap-hhead + .mmap-offer {
+	border-top: none;
+}
+.mmap-offer .mmap-icon {
+	margin-top: 2px;
+}
+.mmap-in {
+	left: -8px;
+}
+.mmap-offer.used .mmap-in {
+	border-color: var(--diagram-line);
+	background: var(--diagram-line);
+}
+.mmap-offer.hot:hover {
+	background: var(--bg-hover);
+}
+.mmap-offer.hot:hover .mmap-in {
+	border-color: var(--text);
+}
+.mmap-offer-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	font-size: 13px;
+	color: var(--text);
+}
+.mmap-offer-text small {
+	font-size: 12px;
+	color: var(--text-dim);
+}
 .box-pair {
 	display: flex;
 	gap: 14px;
@@ -3698,7 +4153,31 @@ input {
 }
 .settings-section {
 	max-width: 760px;
-	margin-bottom: 28px;
+	margin: 0 auto 28px;
+}
+/* Boxes takes the whole width, its heading lined up with the map; the other sections
+   stay in a centered column. */
+.settings-section.wide {
+	display: flex;
+	flex-direction: column;
+	max-width: none;
+	min-height: 100%;
+	margin-bottom: 0;
+}
+/* The map's Workspace grows into the height the section has free. */
+.settings-section.wide > .boxes-settings,
+.boxes-settings > .mmap-wrap,
+.mmap-workspace {
+	flex: 1;
+}
+.mmap-wrap,
+.mmap-workspace {
+	display: flex;
+	flex-direction: column;
+}
+.mmap-workspace > .mmap {
+	flex: 1;
+	align-items: stretch;
 }
 .settings-section h3 {
 	margin: 0 0 8px;

@@ -62,6 +62,8 @@ export function startCrossBox(
 
 	const known = async (): Promise<Set<string>> =>
 		new Set((await host.list()).filter((c) => c.known).map((c) => c.alias));
+	/** Boxes taken out of Linked on the Settings → Boxes map. */
+	const excluded = () => new Set(readSettings().settings.client.unlinked ?? []);
 
 	const currentLinks = async (boxes: HeldBox[]) => {
 		const current = new Map<string, BoxLinkDTO[]>();
@@ -210,7 +212,13 @@ export function startCrossBox(
 			grants.disable();
 		} else if (grants.list().length) {
 			const remembered = await known();
-			grants.disable((g) => !remembered.has(g.host) || (!!g.worker && !remembered.has(g.worker)));
+			const out = excluded();
+			grants.disable(
+				(g) =>
+					!remembered.has(g.host) ||
+					out.has(g.host) ||
+					(!!g.worker && (!remembered.has(g.worker) || out.has(g.worker))),
+			);
 		}
 		await flushGrants(boxes);
 		const pending = cleanup.pending();
@@ -223,7 +231,13 @@ export function startCrossBox(
 			const at = linkUrlOf(b);
 			if ("url" in at) boxOfUrl.set(at.url, b);
 		}
-		const { want } = planLinks({ on: true, held: boxes, known: await known(), current });
+		const { want } = planLinks({
+			on: true,
+			held: boxes,
+			known: await known(),
+			current,
+			excluded: excluded(),
+		});
 		for (const box of boxes) {
 			const now = current.get(box.alias);
 			const next = want.get(box.alias);
@@ -301,7 +315,8 @@ export function startCrossBox(
 		const on = crossBoxChoice() === true;
 		const boxes = held();
 		const current = await currentLinks(boxes);
-		const { problems } = planLinks({ on, held: boxes, known: new Set(), current });
+		const out = excluded();
+		const { problems } = planLinks({ on, held: boxes, known: new Set(), current, excluded: out });
 		const pending = cleanup.pending();
 		const waiting = new Set<string>();
 		for (const row of pending) {
@@ -310,6 +325,7 @@ export function startCrossBox(
 		}
 		return {
 			on,
+			unlinked: [...out],
 			pending: pending.length,
 			waiting: [...waiting],
 			pendingBrowserHosts: [
@@ -365,6 +381,55 @@ export function startCrossBox(
 		});
 		return applied.then(status);
 	}
+	/**
+	 * Put a box in Linked or take it out (the Settings → Boxes map). Out, its links
+	 * and the other boxes' links to it go, with their pairings and any browser it
+	 * shares or uses. The first change from the map turns cross-box on and leaves
+	 * out every box the map showed outside Linked, so no other box changes.
+	 */
+	function setLinked(alias: string, linked: boolean): Promise<CrossBoxStatusDTO> {
+		const applied = enqueue(async () => {
+			const client = readSettings().settings.client;
+			const pair = client.leadPair;
+			if (!linked && pair && !pair.mac && (pair.main === alias || pair.fallback === alias))
+				throw new Error("Remove the Lead fallback before unlinking one of the two Lead boxes.");
+			const choice = crossBoxChoice();
+			let out = new Set(client.unlinked ?? []);
+			if (choice !== true) {
+				// Off, the map shows every box outside Linked, unless this Mac's link
+				// is on: then the boxes not left out are linked with it, and stay in.
+				if (!client.macLink) out = await known();
+				if (choice === false) {
+					cleanup.disable();
+					grants.disable();
+				}
+			}
+			if (linked) out.delete(alias);
+			else {
+				out.add(alias);
+				grants.disable((g) => g.host === alias || g.worker === alias);
+			}
+			updateSettings({ client: { crossBox: true, unlinked: [...out] } });
+			await reconcile();
+		});
+		return applied.then(status);
+	}
+
+	/** This Mac is about to join Linked from the map while nothing is linked: every
+	 *  box stays out, as the map shows it, instead of the Mac linking with them all. */
+	function holdBoxesOut(): Promise<void> {
+		return enqueue(async () => {
+			const choice = crossBoxChoice();
+			if (choice === true || readSettings().settings.client.macLink) return;
+			if (choice === false) {
+				cleanup.disable();
+				grants.disable();
+			}
+			updateSettings({ client: { crossBox: true, unlinked: [...(await known())] } });
+			await reconcile();
+		});
+	}
+
 	function setBrowser(worker: string, owner: string, access: BrowserAccess | null) {
 		return enqueue(async () => {
 			if (access && crossBoxChoice() !== true) throw new Error("Turn on box links before sharing.");
@@ -435,6 +500,10 @@ export function startCrossBox(
 		if (change === "forgotten")
 			return enqueue(async () => {
 				grants.disable((g) => g.host === alias || g.worker === alias);
+				// A box added again under the same name starts linked, like any new box.
+				const out = readSettings().settings.client.unlinked ?? [];
+				if (out.includes(alias))
+					updateSettings({ client: { unlinked: out.filter((a) => a !== alias) } });
 				await reconcile();
 			});
 		if (change !== "released") return kick();
@@ -449,6 +518,8 @@ export function startCrossBox(
 
 	return {
 		set,
+		setLinked,
+		holdBoxesOut,
 		setBrowser,
 		revokeBrowser,
 		status,

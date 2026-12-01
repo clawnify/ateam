@@ -912,6 +912,12 @@ export interface ClientSettings {
 	 * Off until the user turns it on in Settings → Boxes.
 	 */
 	macLink: boolean;
+	/**
+	 * Boxes left out of Linked on the Settings → Boxes map, by alias: no links to
+	 * the other boxes or to this Mac while `crossBox` and `macLink` are on. A box
+	 * not listed joins, so a new box is linked as before. Read by the desktop alone.
+	 */
+	unlinked?: string[];
 }
 export type ThemeId = "dark" | "light" | "classic";
 

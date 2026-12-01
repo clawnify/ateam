@@ -235,6 +235,7 @@ const host: AteamHost = {
 	},
 	macLinkStatus: () => ipcRenderer.invoke(HOST_CH.macLinkStatus),
 	macLinkSet: (on) => ipcRenderer.invoke(HOST_CH.macLinkSet, on),
+	linkedSet: (member, linked) => ipcRenderer.invoke(HOST_CH.linkedSet, member, linked),
 	provision: (alias, input) => ipcRenderer.invoke(HOST_CH.provision, alias, input),
 	install: (dest, opts) => ipcRenderer.invoke(HOST_CH.install, dest, opts),
 	createBox: (spec) => ipcRenderer.invoke(HOST_CH.createBox, spec),
