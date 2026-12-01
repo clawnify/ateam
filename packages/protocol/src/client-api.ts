@@ -286,7 +286,8 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			templates: () => call<LoopTemplateDTO[]>(CH.loopsTemplates),
 			create: (input: CreateLoopInput) => call<LoopDTO[]>(CH.loopsCreate, [input]),
 			update: (input: UpdateLoopInput) => call<LoopDTO[]>(CH.loopsUpdate, [input]),
-			remove: (id) => call<LoopDTO[]>(CH.loopsDelete, [id]),
+			remove: (id, opts) => call<LoopDTO[]>(CH.loopsDelete, opts ? [id, opts] : [id]),
+			state: (id) => call<string | null>(CH.loopsState, [id]),
 			onUpdated: (cb) => rpc.on("loopsUpdated", (p) => cb(p as LoopDTO[])),
 		},
 		pty: {

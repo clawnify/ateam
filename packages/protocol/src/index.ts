@@ -195,7 +195,14 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // desktop alone.
 // v41: model effort discovery and per-launch overrides for tasks and loops.
 // v42: installation and stored link IDs, and conditional links:remove.
-export const PROTOCOL_VERSION = 42;
+// v43: a loop moves to another environment with its notes. loops:state reads a
+// loop's `.ateam/loop-state.md`, and a loop created with `config.movedNotes`
+// writes them into its new task's worktree on its first run. loops:delete takes
+// `{ archiveTask }`, which archives the task the loop leaves behind. A v42 box
+// answers the read "Unknown method", stores the key without writing it and
+// ignores the option, so a move to or from one leaves the notes behind and, from
+// one, its task in the sidebar; the dialog says so (FEATURE_MIN_VERSION.loopMoves).
+export const PROTOCOL_VERSION = 43;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -467,6 +474,10 @@ export const FEATURE_MIN_VERSION = {
 	 *  a Mac task that reached it would get no answer back. */
 	macLink: 40,
 	agentEffort: 41,
+	/** v43 added loops:state, `config.movedNotes` and loops:delete's `archiveTask`.
+	 *  Moving a loop to or from an older box leaves its notes behind (and, from
+	 *  one, its task unarchived), so the loop dialog says so first. */
+	loopMoves: 43,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;
@@ -1173,8 +1184,9 @@ export interface CreateLoopInput {
  * Input for editing an existing user loop in place. Only the given fields
  * change; `config` is merged over the stored config (so runtime keys like
  * lastTaskId survive). The loop's project — and with it its environment — is
- * fixed at creation: moving engines means delete + recreate. No projectId here
- * also keeps the aggregate routing this call by the loop's own id.
+ * fixed on its engine: moving engines is a create on the target plus a delete
+ * here (the desktop's moveLoop). No projectId here also keeps the aggregate
+ * routing this call by the loop's own id.
  */
 export interface UpdateLoopInput {
 	id: string;
@@ -1765,7 +1777,10 @@ export interface AteamApi {
 		templates(): Promise<LoopTemplateDTO[]>;
 		create(input: CreateLoopInput): Promise<LoopDTO[]>;
 		update(input: UpdateLoopInput): Promise<LoopDTO[]>;
-		remove(id: string): Promise<LoopDTO[]>;
+		/** `archiveTask` (v43) also archives the loop's task: a move leaves it behind. */
+		remove(id: string, opts?: { archiveTask?: boolean }): Promise<LoopDTO[]>;
+		/** The loop's notes (its `.ateam/loop-state.md`), or null. Needs v43. */
+		state(id: string): Promise<string | null>;
 		onUpdated(cb: (loops: LoopDTO[]) => void): () => void;
 	};
 	pty: {

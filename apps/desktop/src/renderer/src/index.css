@@ -2921,7 +2921,7 @@ input {
 	opacity: 0.5;
 }
 /* The loop form borrows the composer's foot pills (agent, environment, Auto);
-   the interval and a fixed-at-creation environment are the loop-specific two. */
+   the interval is the loop-specific one. */
 .comp-every {
 	display: inline-flex;
 	align-items: center;
@@ -2956,19 +2956,21 @@ input {
 	-webkit-appearance: none;
 	margin: 0;
 }
-.comp-env-fixed {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 13px;
-	color: var(--text-dim);
-	padding: 4px 6px;
-	/* Locked, not disabled: the house idiom for "fixed at creation" is a dimmed
-	   pill (dashed means clickable-but-not-real, see .sess-tab.restorable). */
-	opacity: 0.65;
-}
 .loop-form .comp-prompt {
 	width: 100%;
+}
+/* What saving an environment change does, in the follow-up hint's voice. */
+.loop-move-note {
+	font-size: 11px;
+	color: var(--text-dim);
+}
+/* A run still going on the machine the loop leaves: worth a second look. */
+.loop-move-warn {
+	display: flex;
+	align-items: baseline;
+	gap: 5px;
+	margin-top: 6px;
+	color: var(--text);
 }
 /* The loop form's foot holds more than the composer's (a schedule, a time, a
    project pill under All projects, Cancel), so it wraps rather than push the

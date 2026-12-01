@@ -1,11 +1,15 @@
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AteamDb } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
 import type { Effort } from "@ateam/protocol";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
 import { LoopRunner, nextCronRun } from "../src/loops/runner";
+import { readLoopNotes } from "../src/loops/templates";
 import type { LoopDefinition } from "../src/loops/types";
 
 function createTestDb(): AteamDb {
@@ -41,6 +45,8 @@ interface SessionLog {
 	 *  CLI is missing from the machine (see spawnAgentInTask). */
 	failSpawn: boolean;
 	liveTasks: Set<string>;
+	/** Where created tasks get a real worktree folder; unset, the path is only a name. */
+	worktreeRoot?: string;
 }
 
 function makeLog(): SessionLog {
@@ -69,13 +75,17 @@ function makeRunner(
 			createTask: async (input) => {
 				if (log.failNames.has(input.name)) throw new Error(`branch exists: ${input.name}`);
 				log.created.push(input);
+				const worktreePath = log.worktreeRoot
+					? join(log.worktreeRoot, `loop-t-${log.created.length}`)
+					: `/tmp/loop-t-${log.created.length}`;
+				if (log.worktreeRoot) mkdirSync(worktreePath, { recursive: true });
 				const task = repo.createTask(db, {
 					projectId: input.projectId,
 					name: input.name,
 					slug: `t-${log.created.length}`,
 					branch: `loop/t-${log.created.length}`,
 					baseBranch: "main",
-					worktreePath: `/tmp/loop-t-${log.created.length}`,
+					worktreePath,
 				});
 				return { taskId: task.id };
 			},
@@ -672,6 +682,103 @@ describe("LoopRunner", () => {
 			const taskId = repo.getLoop(db, id)?.config?.taskId as string;
 			expect(repo.getTask(db, taskId)?.description).toBe("update deps");
 			runner.stop();
+		});
+
+		describe("notes moved from another environment", () => {
+			const NOTES = "Run 4 published the draft. Next: the index page.";
+			const roots: string[] = [];
+			const withWorktrees = () => {
+				const worktreeRoot = mkdtempSync(join(tmpdir(), "loop-notes-"));
+				roots.push(worktreeRoot);
+				return { ...makeLog(), worktreeRoot };
+			};
+			afterEach(() => {
+				for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+			});
+			function movedLoop(runner: LoopRunner, projectId: string): string {
+				return runner
+					.createUserLoop({
+						templateId: "agent-session",
+						name: "Docs digest",
+						projectId,
+						config: { prompt: "write the digest", agentId: "claude", movedNotes: NOTES },
+					})
+					.find((l) => l.kind === "user")?.id as string;
+			}
+
+			it("are written into the new task before its first agent starts, then dropped", async () => {
+				const projectId = seedProject();
+				const log = withWorktrees();
+				const runner = makeRunner(log);
+				runner.start();
+				const id = movedLoop(runner, projectId);
+				// Not run yet: the notes it brought are the notes it has.
+				expect(readLoopNotes(db, id)).toBe(NOTES);
+
+				await runner.runNow(id);
+				const file = join(log.worktreeRoot, "loop-t-1", ".ateam", "loop-state.md");
+				expect(readFileSync(file, "utf8")).toBe(NOTES);
+				expect(log.spawned[0]?.prompt).toContain(file);
+				// They live in the worktree now, so the config no longer carries them.
+				expect(repo.getLoop(db, id)?.config?.movedNotes).toBeUndefined();
+				expect(repo.getLoop(db, id)?.config?.taskId).toBeString();
+
+				// A run rewrites the file; a read for the next move sees what it wrote.
+				writeFileSync(file, "Run 5: index page done.");
+				expect(readLoopNotes(db, id)).toBe("Run 5: index page done.");
+				runner.stop();
+			});
+
+			it("never overwrite notes already in the worktree", async () => {
+				const projectId = seedProject();
+				const log = withWorktrees();
+				const file = join(log.worktreeRoot, "loop-t-1", ".ateam", "loop-state.md");
+				mkdirSync(join(log.worktreeRoot, "loop-t-1", ".ateam"), { recursive: true });
+				writeFileSync(file, "written here");
+				const runner = makeRunner(log);
+				runner.start();
+				await runner.runNow(movedLoop(runner, projectId));
+				expect(readFileSync(file, "utf8")).toBe("written here");
+				runner.stop();
+			});
+
+			it("a failed write costs that run, not another task, and the next run writes them", async () => {
+				const projectId = seedProject();
+				const log = withWorktrees();
+				// A FILE where the notes folder goes: the write fails as a full disk would.
+				mkdirSync(join(log.worktreeRoot, "loop-t-1"), { recursive: true });
+				writeFileSync(join(log.worktreeRoot, "loop-t-1", ".ateam"), "");
+				const runner = makeRunner(log);
+				runner.start();
+				const id = movedLoop(runner, projectId);
+				await runner.runNow(id);
+				expect(runner.describe().find((l) => l.id === id)?.lastStatus).toBe("error");
+				expect(repo.getLoop(db, id)?.config?.movedNotes).toBe(NOTES);
+				expect(repo.getLoop(db, id)?.config?.taskId).toBeString();
+
+				rmSync(join(log.worktreeRoot, "loop-t-1", ".ateam"));
+				await runner.runNow(id);
+				expect(log.created).toHaveLength(1);
+				const file = join(log.worktreeRoot, "loop-t-1", ".ateam", "loop-state.md");
+				expect(readFileSync(file, "utf8")).toBe(NOTES);
+				expect(repo.getLoop(db, id)?.config?.movedNotes).toBeUndefined();
+				runner.stop();
+			});
+
+			it("a loop with no notes reads as none, and its first run writes no file", async () => {
+				const projectId = seedProject();
+				const log = withWorktrees();
+				const runner = makeRunner(log);
+				runner.start();
+				const id = seedLoop(runner, projectId);
+				expect(readLoopNotes(db, id)).toBeNull();
+				await runner.runNow(id);
+				expect(existsSync(join(log.worktreeRoot, "loop-t-1", ".ateam", "loop-state.md"))).toBe(
+					false,
+				);
+				expect(readLoopNotes(db, id)).toBeNull();
+				runner.stop();
+			});
 		});
 
 		it("protects a FRESH prompt: a recent awaiting_input still blocks a tick", async () => {

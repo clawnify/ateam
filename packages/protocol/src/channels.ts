@@ -52,6 +52,7 @@ export const CH = {
 	loopsCreate: "loops:create",
 	loopsUpdate: "loops:update",
 	loopsDelete: "loops:delete",
+	loopsState: "loops:state",
 	agentsList: "agents:list",
 	agentsEffort: "agents:effort",
 	agentsInstall: "agents:install",
