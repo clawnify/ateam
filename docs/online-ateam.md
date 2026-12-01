@@ -328,7 +328,8 @@ session use accounts signed in to that profile, in its own tab group. Local
 TaskWindow users can keep **All tabs** enabled. The box receives single
 browser operations. Desktop control, shortcuts and batches are unavailable.
 
-Choose **Stop** in the task panel to end access. Access also ends when the terminal
+After approval, the session toolbar shows **Mac Chrome** and its end time.
+Choose **Stop** there to end access. Access also ends when the terminal
 exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
 hour passes. Changing the connected Chrome profile requires fresh approval. A
 cancelled request waiting for approval is discarded. A browser action already
@@ -362,6 +363,18 @@ tab policy. Site sign-ins and sign-outs affect the shared profile. A URL using
 the box running the task, open a URL reachable from the host. Screenshots saved to disk also
 land on the host. Open the task’s Browser panel from a desktop or phone connected
 to that host to watch or take over.
+
+If the preferred browser is unavailable, the task reports the outage and can
+retry later. In the desktop app, open the affected session and choose **Retry
+Mac Chrome** or **Retry shared browser** to check the connection. Retry only
+checks readiness. If a click or submission lost its reply, inspect the page
+before repeating it.
+
+Choose **Use own browser** to use the task box's installed Chrome for this
+session. It has its own tabs and signed-in accounts. The retry button stays
+available and switches this session back only after the preferred browser
+answers. Other sessions keep their browser. The next Mac browser action
+requires approval if the previous grant has ended.
 
 To stop sharing, select **Use own browser** for that box. If the box is offline,
 open **Access** on the host and revoke its browser or computer grant. That takes

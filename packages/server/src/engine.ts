@@ -54,6 +54,7 @@ import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
 import { boardToolsMissing, type Services, taskSessionAgents, toTaskDTO } from "./services";
+import { SessionBrowsers } from "./session-browsers";
 import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import {
 	adoptReportedConversation,
@@ -595,20 +596,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		notify: (taskId) => sendTaskUpdated(taskId),
 		log: opts.log ?? ((line) => console.log(line)),
 	});
-	if (opts.browserRoute) {
-		const route = opts.browserRoute;
-		hooks.setBrowserRelay(async (terminalId, service, body, signal) => {
-			const session = repo.getSessionByTerminal(db, terminalId);
-			const host = session && repo.getTask(db, session.taskId)?.browserHost;
-			if (
-				!host ||
-				session.exitedAt != null ||
-				session.status === "stopped" ||
-				session.exitReason != null
-			)
-				throw new Error("This browser session is no longer active.");
-			return route.request(host, service, body, { taskId: session.taskId, terminalId }, signal);
-		});
+	if (opts.browserRoute && services.sharedBrowser) {
+		const browsers = new SessionBrowsers(db, opts.browserRoute, services.sharedBrowser, sendTaskUpdated);
+		services.sessionBrowsers = browsers;
+		hooks.setBrowserRelay((terminalId, service, body, signal) =>
+			browsers.call(terminalId, service, body, signal),
+		);
 	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),

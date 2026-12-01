@@ -13,6 +13,7 @@ import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
 import type { PtyClient } from "./pty/pty-client";
 import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
+import type { SessionBrowsers } from "./session-browsers";
 import { triageTask } from "./task-triage";
 import type { WaitTimers } from "./waits";
 import type { WorktreeGuard } from "./worktree-guard";
@@ -20,6 +21,7 @@ import type { WorktreeGuard } from "./worktree-guard";
 export interface Services {
 	browserRoute?: BrowserRoute;
 	sharedBrowser?: SharedBrowserHost;
+	sessionBrowsers?: SessionBrowsers;
 	db: AteamDb;
 	pty: PtyClient;
 	hooks: HookServer;
@@ -178,6 +180,7 @@ export function toSessionDTO(s: AgentSession): SessionDTO {
 		agentId: s.agentId,
 		terminalId: s.terminalId,
 		agentSessionId: s.agentSessionId ?? null,
+		browserRoute: s.browserRoute === "own-new" ? "own" : s.browserRoute === "preferred-new" ? "preferred" : s.browserRoute ?? undefined,
 		status: s.status,
 		cwd: s.cwd,
 		lastEventAt: s.lastEventAt ?? null,

@@ -109,6 +109,7 @@ import { repo } from "@ateam/db";
 import { isBranchForName } from "@ateam/git-core";
 import { projectRepo, type RemoteSenderDTO, sessionTabs } from "@ateam/protocol";
 import { holdsWork, INPUT_QUIET_MS } from "./pty/reap";
+import { toSessionDTO } from "./services";
 
 export { INPUT_QUIET_MS };
 
@@ -1548,7 +1549,7 @@ export class PeerMessenger {
 			.filter((s) => this.deps.isLive(s.terminalId))
 			.reverse();
 		return (
-			sessionTabs(open, AGENTS).find((t) => t.session.terminalId === session.terminalId)?.label ??
+			sessionTabs(open.map(toSessionDTO), AGENTS).find((t) => t.session.terminalId === session.terminalId)?.label ??
 			getAgent(session.agentId)?.label ??
 			session.agentId
 		);
