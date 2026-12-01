@@ -139,6 +139,7 @@ Object.assign(window, {
 
 		await toggle("Server");
 		check(sent.at(-1)?.server === true, "Server switch not sent");
+		check(text().includes("one that ignores it goes out directly"), "Server scope note missing");
 		check(text().includes("older than 24.14"), "Old Node note missing");
 
 		state.forwarder = false;

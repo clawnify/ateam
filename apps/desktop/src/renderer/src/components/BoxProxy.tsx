@@ -328,6 +328,9 @@ function ConnectedProxy({
 				<p className="gh-access-muted">
 					If the proxy stops answering, that traffic fails rather than leaving from the box's own
 					address.
+					{status.server
+						? " Server only reaches programs that use HTTP_PROXY: one that ignores it goes out directly."
+						: ""}
 				</p>
 			) : null}
 			{error && status ? (
