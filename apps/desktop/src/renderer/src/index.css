@@ -4212,6 +4212,10 @@ input {
 	display: flex;
 	flex-direction: column;
 }
+/* With the list's 12px gap, the space a settings section leaves before the next. */
+.boxes-settings > .mmap-wrap {
+	margin-bottom: 16px;
+}
 .mmap-workspace > .mmap {
 	flex: 1;
 	align-items: stretch;
