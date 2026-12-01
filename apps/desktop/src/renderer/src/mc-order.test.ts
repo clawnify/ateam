@@ -51,6 +51,12 @@ test("shrinking and regrowing a grid keeps every tile once and restores saved pi
 	expect(ids(orderMcTiles([tile("a")], pins, ["a"]))).toEqual(["a"]);
 });
 
+test("dropping onto a compressed pin uses the target's visible slot", () => {
+	const small = ["a", "b", "c"];
+	const pins = pinMcSwap({ b: 3, c: 5 }, small, "a", "c");
+	expect(ids(orderMcTiles(small.map(tile), pins, small))).toEqual(["c", "b", "a"]);
+});
+
 test("a waking task reserves a drop slot, displacing only a pinned target", () => {
 	const pins = { b: 1, c: 2 };
 	const next = pinMcArrival(pins, ["a", "b", "c"], "new", "b");

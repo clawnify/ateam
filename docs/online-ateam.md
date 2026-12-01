@@ -407,7 +407,8 @@ address in **Proxy**, like `http://user:password@host:port` (`https://` and
 forwarder on the box (`127.0.0.1:9380` for Chrome, `:9381` for the rest) adds the
 proxy's username and password, which Chrome can't carry itself. If the proxy stops
 answering, traffic set to use it fails rather than leaving from the box's own
-address. Loopback and your tailnet never go through the proxy. The address and
+address. **Server** can only reach programs that use `HTTP_PROXY`/`HTTPS_PROXY`: a
+program that ignores them, like SSH, still goes out from the box's own address. Loopback and your tailnet never go through the proxy. The address and
 password stay on the box in `~/.ateam/proxy.json` (readable by you only); clients
 only ever see where the proxy is.
 

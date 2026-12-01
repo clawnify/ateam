@@ -70,12 +70,14 @@ export function CleanupDialog({
 	initialFilter = "all",
 	confirm,
 	reload,
+	onDeleted,
 	onClose,
 }: {
 	projectId: string;
 	initialFilter?: Filter;
 	confirm: (title: string, body?: string) => Promise<boolean>;
 	reload: () => void;
+	onDeleted: (id: string) => void;
 	onClose: () => void;
 }) {
 	const [items, setItems] = useState<CleanupCandidate[]>([]);
@@ -182,6 +184,7 @@ export function CleanupDialog({
 					return;
 				}
 			}
+			onDeleted(item.task.id);
 			reload();
 			dismiss(item.task.id);
 		} finally {
@@ -218,6 +221,7 @@ export function CleanupDialog({
 					console.error("[cleanup] delete failed", e);
 					continue;
 				}
+				onDeleted(id);
 				dismiss(id, leaving);
 			}
 			reload();

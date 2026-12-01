@@ -1,3 +1,4 @@
+import type { PinEdit } from "../../shared/task-pins";
 import { MacBrowserRequests, useMacBrowserSessions } from "./components/MacBrowserRequests";
 import type {
 	AgentDTO,
@@ -66,6 +67,8 @@ import {
 	PanelLeft,
 	PanelRight,
 	Pause,
+	Pin,
+	PinOff,
 	Play,
 	Plus,
 	RefreshCw,
@@ -106,7 +109,7 @@ import { GithubIssueCard, GithubIssuePanel, NewIssueDialog } from "./components/
 import { IconButton } from "./components/IconButton";
 import { LeadChat, type LeadProposalItem } from "./components/LeadChat";
 import { LoopForm, LoopsPanel } from "./components/LoopsPanel";
-import { Menu } from "./components/Menu";
+import { Menu, type MenuItem } from "./components/Menu";
 import { PageFrame } from "./components/PageFrame";
 import { PanelRightFilled } from "./components/PanelRightFilled";
 import { ProjectPicker, ProjectSwitcher, ProjectTitle } from "./components/ProjectSwitcher";
@@ -149,10 +152,6 @@ import {
 	holdMcTile,
 	type McPins,
 	orderMcTiles,
-	pinMcArrival,
-	pinMcSwap,
-	readMcPins,
-	undoMcPins,
 } from "./mc-order";
 import { watchMcSessions } from "./mc-sessions";
 import { bumpProject, orderProjects, readProjectOrder, saveProjectOrder } from "./project-order";
@@ -183,6 +182,7 @@ import { byWhatsNext, relativeAge, waitingLabel, waitState } from "./triage-orde
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
+import { usePinnedTasks } from "./usePinnedTasks";
 
 const COLUMNS: { key: KanbanColumn; label: string }[] = [
 	{ key: "todo", label: "Backlog" },
@@ -630,6 +630,7 @@ export function App() {
 	// stays open even when it doesn't match, so searching never yanks it away.
 	const [taskQuery, setTaskQuery] = useState("");
 	const [error, setError] = useState<string | null>(null);
+	const { pinnedIds, setPinned, mcPins, edit, clearPositions } = usePinnedTasks(mcGridKey, setError);
 	const [info, setInfo] = useState<string | null>(null);
 	// A task just created in the background (⌘⏎ in the composer, the default).
 	// The toast is the way into it, and its sidebar row and board card pulse once
@@ -1283,19 +1284,6 @@ export function App() {
 		}
 		setLeadProposal({ ...item, source: leadHome.box });
 	};
-	// Which grid Mission Control shows: the project's (or repo card's) tasks
-	// or loops. A new key is a new set of tiles.
-	const [mcPinsSet, setMcPinsSet] = useState<Record<string, McPins>>({});
-	const mcPins = useMemo(
-		() => mcPinsSet[mcGridKey] ?? readMcPins(`ateam.mcPins.${mcGridKey}`),
-		[mcGridKey, mcPinsSet],
-	);
-	const saveMcPins = (update: SetStateAction<McPins>) => {
-		const pins =
-			typeof update === "function" ? update(readMcPins(`ateam.mcPins.${mcGridKey}`)) : update;
-		setMcPinsSet((m) => ({ ...m, [mcGridKey]: pins }));
-		localStorage.setItem(`ateam.mcPins.${mcGridKey}`, JSON.stringify(pins));
-	};
 	// The Auto button. The grid fits itself (see MissionControl).
 	const chooseAutoLayout = () => {
 		if (mcGridShown && mcChoice === "auto" && mcCount != null) saveMcCount(null);
@@ -1328,6 +1316,16 @@ export function App() {
 		for (const l of loops) if (l.taskId) ids.add(l.taskId);
 		return ids;
 	}, [loops]);
+	const pinAction = (id: string): MenuItem => {
+		const pinned = pinnedIds.has(id);
+		return {
+			label: pinned ? "Unpin task" : "Pin task",
+			icon: pinned ? PinOff : Pin,
+			onClick: () => setPinned(id, !pinned),
+		};
+	};
+	const selectedPinAction =
+		selectedTask && !loopTaskIds.has(selectedTask.id) ? pinAction(selectedTask.id) : undefined;
 	// Sidebar list shows all non-loop tasks, including merged/done ones, and the
 	// archived ones while the Archived filter is on.
 	const sidebarTasks = useMemo(
@@ -1396,8 +1394,9 @@ export function App() {
 					statusLabel: (c) => COLUMNS.find((col) => col.key === c)?.label ?? c,
 					now: Date.now(),
 				},
+				pinnedIds,
 			),
-		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf],
+		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds],
 	);
 	const sidebarOrderIds = useMemo(
 		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
@@ -1459,7 +1458,7 @@ export function App() {
 	// Sync: the sidebar's current order replaces Mission Control's. Deleted
 	// tasks are dropped here so the saved order doesn't grow forever.
 	const syncMission = () => {
-		saveMcPins({});
+		clearPositions();
 		const inBase = new Set(missionBaseIds);
 		const live = new Set(activeTasks.map((t) => t.id));
 		saveMcOrder([...missionBaseIds, ...mcOrder.filter((id) => !inBase.has(id) && live.has(id))]);
@@ -1891,6 +1890,7 @@ export function App() {
 				showAgain();
 				throw e;
 			}
+			setPinned(t.id, false);
 		});
 	};
 
@@ -2351,6 +2351,8 @@ export function App() {
 														selected={t.id === sidebarSelectedId}
 														pulse={t.id === pulseId}
 														onClick={() => openRow(t)}
+														pinned={pinnedIds.has(t.id)}
+														pinAction={pinAction(t.id)}
 														onDelete={() => deleteTask(t)}
 													/>
 												);
@@ -2722,6 +2724,7 @@ export function App() {
 							run={run}
 							ask={ask}
 							confirm={confirm}
+							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
 							onClose={closeTask}
 						/>
@@ -2849,6 +2852,7 @@ export function App() {
 									run={run}
 									ask={ask}
 									confirm={confirm}
+									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
 									onClose={closeTask}
 								/>
@@ -2876,7 +2880,8 @@ export function App() {
 							order={missionOrderIds}
 							sidebarOrder={missionBaseIds}
 							pins={mcPins}
-							onPinsChange={saveMcPins}
+							gridKey={mcGridKey}
+							onPinEdit={edit}
 							layout={mcChoice}
 							autoCount={mcCount}
 							onFitCount={setMcFitCount}
@@ -2957,6 +2962,7 @@ export function App() {
 
 			{cleanupOpen && activeProjectId && (
 				<CleanupDialog
+					onDeleted={(id) => setPinned(id, false)}
 					projectId={activeProjectId}
 					confirm={confirm}
 					reload={() => activeProjectId && loadTasks(activeProjectId)}
@@ -3480,6 +3486,8 @@ function TaskRow({
 	offline,
 	selected,
 	pulse,
+	pinned,
+	pinAction,
 	onClick,
 	onDelete,
 }: {
@@ -3494,6 +3502,8 @@ function TaskRow({
 	selected: boolean;
 	/** Just created in the background: blink once so it can be found. */
 	pulse: boolean;
+	pinned: boolean;
+	pinAction: MenuItem;
 	onClick: () => void;
 	onDelete: () => void;
 }) {
@@ -3513,14 +3523,17 @@ function TaskRow({
 					<TaskMark task={t} />
 					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
+						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
 						<TaskRowGitIcons task={t} />
-						{t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0 && (
+						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
+						{((t.gitStatus?.hasBranchCommits && t.gitStatus.dirty > 0) ||
+							(t.gitStatus?.uncommitted ?? 0) > 0) && (
 							<Diff
 								className="row-commits"
 								size={12}
 								strokeWidth={2.5}
 								role="img"
-								aria-label="Branch has commits and a nonempty diff"
+								aria-label="Branch has changes not on its base"
 							/>
 						)}
 						<TaskMachineIcon machine={machine} />
@@ -3541,6 +3554,7 @@ function TaskRow({
 					icon={EllipsisVertical}
 					className="h-full w-5 [&_svg:not([class*='size-'])]:size-3.5"
 					items={[
+						pinAction,
 						{
 							label: "Delete task",
 							icon: Trash2,
@@ -3967,6 +3981,7 @@ export function TaskPanel({
 	run,
 	ask,
 	confirm,
+	pinAction,
 	onDelete,
 	onClose,
 }: {
@@ -3992,6 +4007,7 @@ export function TaskPanel({
 	run: (fn: () => Promise<void>) => Promise<void>;
 	ask: (title: string, initial?: string) => Promise<string | null>;
 	confirm: (title: string, body?: string) => Promise<boolean>;
+	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
 	onClose: () => void;
@@ -4841,6 +4857,7 @@ export function TaskPanel({
 							icon: Hourglass,
 							onClick: onWait,
 						},
+						...(pinAction ? [pinAction] : []),
 						{
 							label: "Remove task & worktree",
 							icon: Trash2,
@@ -5043,7 +5060,8 @@ export function MissionControl({
 	order,
 	sidebarOrder,
 	pins,
-	onPinsChange,
+	gridKey,
+	onPinEdit,
 	layout,
 	autoCount,
 	onFitCount,
@@ -5078,7 +5096,8 @@ export function MissionControl({
 	sidebarOrder: string[];
 	/** Manually placed slots, retained across visits until Refresh. */
 	pins: McPins;
-	onPinsChange: Dispatch<SetStateAction<McPins>>;
+	gridKey: string;
+	onPinEdit: (edit: PinEdit) => void;
 	/** A fixed layout, or "auto": each page shaped to the grid's own size. */
 	layout: McChoice;
 	autoCount?: number | null;
@@ -5119,10 +5138,8 @@ export function MissionControl({
 			return [displayed === tile.task ? tile : { ...tile, task: displayed }];
 		});
 	}, [placedTiles, tasks, withBrowserRequest]);
-	const onPinsChangeRef = useRef(onPinsChange);
-	onPinsChangeRef.current = onPinsChange;
 	const pendingFocusRef = useRef<string | null>(null);
-	const pinUndosRef = useRef(new Map<string, { before: McPins; after: McPins }[]>());
+	const wakeTokens = useRef(new Map<string, string>());
 	// Only a tab the viewer clicked outlives this grid. The ones it resolved by
 	// itself are re-read when the next grid's tiles arrive, and left in place
 	// they would paint the old tab for a frame before that.
@@ -5187,13 +5204,16 @@ export function MissionControl({
 	}, [pageReady, page, clampedPage, setPage]);
 	// Capture the committed slots so a sidebar change can hold the terminal
 	// selected on this page. Refresh and switching layouts start a fresh order.
-	const previousGrid = useRef({ ids: [] as string[], layout, syncSeq });
+	const previousGrid = useRef({ ids: [] as string[], layout, syncSeq, pins });
 	const tiles = useMemo(() => {
 		if (layout !== "auto") return freshTiles;
 		if (dragOrder) return orderMcTiles(freshTiles, {}, dragOrder);
 		const prev = previousGrid.current;
+		// Explicitly releasing the selected tile also releases its temporary focus hold.
+		const released =
+			highlightId && prev.pins[highlightId] !== undefined && pins[highlightId] === undefined;
 		const held =
-			prev.layout === layout && prev.syncSeq === syncSeq
+			prev.layout === layout && prev.syncSeq === syncSeq && !released
 				? holdMcTile(pins, prev.ids, highlightId, clampedPage, pageSize)
 				: pins;
 		return orderMcTiles(freshTiles, held, sidebarOrder);
@@ -5209,8 +5229,8 @@ export function MissionControl({
 		sidebarOrder,
 	]);
 	useLayoutEffect(() => {
-		previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq };
-	}, [tiles, layout, syncSeq]);
+		previousGrid.current = { ids: tiles.map((t) => t.task.id), layout, syncSeq, pins };
+	}, [tiles, layout, syncSeq, pins]);
 	const tilesRef = useRef(tiles);
 	tilesRef.current = tiles;
 	const pageRef = useRef(clampedPage);
@@ -5310,7 +5330,6 @@ export function MissionControl({
 	useEffect(() => {
 		rankRef.current = rank;
 		placeRef.current.clear();
-		pinUndosRef.current.clear();
 		pendingFocusRef.current = null;
 		resort(true);
 	}, [rank, resort]);
@@ -5473,14 +5492,7 @@ export function MissionControl({
 		const tb = tiles.find((t) => t.task.id === b);
 		if (!ta || !tb || ta === tb) return;
 		if (layout === "auto")
-			onPinsChange(
-				pinMcSwap(
-					pins,
-					tiles.map((t) => t.task.id),
-					a,
-					b,
-				),
-			);
+			onPinEdit({ type: "swap", grid: gridKey, ids: tiles.map((t) => t.task.id), id: a, onto: b });
 		setTiles(tiles.map((t) => (t === ta ? tb : t === tb ? ta : t)));
 	};
 	// Dragging across pages: while a tile is dragged, strips along the grid's
@@ -5547,16 +5559,9 @@ export function MissionControl({
 		}
 		placeRef.current.set(id, onto);
 		if (layout === "auto") {
-			const after = pinMcArrival(
-				pins,
-				tiles.map((t) => t.task.id),
-				id,
-				onto,
-			);
-			const undos = pinUndosRef.current.get(id) ?? [];
-			undos.push({ before: pins, after });
-			pinUndosRef.current.set(id, undos);
-			onPinsChange(after);
+			const token = wakeTokens.current.get(id) ?? crypto.randomUUID();
+			wakeTokens.current.set(id, token);
+			onPinEdit({ type: "reserve", grid: gridKey, token, id, onto, ids: tiles.map((t) => t.task.id) });
 		}
 		// Its agent is already waking from an earlier drop: this one only moves
 		// the spot. A second wake could start a second agent on the same
@@ -5566,17 +5571,10 @@ export function MissionControl({
 		wakingTasksRef.current.add(id);
 		void onWake(task).then((woke) => {
 			wakingTasksRef.current.delete(id);
-			const undos = pinUndosRef.current.get(id) ?? [];
-			pinUndosRef.current.delete(id);
+			const token = wakeTokens.current.get(id);
+			if (token) onPinEdit({ type: "settle", token, success: woke });
+			wakeTokens.current.delete(id);
 			if (woke) return;
-			if (placeRef.current.has(id)) {
-				onPinsChangeRef.current((current) => {
-					let next = current;
-					for (const { before, after } of [...undos].reverse())
-						next = undoMcPins(next, before, after);
-					return next;
-				});
-			}
 			placeRef.current.delete(id);
 			if (pendingFocusRef.current === id) pendingFocusRef.current = null;
 		});
@@ -5748,7 +5746,9 @@ export function MissionControl({
 								draggable
 								title={
 									layout === "auto"
-										? "Drag onto another tile to pin this position until Refresh"
+										? mode === "tasks"
+											? "Drag onto another tile to pin this task in the sidebar and keep its grid position"
+											: "Drag onto another tile to pin this position until Refresh"
 										: "Drag onto another tile to swap them"
 								}
 								onDragStart={(e) => {
@@ -5775,6 +5775,9 @@ export function MissionControl({
 									<TaskMark task={task} />
 								)}
 								<span className={`tname ${task.isUnread ? "unread-row" : ""}`}>{task.name}</span>
+								{layout === "auto" && pins[task.id] !== undefined && (
+									<Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned position" />
+								)}
 								{/* What the terminal below can't show: whether it has a PR (its
 								    size is the +N -M on the right). The branch used to sit here,
 								    but it is the name again as a slug. */}

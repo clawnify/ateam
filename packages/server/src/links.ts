@@ -855,7 +855,7 @@ export class BoxLinks implements PeerRelay {
 		const answers = await Promise.all(
 			links.map(async (l) => {
 				try {
-					return { l, got: await this.peersOf(l, search) };
+					return { l, got: await this.peersOf(l, { search }) };
 				} catch (e) {
 					return { l, error: message(e) };
 				}
@@ -890,7 +890,7 @@ export class BoxLinks implements PeerRelay {
 		await Promise.all(
 			this.all().map(async (l) => {
 				try {
-					const got = await this.peersOf(l, undefined);
+					const got = await this.peersOf(l, { recipient: to });
 					for (const p of got.peers) {
 						this.where.set(p.taskId, l);
 						if (p.taskId === to || p.name.toLowerCase() === want || p.branch.toLowerCase() === want)
@@ -906,7 +906,7 @@ export class BoxLinks implements PeerRelay {
 		if (hits.length > 1)
 			return {
 				box: null,
-				reason: `"${to}" matches tasks on several boxes (${hits.map((h) => h.l.stored.name).join(", ")}); use a task id from list_peers`,
+				reason: `"${to}" matches several tasks (${hits.map((h) => h.l.stored.name).join(", ")}); use a task id from list_peers`,
 			};
 		const asked = unreachable.length > 0 ? `. Couldn't ask: ${unreachable.join(", ")}` : "";
 		return {
@@ -1061,11 +1061,9 @@ export class BoxLinks implements PeerRelay {
 
 	private async peersOf(
 		l: Live,
-		search: string | undefined,
+		query: { search?: string; recipient?: string },
 	): Promise<{ peers: PeerView[]; more: boolean }> {
-		const got = (await this.ask(l, CH.peersList, [search ? { search } : {}], "its tasks")) as
-			| PeerView[]
-			| PeerSearch;
+		const got = (await this.ask(l, CH.peersList, [query], "its tasks")) as PeerView[] | PeerSearch;
 		return Array.isArray(got) ? { peers: got, more: false } : got;
 	}
 

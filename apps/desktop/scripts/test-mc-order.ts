@@ -14,6 +14,20 @@ try {
 		plugins: [rendererAlias],
 	});
 	if (!build.success) throw new AggregateError(build.logs, "Fixture build failed");
+	for (const [entry, name] of [
+		["main/task-pins.ts", "pin-main"],
+		["preload/task-pins.ts", "pin-preload"],
+	]) {
+		const bridge = await Bun.build({
+			entrypoints: [join(import.meta.dir, "../src", entry)],
+			outdir: dir,
+			target: "node",
+			format: "cjs",
+			external: ["electron"],
+			naming: name + ".cjs",
+		});
+		if (!bridge.success) throw new AggregateError(bridge.logs, "Pin bridge build failed");
+	}
 	await Bun.write(
 		join(dir, "index.html"),
 		`<link rel="stylesheet" href="mc-order.fixture.css"><style>
@@ -25,11 +39,21 @@ body{margin:0}#root{width:1488px;height:989px;display:flex}.mc-wrap{flex:1;displ
 		`const {app,BrowserWindow}=require('electron');
 app.setPath('userData',${JSON.stringify(join(dir, "profile"))});
 app.whenReady().then(async()=>{
-const win=new BrowserWindow({show:false,width:1550,height:1100,webPreferences:{offscreen:true,backgroundThrottling:false}});
+require('./pin-main.cjs').registerTaskPins();
+const windowOptions={show:false,width:1550,height:1100,webPreferences:{preload:__dirname+'/pin-preload.cjs',offscreen:true,backgroundThrottling:false}};
+const win=new BrowserWindow(windowOptions);
 win.webContents.on('console-message',(_e,_level,message)=>console.log(message));
 const timer=setTimeout(()=>{console.error('Mission Control test timed out');app.exit(1)},90000);
 try{await win.loadFile(${JSON.stringify(join(dir, "index.html"))});
 console.log(await win.webContents.executeJavaScript('window.runMcOrderTests()'));
+const other=new BrowserWindow(windowOptions);
+await other.loadFile(__dirname+'/index.html');
+await Promise.all([win,other].map((w,i)=>w.webContents.executeJavaScript(
+ "window.ateamPins.edit("+JSON.stringify({type:"swap",grid:"parallel:tasks",id:i?"c":"a",onto:i?"d":"b",ids:["a","b","c","d"]})+")"
+)));
+const state=await win.webContents.executeJavaScript('window.ateamPins.read({tasks:[],grids:{}})');
+if(state.grids["parallel:tasks"].a!==1 || state.grids["parallel:tasks"].c!==3)throw new Error('Concurrent drops lost a position');
+console.log("PASS: concurrent drops from two windows");
 clearTimeout(timer);app.exit(0)}catch(e){console.error(e);app.exit(1)}});`,
 	);
 	const env = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: "1" };

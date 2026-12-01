@@ -18,6 +18,7 @@ import { startMacLink } from "./mac-link";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
 import { showStartupFailure } from "./startup-failure";
+import { registerTaskPins } from "./task-pins";
 import { registerThemeIpc, savedTheme } from "./theme";
 import { createUpdateFlow } from "./update-flow";
 import { createWaitNotifier } from "./wait-notify";
@@ -272,6 +273,7 @@ app
 	.whenReady()
 	.then(async () => {
 		app.setName(APP_NAME);
+		registerTaskPins();
 		ipcMain.on(WINDOW_CH.fullScreen, (event) => {
 			event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
 		});
