@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repo } from "@ateam/db";
@@ -18,6 +18,7 @@ let scratch: string;
 let spawned: SpawnOptions[];
 let live: Set<string>;
 let updated: string[];
+const realHome = process.env.HOME;
 const callerTerminalId = "caller";
 const notify = (id: string) => updated.push(id);
 const create = (agent = "shell", prompt?: string) =>
@@ -26,6 +27,8 @@ const create = (agent = "shell", prompt?: string) =>
 beforeEach(() => {
 	const db = createTestDb();
 	scratch = mkdtempSync(join(tmpdir(), "ateam-create-session-"));
+	// Antigravity's plugin goes in the launch env's home: never the real one.
+	process.env.HOME = join(scratch, "home");
 	spawned = [];
 	live = new Set([callerTerminalId]);
 	updated = [];
@@ -67,7 +70,10 @@ beforeEach(() => {
 	repo.createSession(db, { taskId, terminalId: callerTerminalId, agentId: "codex", cwd: scratch });
 });
 
-afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+afterEach(() => {
+	process.env.HOME = realHome;
+	rmSync(scratch, { recursive: true, force: true });
+});
 
 describe("createSessionInCallerTask", () => {
 	it("opens a shell in the caller's worktree and broadcasts it without altering task metadata", async () => {
@@ -105,8 +111,12 @@ describe("createSessionInCallerTask", () => {
 			} else if (agent === "codex") {
 				expect(command).toContain("mcp_servers.ateam_board.tools.create_session.approval_mode");
 			} else if (agent === "antigravity") {
-				const plugin = join(scratch, ".agents", "plugins", "ateam-board", "mcp_config.json");
-				expect(readFileSync(plugin, "utf8")).not.toContain(launch.env.ATEAM_TERMINAL_TOKEN!);
+				const plugin = join(launch.env.HOME!, ".gemini", "config", "plugins", "ateam-board");
+				expect(plugin.startsWith(scratch)).toBe(true);
+				expect(readFileSync(join(plugin, "mcp_config.json"), "utf8")).not.toContain(
+					launch.env.ATEAM_TERMINAL_TOKEN!,
+				);
+				expect(existsSync(join(scratch, ".agents"))).toBe(false);
 				const config = JSON.parse(launch.env.ATEAM_MCP_CONFIG!);
 				expect(config.ateam_board.headers).toEqual({
 					"x-ateam-terminal-id": opened.terminalId,
