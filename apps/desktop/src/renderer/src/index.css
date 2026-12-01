@@ -3710,7 +3710,7 @@ input {
 	display: none;
 }
 .mmap.stacked .mmap-browsers {
-	margin-top: var(--mmap-top);
+	margin-top: var(--mmap-pad);
 }
 .mmap-browsers > .mmap-tag + .mmap-host {
 	margin-top: 0;
@@ -3738,28 +3738,27 @@ input {
 	fill: var(--diagram-line);
 }
 .mmap-wrap {
-	/* One spacing for the whole map: inside every labeled group, between groups, and
-	   between Boxes and Shared browsers. The top leaves room for the group's label. */
+	/* One spacing for the whole map: inside every labeled group, on every side, between
+	   groups, and between Boxes and Shared browsers. */
 	--mmap-pad: 20px;
-	--mmap-top: 32px;
 }
 .mmap-workspace {
 	position: relative;
 	margin-top: 12px;
-	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	padding: var(--mmap-pad);
 	border: 1px dashed var(--border-hover);
 	border-radius: 16px;
 }
 .mmap-boxes,
 .mmap-browsers {
 	position: relative;
-	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	padding: var(--mmap-pad);
 	border: 1px dashed var(--diagram-border);
 	border-radius: 14px;
 }
 .mmap-zone {
 	position: relative;
-	padding: var(--mmap-top) var(--mmap-pad) var(--mmap-pad);
+	padding: var(--mmap-pad);
 	border-radius: 12px;
 	transition:
 		border-color 0.15s,
@@ -3770,7 +3769,7 @@ input {
 	border: 1px dashed var(--diagram-line);
 }
 .mmap-zone.shelf {
-	margin-top: var(--mmap-top);
+	margin-top: var(--mmap-pad);
 	border: 1px dashed var(--border-hover);
 }
 /* Leads see and message Workers: one dashed connector between the two groups. */
