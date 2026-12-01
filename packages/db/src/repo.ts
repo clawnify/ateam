@@ -118,6 +118,10 @@ export const repo = {
 	},
 
 	// ---- tasks ----
+	/** Addressable tasks include closed history. Only load the fields used for matching. */
+	listTaskAddresses(db: AteamDb) {
+		return db.select({ id: tasks.id, name: tasks.name, branch: tasks.branch }).from(tasks).all();
+	},
 	findTaskByIssue(db: AteamDb, issueUrl: string) {
 		return db.select().from(tasks).where(eq(tasks.issueUrl, issueUrl)).get();
 	},

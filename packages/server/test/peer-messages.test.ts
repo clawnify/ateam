@@ -1309,6 +1309,21 @@ describe("PeerMessenger.listPeers", () => {
 	});
 });
 
+describe("PeerMessenger.recipientPeers", () => {
+	it("resolves merged and archived recipients outside the default list", () => {
+		const merged = addTask("video-carousel");
+		repo.updateTask(db, merged.id, { column: "merged" });
+		const archived = addTask("old-carousel");
+		repo.updateTask(db, archived.id, { archivedAt: now });
+		expect(messenger.listPeers(undefined)).toEqual([]);
+		for (const to of [merged.id, "VIDEO-CAROUSEL", merged.branch]) {
+			expect(messenger.recipientPeers(to).map((p) => p.taskId)).toEqual([merged.id]);
+		}
+		expect(messenger.recipientPeers(archived.id).map((p) => p.taskId)).toEqual([archived.id]);
+		expect(messenger.recipientPeers("carousel")).toEqual([]);
+	});
+});
+
 describe("PeerMessenger.searchPeers", () => {
 	it("finds merged and archived tasks by every word, in any case", () => {
 		const built = addTask("agents-can-propose");
