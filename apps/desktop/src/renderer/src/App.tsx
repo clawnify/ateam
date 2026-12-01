@@ -1,4 +1,8 @@
-import { MacBrowserRequests, useMacBrowserSessions } from "./components/MacBrowserRequests";
+import {
+	BrowserSessionChoice,
+	MacBrowserRequests,
+	useMacBrowserSessions,
+} from "./components/MacBrowserRequests";
 import type {
 	AgentDTO,
 	ConnectionDTO,
@@ -3992,8 +3996,20 @@ export function TaskPanel({
 		},
 		[task.id],
 	);
-	const usesMacBrowser = task.browserHost?.startsWith("mac:");
-	const browserHostName = usesMacBrowser ? "the paired Mac" : task.browserHost?.replace(/^wss?:\/\//, "");
+	// This task's live PTY sessions — agents and shells alike — supply its
+	// terminal tabs. The daemon already owns as many per task as you like. Tagged with the task they were read for, because the render
+	// right after you switch tasks still holds the previous task's list — reading
+	// that as this task's would put a foreign terminal in the panel. `null` means
+	// "not read yet", which the tab-fallback effect below must not mistake for
+	// "this task has no sessions".
+	const [loaded, setLoaded] = useState<{ taskId: string; sessions: SessionDTO[] } | null>(null);
+	const sessions = loaded?.taskId === task.id ? loaded.sessions : null;
+	const browserRoute = sessions?.find((session) => session.terminalId === terminalId)?.browserRoute;
+	const ownBrowserTerminal = browserRoute === "own" || browserRoute === "own-unavailable" ? terminalId ?? undefined : undefined;
+	const macSessions = browser.sessions.filter((s) => s.taskId === task.id && s.box === alias);
+	const activeGrant = macSessions.find((s) => s.state === "allowed" && s.terminalId === terminalId);
+	const usesMacBrowser = !ownBrowserTerminal && task.browserHost?.startsWith("mac:");
+	const browserHostName = ownBrowserTerminal ? alias : task.browserHost?.replace(/^wss?:\/\//, "");
 	const loadBrowser = useCallback(
 		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
 			run(async () => {
@@ -4001,7 +4017,7 @@ export function TaskPanel({
 				try {
 					let view: { url: string };
 					try {
-						view = await window.ateam.browser.view(task.id);
+						view = await window.ateam.browser.view(task.id, ownBrowserTerminal);
 					} catch (e) {
 						if (signal.aborted) return;
 						// Only clicking the globe can prompt for an install.
@@ -4023,7 +4039,7 @@ export function TaskPanel({
 							throw /Unknown method/.test(String(err)) ? e : err;
 						});
 						if (signal.aborted) return;
-						view = await window.ateam.browser.view(task.id);
+						view = await window.ateam.browser.view(task.id, ownBrowserTerminal);
 					}
 					if (!signal.aborted) setBrowserSrc(view.url);
 				} catch (e) {
@@ -4037,19 +4053,19 @@ export function TaskPanel({
 					if (!signal.aborted) setBrowserBusy(null);
 				}
 			}),
-		[alias, run, setBrowserOpen, task.id, task.browserHost],
+		[alias, run, setBrowserOpen, task.id, task.browserHost, ownBrowserTerminal],
 	);
 	useLayoutEffect(() => {
 		const visit = new AbortController();
 		browserVisit.current = { taskId: task.id, signal: visit.signal };
-		const open = alias !== null && openTaskBrowsers.has(task.id);
+		const open = alias !== null && !usesMacBrowser && openTaskBrowsers.has(task.id);
 		// Discard the previous task's iframe before the panel paints.
 		setBrowserSrc(null);
 		setBrowserBusy(null);
 		setBrowserOpenState(open);
 		if (open) void loadBrowser(visit.signal);
 		return () => visit.abort();
-	}, [alias, task.id, loadBrowser]);
+	}, [alias, task.id, loadBrowser, usesMacBrowser]);
 	// Dock the agent terminal as a right sidebar while the editor or the changes
 	// view owns the main area — the agent keeps working in view instead of
 	// vanishing behind it. Default on; the left-sidebar variant was left out.
@@ -4105,14 +4121,6 @@ export function TaskPanel({
 	);
 	const side = companion?.taskId === task.id ? companion : null;
 
-	// This task's live PTY sessions — agents and shells alike — supply its
-	// terminal tabs. The daemon already owns as many per task as you like. Tagged with the task they were read for, because the render
-	// right after you switch tasks still holds the previous task's list — reading
-	// that as this task's would put a foreign terminal in the panel. `null` means
-	// "not read yet", which the tab-fallback effect below must not mistake for
-	// "this task has no sessions".
-	const [loaded, setLoaded] = useState<{ taskId: string; sessions: SessionDTO[] } | null>(null);
-	const sessions = loaded?.taskId === task.id ? loaded.sessions : null;
 	// Tabs that were open when the app last went down. Same tagging rule as
 	// `loaded`: the render right after a task switch still holds the previous
 	// task's list. An empty array is the honest default here — unlike `sessions`,
@@ -4610,6 +4618,25 @@ export function TaskPanel({
 
 				<span className="spacer" />
 
+				{activeGrant && (
+					<span
+						className="pill browser-grant"
+						title={`Chrome on this Mac for ${activeGrant.task} on ${activeGrant.box}`}
+					>
+						Mac Chrome until{" "}
+						{new Date(activeGrant.expiresAt).toLocaleTimeString([], {
+							hour: "2-digit", minute: "2-digit",
+						})}
+						<button
+							type="button"
+							aria-label="Stop Mac Chrome access for this session"
+							onClick={() => run(() => window.ateamHost.macBrowserDecide(activeGrant.id, false))}
+						>
+							Stop
+						</button>
+					</span>
+				)}
+
 				<IconButton
 					icon={VscodeLogo}
 					active={editorOpen}
@@ -4796,9 +4823,22 @@ export function TaskPanel({
 				<DiffStat diff={diff} open={changesOpen} onToggle={toggleChanges} />
 			</div>
 
+			{browserRoute && terminalId && (
+				<BrowserSessionChoice
+					key={terminalId}
+					route={browserRoute}
+					preferred={task.browserHost?.startsWith("mac:") ? "Mac Chrome" : "shared browser"}
+					onSelect={(target) =>
+						run(() => window.ateam.browser.selectSession(task.id, terminalId, target))
+					}
+				/>
+			)}
 			<MacBrowserRequests
-				sessions={browser.sessions.filter((s) => s.taskId === task.id && s.box === alias)}
+				sessions={macSessions.filter((s) => s.state === "pending")}
 				loadError={browser.error}
+				onAllowed={(id) => {
+					if (id !== terminalId) showTerminal(id);
+				}}
 			/>
 			{task.question && (
 				<div className="panel-question">
@@ -4883,7 +4923,9 @@ export function TaskPanel({
 
 				{(browserSrc || browserBusy) && (
 					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none", flexDirection: "column" }}>
-						{browserHostName && <div className="muted">Shared browser on {browserHostName}</div>}
+						{!ownBrowserTerminal && browserHostName && (
+							<div className="muted">Shared browser on {browserHostName}</div>
+						)}
 						{/* The box's Chrome, on its virtual desktop, in noVNC. */}
 						{browserSrc ? (
 							<iframe className="editor-frame" src={browserSrc} title="Browser" />

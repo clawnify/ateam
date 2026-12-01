@@ -260,6 +260,8 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			install: (taskId) => call<void>(CH.editorInstall, [taskId]),
 		},
 		browser: {
+			selectSession: (taskId, terminalId, target) =>
+				call<void>(CH.browserSessionSelect, [taskId, terminalId, target]),
 			view:
 				native.browserView ??
 				(() => Promise.reject(new Error("This client has no browser surface."))),

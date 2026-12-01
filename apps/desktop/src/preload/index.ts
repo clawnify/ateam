@@ -96,7 +96,9 @@ const api: AteamApi = {
 		install: (taskId) => ipcRenderer.invoke(CH.editorInstall, taskId),
 	},
 	browser: {
-		view: (taskId) => ipcRenderer.invoke(CH.browserViewUrl, taskId),
+		selectSession: (taskId, terminalId, target) =>
+			ipcRenderer.invoke(CH.browserSessionSelect, taskId, terminalId, target),
+		view: (taskId, terminalId) => ipcRenderer.invoke(CH.browserViewUrl, taskId, terminalId),
 		install: (taskId) => ipcRenderer.invoke(CH.browserInstall, taskId),
 	},
 	search: {

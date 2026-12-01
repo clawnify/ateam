@@ -215,7 +215,7 @@ export interface Host {
 	editorUrl(taskId: string): Promise<{ url: string } | { needsInstall: true }>;
 	/** Resolve the URL THIS client loads for a box task's browser (noVNC, signed
 	 *  in), over the ssh forward or the tailnet endpoint. */
-	browserUrl(taskId: string): Promise<{ url: string }>;
+	browserUrl(taskId: string, terminalId?: string): Promise<{ url: string }>;
 	/** Connect the box if needed, then clone+register a repo ON it (from its remote URL). */
 	provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO>;
 	/** Install the ateam engine on a reachable SSH box (idempotent), streaming the
@@ -1716,13 +1716,13 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		return { url: `http://127.0.0.1:${editorLocalPort(alias)}` };
 	}
 
-	async function browserUrl(taskId: string): Promise<{ url: string }> {
+	async function browserUrl(taskId: string, terminalId?: string): Promise<{ url: string }> {
 		const backend = agg.ownerOf.get(taskId);
 		if (!backend || backend.kind === "local")
 			throw new Error(
 				"This task runs on this Mac, so its browser is your own Chrome: use the Chrome button.",
 			);
-		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true])) as
+		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true, terminalId])) as
 			| BrowserViewDTO
 			| { host: string };
 		let alias: string | null = null;

@@ -96,6 +96,8 @@ export async function checkProjectSwitching(root: Root) {
 	Object.assign(window, {
 		ateamWindow: { isFullScreen: () => false, onFullScreen: subscribe },
 		ateamHost: {
+			macBrowserSessions: empty,
+			onMacBrowserSessions: subscribe,
 			origins: async () => ({ "beta-box": "box" }),
 			connected: async () => [{ alias: "box", info: { agents: [], protocolVersion: 40 } }],
 			list: empty,

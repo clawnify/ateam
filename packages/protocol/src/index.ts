@@ -735,6 +735,8 @@ export interface AgentDTO {
 }
 
 export interface SessionDTO {
+	/** Present when this session needs a browser choice or is using the box browser. */
+	browserRoute?: "unavailable" | "setup" | "own-unavailable" | "own" | "preferred";
 	id: string;
 	taskId: string;
 	agentId: string;
@@ -1709,13 +1711,14 @@ export interface AteamApi {
 		install(taskId: string): Promise<void>;
 	};
 	browser: {
+		selectSession(taskId: string, terminalId: string, target: "own" | "preferred"): Promise<void>;
 		/**
 		 * Resolve the URL of the browser on this task's box: its Chrome's desktop in
 		 * noVNC, connected and signed in, for THIS client to load. Rejects with the
 		 * reason for a task on this Mac (its browser is your own Chrome) and, with
 		 * BROWSER_NOT_INSTALLED_ERROR, for a box with no browser installed.
 		 */
-		view(taskId: string): Promise<{ url: string }>;
+		view(taskId: string, terminalId?: string): Promise<{ url: string }>;
 		/**
 		 * Install the browser on the task's box (install-browser.sh: apt packages,
 		 * Chrome, TaskWindow, noVNC). Call only after the user said yes to a

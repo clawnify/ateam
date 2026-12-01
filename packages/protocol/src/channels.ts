@@ -108,6 +108,7 @@ export const CH = {
 	editorOpenUrl: "editor:openUrl",
 	editorInstall: "editor:install",
 	browserView: "browser:view",
+	browserSessionSelect: "browser:sessionSelect",
 	browserInstall: "browser:install",
 	browserViewUrl: "browser:viewUrl",
 	ptySpawnAgent: "pty:spawnAgent",

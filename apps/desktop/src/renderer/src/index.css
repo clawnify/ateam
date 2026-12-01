@@ -1027,6 +1027,41 @@ input {
 	color: var(--text-dim);
 	white-space: nowrap;
 }
+.browser-grant {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 2px 0 8px;
+	font-size: 11px;
+}
+.browser-grant button {
+	height: 20px;
+	padding: 0 5px;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0 999px 999px 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+}
+.browser-grant button:hover {
+	background: var(--bg-elev-2);
+}
+.browser-session-choice {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.browser-session-choice button {
+	font-size: inherit;
+	padding: 2px 6px;
+}
 .pill.green {
 	--pill: var(--green);
 	color: var(--green);
