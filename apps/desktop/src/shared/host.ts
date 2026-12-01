@@ -68,6 +68,8 @@ export const HOST_CH = {
 	macBrowserDecide: "host:macBrowserDecide",
 	evtMacBrowserSessions: "host:evtMacBrowserSessions",
 	macLinkSet: "host:macLinkSet",
+	/** Put this Mac (null) or a box in Linked, or take it out (the Settings → Boxes map). */
+	linkedSet: "host:linkedSet",
 	/** Clone+register a repo onto a specific box (connect it first). */
 	provision: "host:provision",
 	/** Install the ateam engine on a reachable SSH box, then connect to it. */
@@ -264,6 +266,8 @@ export interface CrossBoxStatusDTO {
 	pending: number;
 	waiting: string[];
 	on: boolean;
+	/** Boxes taken out of Linked on the map (client.unlinked). */
+	unlinked?: string[];
 	boxes: {
 		alias: string;
 		/** Why it is left out, or why other boxes can't reach it. */
@@ -366,6 +370,12 @@ export interface AteamHost {
 	onMacBrowserSessions(cb: () => void): () => void;
 	/** Turn that on or off: this Mac joins, or leaves, the links of every box it holds. */
 	macLinkSet(on: boolean): Promise<MacLinkStatusDTO>;
+	/** Put this Mac (`null`) or a box in Linked on the Settings → Boxes map, or take
+	 *  it out: everything in Linked reaches everything else in it. */
+	linkedSet(
+		member: string | null,
+		linked: boolean,
+	): Promise<{ cross: CrossBoxStatusDTO; mac: MacLinkStatusDTO }>;
 	/** Connect the box if needed, then clone+register a repo ON it from its remote URL
 	 *  (so a task can run there). Returns the box's project row for that repo. */
 	provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO>;

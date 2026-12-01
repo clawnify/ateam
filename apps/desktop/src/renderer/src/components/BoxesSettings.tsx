@@ -1,14 +1,12 @@
 import { ChevronRight } from "lucide-react";
-import type { MacLinkStatusDTO } from "../../../shared/host";
 import { useState } from "react";
-import { boxesNeedingYou, engineLabel } from "../boxes-settings";
+import { boxesNeedingYou } from "../boxes-settings";
 import { addTailscaleBox, installBox } from "../lib/box-actions";
 import { useSetups } from "../lib/setups";
-import { BoxPage, BoxSetupPage, statusLine, useBoxActions, useBoxes } from "./BoxPage";
-import { CrossBox } from "./CrossBox";
+import { BoxPage, BoxSetupPage, useBoxActions, useBoxes } from "./BoxPage";
 import { DotfilesDefault } from "./Dotfiles";
 import { EnvironmentPicker } from "./EnvironmentPicker";
-import { MacLink } from "./MacLink";
+import { MachineMap } from "./MachineMap";
 import { PhonePairingPage } from "./PhonePairing";
 import {
 	Breadcrumb,
@@ -29,8 +27,8 @@ const PHONE_PAGE = "\0phone";
 // (BoxPage.tsx): what's left to set it up, its Lead, its Access and its GitHub. A box
 // added here opens its page when it's ready. Here too the desktop's Lead chat is moved
 // onto a box (client.leadBox, on the box's page), as the phone picks its Lead box in its
-// own Boxes, the boxes are let reach each other (client.crossBox, CrossBox.tsx), and
-// this Mac's tasks join them (client.macLink, MacLink.tsx).
+// own Boxes. Above the list, a map (MachineMap.tsx) shows which machines reach each
+// other and which browser each box uses, and changes both by dragging.
 // It heads its own section: the list has the section's title and what it's for, a box's
 // page has crumbs back to the list in their place.
 export function BoxesSettings({ title, intro }: { title: string; intro?: string }) {
@@ -39,7 +37,6 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 	const actions = useBoxActions(load, confirm);
 	// The box whose page is open; null shows the list, PHONE_PAGE Pair your iPhone.
 	const [page, setPage] = useState<string | null>(null);
-	const [mac, setMac] = useState<MacLinkStatusDTO | null>(null);
 	const setups = useSetups();
 
 	const heading = (
@@ -150,9 +147,16 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 						/>
 					</span>
 				</div>
-				<CrossBox confirm={confirm} canEnable={rows.length > 1} mac={mac} setMac={setMac} />
-				{rows.length > 0 ? <MacLink confirm={confirm} status={mac} setStatus={setMac} /> : null}
-				{rows.length + pending.length > 0 ? (
+				{rows.length > 0 ? (
+					<MachineMap
+						rows={rows}
+						actions={actions}
+						confirm={confirm}
+						needsYou={needing}
+						onOpenBox={setPage}
+					/>
+				) : null}
+				{pending.length > 0 ? (
 					<ul className="box-list">
 						{pending.map((s) => (
 							<li key={`setup:${s.dest}`}>
@@ -165,38 +169,6 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 												: s.state === "done"
 													? "Set up, connecting…"
 													: "Setting up over SSH…"}
-										</span>
-									</span>
-									<ChevronRight size={16} strokeWidth={1.75} className="box-row-chevron" />
-								</button>
-							</li>
-						))}
-						{rows.map((row) => (
-							<li key={row.alias}>
-								<button type="button" className="box-row" onClick={() => setPage(row.alias)}>
-									<span className="box-card-text">
-										<span className="box-card-title">
-											{row.title}
-											{actions.leadBox === row.alias ? (
-												<span className="box-card-tag">Lead</span>
-											) : null}
-											{needing.has(row.alias) ? (
-												<span className="box-card-dot" role="img" aria-label="needs you" />
-											) : null}
-										</span>
-										<span className="box-card-detail">{row.detail}</span>
-										<span className="box-card-status">
-											<span className={`box-card-state ${row.state}`}>
-												{actions.busy[row.alias] ?? statusLine(row, Date.now())}
-											</span>
-											{!row.updating && (
-												<>
-													{" · "}
-													<span className={row.engine === "behind" ? "box-card-behind" : undefined}>
-														{engineLabel(row)}
-													</span>
-												</>
-											)}
 										</span>
 									</span>
 									<ChevronRight size={16} strokeWidth={1.75} className="box-row-chevron" />

@@ -439,6 +439,19 @@ app
 		app.on("will-quit", () => macBrowser.end());
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
+		// The Settings → Boxes map: one set of linked machines over both switches.
+		ipcMain.handle(HOST_CH.linkedSet, async (_e, member: unknown, linked: unknown) => {
+			if (member !== null && typeof member !== "string") throw new Error("Invalid machine.");
+			const want = linked === true;
+			if (member === null) {
+				if (want) await crossBox.holdBoxesOut();
+				await macLink.set(want);
+			} else {
+				await crossBox.setLinked(member, want);
+				await macLink.refresh();
+			}
+			return { cross: await crossBox.status(), mac: macLink.status() };
+		});
 		registerThemeIpc(async () => {
 			const [projects, boxes] = await Promise.all([
 				host.router.handle(CH.projectsList, []) as Promise<unknown[]>,

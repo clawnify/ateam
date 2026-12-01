@@ -772,7 +772,7 @@ export function SettingsPanel({
 							);
 						if (section.id === "boxes") {
 							return (
-								<section key={section.id} className="settings-section">
+								<section key={section.id} className="settings-section wide">
 									<BoxesSettings title={section.label} intro={rows[0]?.description} />
 								</section>
 							);
