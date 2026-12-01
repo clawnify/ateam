@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
 import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
-import { type Effort, isEffort, resolveEffort } from "@ateam/protocol";
+import { type AgentStatus, type Effort, isEffort, resolveEffort, runsAgent } from "@ateam/protocol";
 import { readAgentEffort } from "./agent-effort";
 import {
 	BOARD_MCP_TOOLS,
@@ -24,6 +24,7 @@ import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
 import { codexThreadIsConversation, latestCodexThreadInDir } from "./codex-threads";
 import { shell } from "./headless";
 import { refreshLoginPath } from "./login-env";
+import { liveAgent } from "./pty/agent-quit";
 import type { Services } from "./services";
 import { labelTask } from "./task-labels";
 import { askConfiguredTextModel } from "./text-model";
@@ -99,13 +100,7 @@ export async function createSessionInCallerTask(
 	input: { callerTerminalId: string; agent: string; prompt?: string },
 ): Promise<{ taskId: string; terminalId: string; agent: string }> {
 	const caller = repo.getSessionByTerminal(services.db, input.callerTerminalId);
-	if (
-		!caller ||
-		caller.agentId === "shell" ||
-		caller.status === "stopped" ||
-		caller.exitedAt != null ||
-		!services.pty.has(caller.terminalId)
-	) {
+	if (!caller || !liveAgent(caller, (id) => services.pty.has(id))) {
 		throw new Error("only a live agent working in a task can create a session");
 	}
 	const task = repo.getTask(services.db, caller.taskId);
@@ -272,13 +267,7 @@ export function liveTabOn(
 ): { terminalId: string } | undefined {
 	const open = repo
 		.listSessionsByTask(services.db, taskId)
-		.find(
-			(s) =>
-				s.agentSessionId === conversationId &&
-				s.exitedAt == null &&
-				s.status !== "stopped" &&
-				services.pty.has(s.terminalId),
-		);
+		.find((s) => s.agentSessionId === conversationId && liveAgent(s, (id) => services.pty.has(id)));
 	return open ? { terminalId: open.terminalId } : undefined;
 }
 
@@ -315,12 +304,12 @@ export function isCodexSideThreadEvent(
  */
 export function adoptReportedConversation(
 	db: Services["db"],
-	session: { id: string; agentId: string; agentSessionId: string | null; status?: string },
+	session: { id: string; agentId: string; agentSessionId: string | null; status: AgentStatus },
 	reportedId: string | undefined,
 	eventType?: string,
 ): void {
 	if (!reportedId) return;
-	if (eventType === "Start" && session.status === "stopped") {
+	if (eventType === "Start" && !runsAgent(session)) {
 		if (reportedId !== session.agentSessionId)
 			repo.updateSession(db, session.id, { agentSessionId: reportedId });
 		return;

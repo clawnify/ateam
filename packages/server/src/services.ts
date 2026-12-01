@@ -5,7 +5,7 @@ import {
 	type SessionScan,
 } from "@ateam/agents";
 import { type AgentSession, type AteamDb, type Project, repo, type Task } from "@ateam/db";
-import type { ProjectDTO, SessionDTO, TaskDTO } from "@ateam/protocol";
+import { type ProjectDTO, runsAgent, type SessionDTO, type TaskDTO } from "@ateam/protocol";
 import { type BoardConnections, boardToolsSentence } from "./board-connections";
 import type { FollowUps } from "./follow-ups";
 import type { HookServer } from "./hooks/hook-server";
@@ -96,7 +96,7 @@ export function taskSessionAgents(
 	for (const s of repo.listSessionsByTask(db, taskId).reverse()) {
 		if (pty.has(s.terminalId)) {
 			// Quitting the agent leaves its live terminal at a shell prompt.
-			const id = s.status === "stopped" ? "shell" : s.agentId;
+			const id = runsAgent(s) ? s.agentId : "shell";
 			agentIds.push(id);
 			tabAgentIds.push(id);
 		} else if (s.exitReason === "reaped" || s.exitReason === "stranded") {

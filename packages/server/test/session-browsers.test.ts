@@ -190,6 +190,10 @@ test("session waits, can use its own browser and can retry the preferred host wi
 		actionStatus = 403;
 		expect((await action("tabs_list")).body).toContain("pairing");
 		expect(state()).toBe("setup");
+		// An agent that quit leaves its pane open as a shell: `stopped` on a live PTY.
+		repo.updateSession(db, session().id, { status: "stopped" });
+		await expect(browsers.select(task.id, terminal, "own")).rejects.toThrow("no longer active");
+		repo.updateSession(db, session().id, { status: "idle" });
 		repo.updateSession(db, session().id, { exitedAt: Date.now() });
 		await expect(browsers.select(task.id, terminal, "own")).rejects.toThrow("no longer active");
 	} finally {

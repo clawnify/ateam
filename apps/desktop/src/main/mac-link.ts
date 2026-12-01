@@ -15,6 +15,7 @@ import {
 	CH,
 	boxSupports,
 	linksClient,
+	runsAgent,
 	withTimeout,
 	type SessionDTO,
 	type TaskDTO,
@@ -61,13 +62,7 @@ async function liveTaskName(link: BoxLink, { taskId, terminalId }: BrowserCaller
 	);
 	if (
 		task.id !== taskId ||
-		!sessions.some(
-			(s) =>
-				s.taskId === taskId &&
-				s.terminalId === terminalId &&
-				s.agentId !== "shell" &&
-				s.status !== "stopped",
-		)
+		!sessions.some((s) => s.taskId === taskId && s.terminalId === terminalId && runsAgent(s))
 	)
 		throw new Error("This task session has ended.");
 	return task.name;

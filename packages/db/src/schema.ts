@@ -15,6 +15,7 @@ const epochMs = (name: string) => integer(name, { mode: "number" }).$defaultFn((
 
 export type KanbanColumn = "todo" | "running" | "needs_attention" | "review" | "merged";
 
+/** As protocol's AgentStatus: ask its runsAgent whether a tab runs an agent. */
 export type AgentStatus = "idle" | "running" | "awaiting_input" | "stopped";
 
 export type PrState = "open" | "merged" | "closed";

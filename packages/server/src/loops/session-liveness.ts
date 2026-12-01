@@ -1,5 +1,6 @@
 import type { AgentSession, AteamDb } from "@ateam/db";
 import { repo } from "@ateam/db";
+import { runsAgent } from "@ateam/protocol";
 
 /**
  * Is an agent process still running? Shared by the board reconciler and the
@@ -23,7 +24,7 @@ export function pidAlive(pid: number | null | undefined): boolean {
 /** A session is live if its pid runs; older sessions with no pid fall back to flags. */
 export function sessionAlive(s: AgentSession): boolean {
 	if (s.pid != null) return pidAlive(s.pid);
-	return s.exitedAt == null && s.status !== "stopped";
+	return s.exitedAt == null && runsAgent(s);
 }
 
 /** Does any session for this task have a live agent process? */
