@@ -3740,26 +3740,27 @@ input {
 .mmap-wrap {
 	/* One spacing for the whole map: inside every labeled group, on every side, between
 	   groups, and between Boxes and Shared browsers. */
-	--mmap-pad: 20px;
+	--mmap-pad: 32px;
+	--mmap-radius: 6px;
 }
 .mmap-workspace {
 	position: relative;
 	margin-top: 12px;
 	padding: var(--mmap-pad);
 	border: 1px dashed var(--border-hover);
-	border-radius: 16px;
+	border-radius: var(--mmap-radius);
 }
 .mmap-boxes,
 .mmap-browsers {
 	position: relative;
 	padding: var(--mmap-pad);
 	border: 1px dashed var(--diagram-border);
-	border-radius: 14px;
+	border-radius: var(--mmap-radius);
 }
 .mmap-zone {
 	position: relative;
 	padding: var(--mmap-pad);
-	border-radius: 12px;
+	border-radius: var(--mmap-radius);
 	transition:
 		border-color 0.15s,
 		background 0.15s;
