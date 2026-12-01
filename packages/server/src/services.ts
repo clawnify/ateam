@@ -161,6 +161,9 @@ export function toTaskDTO(
 		browserUsedAt: t.browserUsedAt ?? null,
 		archivedAt: t.archivedAt ?? null,
 		question: t.question ?? null,
+		...(t.queuedQuestions?.length
+			? { queuedQuestions: t.queuedQuestions.map(({ id, pageId }) => ({ id, pageId })) }
+			: {}),
 		lastReplyAt: t.lastReplyAt ?? null,
 		page: t.page ?? null,
 		proposals: t.proposals?.length ? t.proposals : null,

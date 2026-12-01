@@ -60,7 +60,39 @@ describe("validateAsk", () => {
 });
 
 describe("asking and answering", () => {
+	it("keeps two decisions separate across tabs, failed sends and stale clicks", () => {
+		applyAskUser(db, { taskId: task.id, callerTerminalId: "tab-a", text: "Merge?" }, notify);
+		const first = pending()!;
+		const next = applyAskUser(
+			db,
+			{ taskId: task.id, callerTerminalId: "tab-b", text: "Release?" },
+			notify,
+		);
+		expect(next.reason).toContain("Queued");
+		expect(pending()?.id).toBe(first.id);
+		const answer = (questionId: string) =>
+			answerQuestion(db, send, { taskId: task.id, questionId, answer: "Yes" }, notify);
+		sendResult = { ok: false, reason: "try again" };
+		expect(() => answer(first.id)).toThrow("try again");
+		expect(pending()?.id).toBe(first.id);
+		sendResult = { ok: true, reason: "sent" };
+		answer(first.id);
+		expect(sent.at(-1)).toMatchObject({ toTerminalId: "tab-a" });
+		const second = pending()!;
+		expect(second.text).toBe("Release?");
+		expect(repo.getTask(db, task.id)).toMatchObject({ column: "needs_attention", isUnread: true });
+		expect(() => answer(first.id)).toThrow("already answered");
+		answer(second.id);
+		expect(sent.at(-1)).toMatchObject({ toTerminalId: "tab-b" });
+		expect(repo.getTask(db, task.id)).toMatchObject({
+			question: null,
+			queuedQuestions: null,
+			column: "running",
+		});
+	});
+
 	it("files the question in Needs You, and keeps it there when the agent's turn ends", () => {
+		repo.updateTask(db, task.id, { archivedAt: 1 });
 		const res = applyAskUser(
 			db,
 			{ taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] },
@@ -69,6 +101,7 @@ describe("asking and answering", () => {
 		expect(res.ok).toBe(true);
 		const t = repo.getTask(db, task.id) as Task;
 		expect(t.column).toBe("needs_attention");
+		expect(t.archivedAt).toBeNull();
 		expect(t.isUnread).toBe(true);
 		expect(t.question).toMatchObject({
 			text: "Deploy?",
@@ -90,7 +123,7 @@ describe("asking and answering", () => {
 			{
 				sender: "user",
 				to: task.id,
-				body: 'Answer to your ask_user question "Deploy?"\n\nThe user\'s answer: Wait',
+				body: `Answer to your ask_user question "Deploy?"\nQuestion ID: ${id}\n\nThe user's answer: Wait`,
 			},
 		]);
 		expect(pending()).toBeNull();
@@ -218,7 +251,7 @@ describe("rich options and checklists", () => {
 			notify,
 		);
 		expect(sent[0]?.body).toBe(
-			'Answer to your ask_user question "Delete these branches?"\n\nThe user ticked:\n- old-a\n\nThey left unticked:\n- old-b\n- keep-c',
+			`Answer to your ask_user question "Delete these branches?"\nQuestion ID: ${q?.id}\n\nThe user ticked:\n- old-a\n\nThey left unticked:\n- old-b\n- keep-c`,
 		);
 	});
 

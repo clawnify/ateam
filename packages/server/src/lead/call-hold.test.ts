@@ -137,7 +137,7 @@ describe("a voice call holds the Lead's messages and answers for a tap", () => {
 		const { lead, tool, cards, did } = await setup();
 		try {
 			lead.setCall(true);
-			await tool("answer_question", { task: "t1", answer: "Yes" });
+			await tool("answer_question", { task: "t1", questionId: "q1", answer: "Yes" });
 			const card = cards()[0];
 			expect(card?.text).toBe('**Answer "fix login"?**\n\n> Push to main?\n\nAnswer: **Yes**');
 			await lead.permission(card?.id ?? "", "deny");

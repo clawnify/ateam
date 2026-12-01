@@ -55,6 +55,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			summary TEXT,
 			summary_as_of INTEGER,
 			question TEXT,
+			queued_questions TEXT,
 			page TEXT,
 			proposals TEXT,
 			proposal_outcomes TEXT,
@@ -166,6 +167,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			from_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
 			from_terminal_id TEXT,
 			from_remote TEXT,
+			from_tab_label TEXT,
 			to_terminal_id TEXT,
 			to_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			body TEXT NOT NULL,
@@ -232,6 +234,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE tasks ADD COLUMN last_reply TEXT",
 		"ALTER TABLE tasks ADD COLUMN last_reply_at INTEGER",
 		"ALTER TABLE tasks ADD COLUMN question TEXT",
+		"ALTER TABLE tasks ADD COLUMN queued_questions TEXT",
 		"ALTER TABLE tasks ADD COLUMN page TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposals TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposal_outcomes TEXT",
@@ -271,6 +274,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_remote TEXT",
+		"ALTER TABLE peer_messages ADD COLUMN from_tab_label TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN to_terminal_id TEXT",
 	]) {
 		try {

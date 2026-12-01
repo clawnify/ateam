@@ -5,12 +5,21 @@ export const LEAD_ROLE = {
 	changed: "lead:authorityChanged",
 	status: "lead:role",
 	configure: "lead:configureRole",
+	control: "lead:control",
+	/** User device on the fallback asking for the main conversation. */
+	mainChat: "lead:mainChat",
+	/** The fallback's scoped request on the link to the main. */
+	peerChat: "lead:peerChat",
+	relayKey: "lead:relayKey",
+	grantRelay: "lead:grantRelay",
 } as const;
 
 export interface LeadPair {
 	id: string;
 	main: string;
 	mac: boolean;
+	/** Set when the owner enables read-only sharing with this fallback. */
+	shareHistory?: true;
 	fallback: string;
 }
 
@@ -20,6 +29,16 @@ export interface LeadRole {
 	active: "main" | "fallback" | null;
 	/** The reporting machine's name in this pair. */
 	self: string | null;
+	/** Updated fallback understands explicit handoff. */
+	control?: true;
+	/** Main offers its chat through the fallback. */
+	relay?: true;
+	/** Confirmed by the main over the current relay connection. */
+	historyVersion?: string;
+	/** The user selected the fallback and it stays active until released. */
+	held?: true;
+	/** Main is accepting messages independently until it hears from the fallback. */
+	offline?: true;
 }
 
 export function isLeadPair(value: unknown): value is LeadPair {
@@ -31,7 +50,8 @@ export function isLeadPair(value: unknown): value is LeadPair {
 		name(p.main) &&
 		name(p.fallback) &&
 		p.main !== p.fallback &&
-		typeof p.mac === "boolean"
+		typeof p.mac === "boolean" &&
+		(p.shareHistory === undefined || p.shareHistory === true)
 	);
 }
 
@@ -43,6 +63,10 @@ export function isLeadRole(value: unknown): value is LeadRole {
 		(role.self === null || typeof role.self === "string") &&
 		(role.active === "main" || role.active === "fallback" || role.active === null)
 	);
+}
+
+export function leadControlTarget(role: Pick<LeadRole, "active" | "held">): "main" | "fallback" {
+	return role.active === "main" || (role.active === "fallback" && !role.held) ? "fallback" : "main";
 }
 
 export function activeLead(role: LeadRole): string | null {

@@ -318,7 +318,7 @@ export interface LeadClient {
 	 *  rejects it, but it only ever sends whole conversations, so it isn't asked. */
 	older(beforeId: string, limit: number): Promise<{ items: LeadItem[]; more: boolean }>;
 	/** `files`: paths `attachBytes` returned. */
-	send(text: string, files?: string[]): Promise<void>;
+	send(text: string, files?: string[], submissionId?: string): Promise<void>;
 	/** A file from this device, base64, at most 10 MB decoded. */
 	attachBytes(name: string, base64: string): Promise<LeadFile>;
 	interrupt(): Promise<void>;
@@ -381,7 +381,12 @@ export interface AteamLead {
 	/** Up to `limit` items before `beforeId`, oldest first. */
 	older(beforeId: string, limit: number): Promise<{ items: LeadItem[]; more: boolean }>;
 	/** `files`: paths of files attached in this chat (from attach or attachBytes). */
-	send(text: string, files?: string[], expectedBox?: string | null): Promise<void>;
+	send(
+		text: string,
+		files?: string[],
+		expectedBox?: string | null,
+		submissionId?: string,
+	): Promise<void>;
 	attach(paths: string[] | null, expectedBox?: string | null): Promise<LeadAttachResult>;
 	attachBytes(name: string, data: Uint8Array, expectedBox?: string | null): Promise<LeadFile>;
 	thumb(path: string): Promise<string | null>;
@@ -411,6 +416,15 @@ export interface AteamLead {
 	 *  with null back to this Mac's. Nothing is copied between them. */
 	setHome(box: string | null): Promise<LeadHome>;
 	setFallback(box: string | null): Promise<LeadHome>;
+	mainHistory(
+		pairId: string,
+		request: { op: "snapshot"; count: number },
+	): Promise<{ snapshot: LeadSnapshot }>;
+	mainHistory(
+		pairId: string,
+		request: { op: "older"; before: string; count: number },
+	): Promise<{ items: LeadItem[]; more: boolean }>;
+	control(pairId: string, target: "main" | "fallback"): Promise<void>;
 	onHome(cb: (home: LeadHome) => void): () => void;
 	/** Start a voice call's session: `sdp` is the window's WebRTC offer, `input`
 	 *  the chat so far. Answers OpenAI's SDP answer. Throws with words for the
@@ -429,4 +443,25 @@ export interface AteamLead {
 	/** One short spoken line for a task's reply (`task` its name): what it did or
 	 *  found, and "It needs you." only when it asks the user something. */
 	callNudge(task: string, reply: string): Promise<string>;
+}
+
+/** Keep the same receipt when retrying the same draft after a lost reply. */
+export function leadSubmission(
+	previous: { key: string; id: string } | undefined,
+	text: string,
+	files: string[],
+	createId: () => string,
+) {
+	const key = JSON.stringify([text, ...files]);
+	return previous?.key === key ? previous : { key, id: createId() };
+}
+
+/** Refresh a tail while retaining older pages already loaded by this viewer. */
+export function mergeLeadTail(previous: LeadSnapshot | null, next: LeadSnapshot): LeadSnapshot {
+	const start = next.items[0];
+	const overlap =
+		previous && next.more && start ? previous.items.findIndex((item) => item.id === start.id) : -1;
+	return previous && overlap >= 0
+		? { ...next, more: previous.more, items: [...previous.items.slice(0, overlap), ...next.items] }
+		: next;
 }

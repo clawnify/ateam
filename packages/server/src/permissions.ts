@@ -24,7 +24,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, repo, type TaskQuestion } from "@ateam/db";
-import { CLEAR_QUESTION, MAX_ANSWER, MAX_QUESTION } from "./questions";
+import { MAX_ANSWER, MAX_QUESTION } from "./questions";
 
 /** What Claude's PermissionRequest hook hands over (its stdin JSON). */
 export interface PermissionAsk {
@@ -220,7 +220,7 @@ export class PermissionBridge {
 						kind: "permission" as const,
 					}),
 		};
-		repo.updateTask(db, task.id, { question, column: "needs_attention", isUnread: true });
+		repo.enqueueTaskQuestion(db, task.id, question);
 		this.deps.notify(task.id);
 
 		let resolve!: (d: PermissionDecision) => void;
@@ -352,15 +352,14 @@ export class PermissionBridge {
 		clearTimeout(p.timer);
 		this.pending.delete(p.questionId);
 		p.resolve(decision);
-		const task = repo.getTask(this.deps.db, p.taskId);
-		// Only this prompt's card comes down: an ask_user question asked since stays.
-		if (task?.question?.id === p.questionId) {
-			repo.updateTask(this.deps.db, p.taskId, {
-				...CLEAR_QUESTION,
-				// The agent is past its prompt: left at awaiting_input, the card
-				// would be held in Needs You (repo.updateTask).
-				...(column ? { column, agentStatus: "running" as const, isUnread: false } : {}),
-			});
+		if (
+			repo.removeTaskQuestion(
+				this.deps.db,
+				p.taskId,
+				p.questionId,
+				column ? { column, agentStatus: "running", isUnread: false } : {},
+			)
+		) {
 			this.deps.notify(p.taskId);
 		}
 	}

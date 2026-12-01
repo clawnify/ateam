@@ -12,6 +12,7 @@ export function useLeadBadge(
 	lead: LeadClient | null,
 	box: string | null,
 	looking: boolean,
+	historyVersion?: string,
 ): LeadBadge {
 	const [state, setState] = useState(EMPTY_BADGE);
 	const [seen, setSeen] = useState<number | null>(null);
@@ -44,7 +45,7 @@ export function useLeadBadge(
 			live = false;
 			off();
 		};
-	}, [lead, box]);
+	}, [lead, box, historyVersion]);
 
 	// On screen: everything up to the newest item is seen.
 	useEffect(() => {

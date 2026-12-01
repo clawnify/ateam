@@ -4,6 +4,9 @@ import type { AgentSession, AteamDb, Task } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
+import { peerToken, verifyPeerToken } from "../src/agent-setup";
+import type { BoardHandlers } from "../src/hooks/board-mcp";
+import { HookServer } from "../src/hooks/hook-server";
 import {
 	capPeers,
 	type DeliveryFacts,
@@ -486,7 +489,7 @@ describe("PeerMessenger.send", () => {
 		expect(launched).toHaveLength(1);
 		expect(launched[0]?.taskId).toBe(b.id);
 		expect(launched[0]?.prompt).toContain("please rebase");
-		expect(launched[0]?.prompt).toContain(`to="${a.id}"`);
+		expect(launched[0]?.prompt).toContain(`to="tab:${a.id}:ta"`);
 		expect(repo.listPendingPeerMessages(db, b.id)).toHaveLength(0);
 	});
 
@@ -521,6 +524,222 @@ describe("PeerMessenger.send", () => {
 		expect(messenger.send({ fromTerminalId: "ta", to: last.id, body: "x" }).reason).toContain(
 			"rate limit",
 		);
+	});
+});
+
+describe("replies to a specific tab", () => {
+	it("returns to the sending tab through the board MCP and inbox after its number changes", async () => {
+		const task = addTask("design");
+		const sibling = addSession(task, "claude", "first");
+		const sender = addSession(task, "claude", "second", "running");
+		repo.updateSession(db, sibling.id, { startedAt: 1 });
+		repo.updateSession(db, sender.id, { startedAt: 2 });
+		const other = addTask("review");
+		addSession(other, "opencode", "reviewer", "running");
+
+		const server = new HookServer();
+		const secret = "test-secret";
+		server.setBoardHandlers({
+			sendMessage: async (req) => messenger.send(req),
+		} as BoardHandlers);
+		server.setPeerInbox({
+			verify: (id, token) => verifyPeerToken(secret, id, token),
+			wait: (id) => messenger.wait(id),
+			waitUser: (id) => messenger.waitUser(id),
+			ackUser: () => false,
+		});
+		await server.start();
+		const base = `http://127.0.0.1:${server.port}`;
+		const headers = (id: string) => ({
+			"x-ateam-terminal-id": id,
+			"x-ateam-terminal-token": peerToken(secret, id),
+			"content-type": "application/json",
+		});
+		const send = async (id: string, to: string, message: string) => {
+			const res = await fetch(`${base}/mcp`, {
+				method: "POST",
+				headers: headers(id),
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					method: "tools/call",
+					params: { name: "send_message", arguments: { to, message } },
+				}),
+			});
+			expect((await res.json()).result.isError).toBe(false);
+		};
+		const read = async (id: string) => {
+			const res = await fetch(`${base}/inbox/wait?terminalId=${id}`, {
+				headers: headers(id),
+				signal: AbortSignal.timeout(1800),
+			});
+			expect(res.status).toBe(200);
+			return res.text();
+		};
+		try {
+			await send("second", other.id, "Which revision?");
+			live.delete("first");
+			const question = await read("reviewer");
+			expect(question).toContain('tab "Claude Code 2"');
+			const address = question.match(/send_message tool with to="([^"]+)"/)?.[1] ?? "";
+			expect(address).toBe(`tab:${task.id}:second`);
+			addSession(task, "claude", "busy-sibling", "running");
+			const siblingWait = messenger.wait("busy-sibling");
+			await send("reviewer", address, "Revision 7");
+			expect(repo.listPendingPeerMessages(db, task.id).map((m) => m.body)).toEqual(["Revision 7"]);
+			expect(await read("second")).toContain("Revision 7");
+			siblingWait.cancel();
+		} finally {
+			messenger.stop();
+			server.stop();
+		}
+	});
+
+	it("refuses closed, shell, and wrong-task addresses, including a close while queued", () => {
+		const task = addTask("tabs");
+		const tab = addSession(task, "codex", "original", "running");
+		addSession(task, "shell", "shell");
+		const other = addTask("other");
+		addSession(other, "claude", "peer");
+		const send = (address: string) =>
+			messenger.send({ fromTerminalId: "peer", to: address, body: "reply" });
+		expect(send(`tab:${task.id}:shell`).ok).toBe(false);
+		expect(send(`tab:${task.id}:peer`).ok).toBe(false);
+		const address = `tab:${task.id}:original`;
+		expect(send(address).ok).toBe(true);
+		repo.updateSession(db, tab.id, { exitReason: "closed", exitedAt: now });
+		live.delete("original");
+		addSession(task, "codex", "replacement");
+		messenger.sweep();
+		expect(send(address).ok).toBe(false);
+		expect(allMessages().find((m) => m.toTaskId === task.id)?.error).toContain("closed");
+		expect(launched).toHaveLength(0);
+	});
+
+	it("resumes a closed conversation for the user's answer without reviving its queued peer reply", async () => {
+		const task = addTask("tabs");
+		const tab = addSession(task, "codex", "target", "running");
+		repo.updateSession(db, tab.id, { agentSessionId: "conversation" });
+		const peer = addTask("review");
+		addSession(peer, "claude", "sender");
+		messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:target`, body: "Peer reply" });
+		messenger.sendFrom("user", { to: task.id, toTerminalId: "target", body: "User answer" });
+		repo.updateSession(db, tab.id, { exitReason: "closed", exitedAt: now, status: "stopped" });
+		live.delete("target");
+		messenger.sweep();
+		await flush();
+		expect(launched).toHaveLength(1);
+		expect(launched[0]?.target?.agentSessionId).toBe("conversation");
+		expect(launched[0]?.prompt).toContain("User answer");
+		expect(launched[0]?.prompt).not.toContain("Peer reply");
+		expect(allMessages().find((m) => m.body === "Peer reply")?.error).toContain("closed");
+	});
+
+	it("keeps a pending tab reply out of a task-wide restart batch", async () => {
+		const task = addTask("multi");
+		const target = addSession(task, "opencode", "busy", "running");
+		const newest = addSession(task, "codex", "idle");
+		repo.updateSession(db, newest.id, { lastEventAt: now - 60_000 });
+		const peer = addTask("review");
+		addSession(peer, "claude", "peer");
+		messenger.send({ fromTerminalId: "peer", to: task.id, body: "general request" });
+		messenger.send({ fromTerminalId: "peer", to: `tab:${task.id}:busy`, body: "private reply" });
+		await flush();
+		expect(stopped).toEqual(["idle"]);
+		expect(launched[0]?.prompt).toContain("general request");
+		expect(launched[0]?.prompt).not.toContain("private reply");
+		const received = await messenger.wait(target.terminalId).result;
+		expect(received).toMatchObject({
+			kind: "message",
+			text: expect.stringContaining("private reply"),
+		});
+	});
+
+	it("resumes the addressed sleeping conversation and never substitutes a fresh one", async () => {
+		const task = addTask("multi");
+		const tab = addSession(task, "codex", "sleeping");
+		repo.updateSession(db, tab.id, {
+			agentSessionId: "thread-old",
+			exitReason: "reaped",
+			exitedAt: now,
+		});
+		live.delete("sleeping");
+		addSession(task, "claude", "sibling");
+		const resumes: (string | null | undefined)[] = [];
+		messenger = new PeerMessenger({
+			db,
+			isLive: (id) => live.has(id),
+			lastInputAt: () => null,
+			stopSession: async () => {
+				throw Error("a sibling should never be stopped");
+			},
+			launch: async (_task, _text, opts) => {
+				resumes.push(opts?.target?.agentSessionId);
+				return { terminalId: "resumed", resumed: true };
+			},
+			log: () => {},
+		});
+		const peer = addTask("review");
+		addSession(peer, "claude", "peer");
+		messenger.send({ fromTerminalId: "peer", to: `tab:${task.id}:sleeping`, body: "reply" });
+		await flush();
+		messenger.agentQuit("resumed", true);
+		await flush();
+		expect(resumes).toEqual(["thread-old"]);
+		expect(allMessages().find((m) => m.toTaskId === task.id)?.error).toContain("quit");
+	});
+
+	it("preserves the return address across boxes and enqueues on the restored Codex thread", async () => {
+		const task = addTask("multi");
+		const tab = addSession(task, "codex", "original");
+		repo.updateSession(db, tab.id, { startedAt: 1, agentSessionId: "thread" });
+		const sent = messenger.outgoing({
+			fromTerminalId: "original",
+			to: "remote-task",
+			body: "question",
+		});
+		if (!sent.ok) throw Error(sent.reason);
+		expect(sent.from.terminalId).toBe("original");
+		const question = formatForRecipient([
+			{ from: { ...sent.from, box: "box-one" }, body: sent.body },
+		]);
+		const address = question.match(/send_message tool with to="([^"]+)"/)?.[1] ?? "";
+		live.delete("original");
+		repo.updateSession(db, tab.id, { exitReason: "restored", exitedAt: now });
+		const restored = addSession(task, "codex", "new-terminal");
+		repo.updateSession(db, restored.id, { agentSessionId: "thread" });
+		const sibling = addSession(task, "codex", "sibling");
+		repo.updateSession(db, sibling.id, { agentSessionId: "other-thread", lastEventAt: now });
+		const queued: { terminalId: string; text: string }[] = [];
+		messenger = new PeerMessenger({
+			db,
+			isLive: (id) => live.has(id),
+			lastInputAt: () => null,
+			stopSession: async () => {},
+			launch: async () => null,
+			log: () => {},
+			queue: async (s, text) => {
+				queued.push({ terminalId: s.terminalId, text });
+				return true;
+			},
+		});
+		expect(
+			messenger.receive({
+				to: address,
+				body: "answer",
+				from: {
+					box: "box-two",
+					taskId: "remote-task",
+					name: "other",
+					agent: "Claude Code 3",
+					terminalId: "remote-terminal",
+				},
+			}).ok,
+		).toBe(true);
+		await flush();
+		expect(queued.map((q) => q.terminalId)).toEqual(["new-terminal"]);
+		expect(queued[0]?.text).toContain('tab "Claude Code 3"');
+		expect(queued[0]?.text).toContain('to="tab:remote-task:remote-terminal"');
 	});
 });
 
@@ -624,7 +843,7 @@ describe("PeerMessenger across boxes (cross-box)", () => {
 			ok: true,
 			body: "hi",
 			hop: 1,
-			from: { taskId: a.id, name: "a", agent: expect.any(String) },
+			from: { taskId: a.id, name: "a", agent: expect.any(String), terminalId: "ta" },
 		});
 		expect(messenger.outgoing({ fromTerminalId: "nope", to: "remote-1", body: "hi" }).ok).toBe(
 			false,
@@ -835,6 +1054,40 @@ function deliveredVia(taskId: string): (string | null)[] {
 }
 
 describe("The user's own words to a Claude conversation", () => {
+	it("keeps an earlier peer's Yes separate from the user's answer to a board question", async () => {
+		const peer = addTask("reviewer");
+		const task = addTask("release", "claude");
+		addSession(peer, "claude", "review-tab");
+		addConversation(task, "release-tab", "running");
+		const sent = messenger.send({ fromTerminalId: "review-tab", to: task.id, body: "Yes" });
+		expect(sent.ok).toBe(true);
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
+
+		const receipt = applyAskUser(db, {
+			taskId: task.id, callerTerminalId: "release-tab", text: "Publish the release?",
+		}, () => {});
+		const question = repo.getTask(db, task.id)!.question!;
+		expect(receipt.reason).toContain(question.id);
+		const peerMessage = await messenger.wait("release-tab").result;
+		if (peerMessage.kind !== "message") throw new Error("expected the queued peer message");
+		expect(peerMessage.text).toContain('task "reviewer"');
+		expect(peerMessage.text).toContain("separate from this peer message");
+		expect(peerMessage.text.endsWith("\n\nYes")).toBe(true);
+		expect(peerMessage.text).not.toContain(question.id);
+		expect(repo.getTask(db, task.id)?.question?.id).toBe(question.id);
+
+		const userInbox = messenger.waitUser("release-tab");
+		answerQuestion(db, (sender, req) => messenger.sendFrom(sender, req), {
+			taskId: task.id, questionId: question.id, answer: "Wait",
+		}, () => {});
+		const answer = await userInbox.result;
+		if (answer.kind !== "message") throw new Error("expected the user's board answer");
+		expect(answer.text).toContain("Message from the user");
+		expect(answer.text).toContain(`Question ID: ${question.id}`);
+		expect(answer.text.endsWith("The user's answer: Wait")).toBe(true);
+		expect(repo.getTask(db, task.id)?.question).toBeNull();
+	});
+
 	it("go to its mod, held until it acks that the prompt went in", async () => {
 		const b = addTask("b", "claude");
 		addConversation(b, "tb");
@@ -1053,6 +1306,21 @@ describe("PeerMessenger.listPeers", () => {
 		expect(messenger.listPeers(undefined)[0]?.summary).toBe(
 			"Board loads in 200ms; PR #12 is open.",
 		);
+	});
+});
+
+describe("PeerMessenger.recipientPeers", () => {
+	it("resolves merged and archived recipients outside the default list", () => {
+		const merged = addTask("video-carousel");
+		repo.updateTask(db, merged.id, { column: "merged" });
+		const archived = addTask("old-carousel");
+		repo.updateTask(db, archived.id, { archivedAt: now });
+		expect(messenger.listPeers(undefined)).toEqual([]);
+		for (const to of [merged.id, "VIDEO-CAROUSEL", merged.branch]) {
+			expect(messenger.recipientPeers(to).map((p) => p.taskId)).toEqual([merged.id]);
+		}
+		expect(messenger.recipientPeers(archived.id).map((p) => p.taskId)).toEqual([archived.id]);
+		expect(messenger.recipientPeers("carousel")).toEqual([]);
 	});
 });
 
@@ -1746,5 +2014,75 @@ describe("capPeers", () => {
 		expect(got.peers).toHaveLength(25);
 		expect(got.peers.at(-1)?.name).toBe("me");
 		expect(got.peers.filter((p) => p.you)).toHaveLength(1);
+	});
+});
+
+// An agent that quits (/exit) leaves its pane open as a shell, its session
+// `stopped` on a live PTY (pty/agent-quit.ts). Counted as the task's busy
+// agent, it held every message for as long as the tab stayed open.
+describe("A task whose agent quit but whose tab is still open", () => {
+	function quitPane(task: Task, agentId: string, terminalId: string): AgentSession {
+		return addSession(task, agentId, terminalId, "stopped");
+	}
+
+	it("starts its agent for a message rather than waiting on the shell", async () => {
+		const a = addTask("a");
+		addSession(a, "claude", "ta");
+		const b = addTask("b", "claude");
+		quitPane(b, "claude", "tb");
+		expect(messenger.listPeers(undefined).find((p) => p.taskId === b.id)?.state).toBe(
+			"not_running",
+		);
+
+		const r = messenger.send({ fromTerminalId: "ta", to: b.id, body: "please rebase" });
+		expect(r.reason).toContain("starting it");
+		await flush();
+		expect(launched.map((l) => l.taskId)).toEqual([b.id]);
+		expect(launched[0]?.prompt).toContain("please rebase");
+		// The shell is the user's: nothing stops it.
+		expect(stopped).toEqual([]);
+		expect(live.has("tb")).toBe(true);
+	});
+
+	it("does the same for the Lead and for the user's own words", async () => {
+		const b = addTask("b", "claude");
+		const quit = quitPane(b, "claude", "tb");
+		repo.updateSession(db, quit.id, { agentSessionId: "conv-1" });
+		expect(messenger.sendFrom("lead", { to: b.id, body: "from the Lead" }).reason).toContain(
+			"starting it",
+		);
+		await flush();
+		const c = addTask("c", "claude");
+		quitPane(c, "claude", "tc");
+		messenger.sendFrom("user", { to: c.id, body: "go ahead" });
+		await flush();
+		expect(launched.map((l) => l.taskId)).toEqual([b.id, c.id]);
+	});
+
+	// OpenCode reports no hook events, so an agent the user runs again in that
+	// pane shows itself only by its listener asking for messages.
+	it("hands it to an agent run again in that pane whose listener is asking", async () => {
+		const a = addTask("a");
+		addSession(a, "claude", "ta");
+		const b = addTask("b", "opencode");
+		quitPane(b, "opencode", "tb");
+		const { result } = messenger.wait("tb");
+		const r = messenger.send({ fromTerminalId: "ta", to: b.id, body: "ping" });
+		expect(r.reason).toContain("delivered to its agent now");
+		expect((await result).kind).toBe("message");
+		expect(launched).toEqual([]);
+	});
+
+	it("leaves a message for the task's other, busy agent to that one", async () => {
+		const b = addTask("b", "codex");
+		addSession(b, "codex", "tb-busy", "running");
+		const quit = quitPane(b, "claude", "tb");
+		// The quit pane saw the latest event: it must not stand in for the busy one.
+		repo.updateSession(db, quit.id, { lastEventAt: now });
+		expect(messenger.sendFrom("lead", { to: b.id, body: "later" }).reason).toContain(
+			"queued: its agent is busy",
+		);
+		await flush();
+		expect(launched).toEqual([]);
 	});
 });

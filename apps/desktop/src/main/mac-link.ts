@@ -3,7 +3,8 @@
 // with `client.macLink` on, the Mac offers itself on each connection it holds
 // (links:offer) and serves the box back down it (duplex.ts), narrowed to what a
 // link may do whatever the box says of itself: read the board and send messages,
-// never a terminal, git, or an answer in the user's name. The other way, this
+// never a terminal, git, or an answer in the user's name. A configured Lead
+// fallback can also read the main chat and relay text to it. The other way, this
 // Mac's own engine gets the boxes it holds as links (BoxLinks.attach), so agents
 // here list and message their tasks.
 //
@@ -81,6 +82,7 @@ export function startMacLink(
 	name: string,
 	log: (line: string) => void = () => {},
 	browser?: MacBrowser,
+	mainChat?: (alias: string, id: unknown, request: unknown) => Promise<unknown>,
 ): MacLink {
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
@@ -125,6 +127,12 @@ export function startMacLink(
 		const exit = link.rpc.on("ptyExit", endSession);
 		const quit = link.rpc.on("agentQuit", endSession);
 		const stopServing = serveRpc(engine, dispatcher, link.back, [], {
+			peerChat:
+				mainChat &&
+				(async (id, _key, request) => {
+					if (!on() || host.boxLink(alias) !== link) throw new Error("This Mac link ended.");
+					return mainChat(alias, id, request);
+				}),
 			link: {
 				name: alias,
 				limiter,

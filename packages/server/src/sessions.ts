@@ -1,6 +1,7 @@
 // Task creation and terminal launch, shared by RPC, the board MCP and Loops.
 // Every agent session uses the same launch path as the composer.
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
@@ -18,7 +19,7 @@ import {
 	peerToken,
 	removeAteamCodexHooks,
 } from "./agent-setup";
-import { ensureAntigravityConfig } from "./agent-setup/antigravity";
+import { ensureAntigravityPlugin, removeWorktreePlugin } from "./agent-setup/antigravity";
 import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
 import { codexThreadIsConversation, latestCodexThreadInDir } from "./codex-threads";
 import { shell } from "./headless";
@@ -307,14 +308,24 @@ export function isCodexSideThreadEvent(
  * turn's end. With the id on the row, a restart or a restored tab resumes it by
  * id, and two of them at once meet in spawnAgentInTask instead of putting two
  * agents on it. Never over an id already there: Ateam minted it, or a resume
- * picked it.
+ * picked it. Except in a pane whose agent quit (`stopped`, pty/agent-quit.ts):
+ * a Start there is an agent the user ran by hand (engine.ts,
+ * sessionStatusAfter), and the conversation is the one it reports. Kept on
+ * the old id, a restart would kill it and reopen the one that quit.
  */
 export function adoptReportedConversation(
 	db: Services["db"],
-	session: { id: string; agentId: string; agentSessionId: string | null },
+	session: { id: string; agentId: string; agentSessionId: string | null; status?: string },
 	reportedId: string | undefined,
+	eventType?: string,
 ): void {
-	if (!reportedId || session.agentSessionId) return;
+	if (!reportedId) return;
+	if (eventType === "Start" && session.status === "stopped") {
+		if (reportedId !== session.agentSessionId)
+			repo.updateSession(db, session.id, { agentSessionId: reportedId });
+		return;
+	}
+	if (session.agentSessionId) return;
 	if (getAgent(session.agentId)?.sessionIdFlag) return;
 	repo.updateSession(db, session.id, { agentSessionId: reportedId });
 }
@@ -519,13 +530,6 @@ async function launchAgent(
 			: undefined
 		: desktopMcpConfig(services.userDataDir);
 	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
-	if (agent.id === "antigravity") {
-		await ensureAntigravityConfig(task.worktreePath, [
-			"ateam_board",
-			...(desktop ? ["desktop"] : []),
-			...(taskwindow ? ["taskwindow"] : []),
-		]);
-	}
 	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
@@ -575,7 +579,12 @@ async function launchAgent(
 		hooksDir: services.hooksDir,
 		token,
 	});
-	if (agent.id === "antigravity") env.ATEAM_WORKTREE = task.worktreePath;
+	if (agent.id === "antigravity") {
+		env.ATEAM_WORKTREE = task.worktreePath;
+		// The home agy will read: the one in the env it is launched with.
+		await ensureAntigravityPlugin(env.HOME || homedir());
+		await removeWorktreePlugin(task.worktreePath);
+	}
 	// Run the agent in a login shell, then drop to an interactive shell so
 	// the pane stays usable after the agent exits. Auto appends the agent's
 	// automatic-mode flag; resume relaunches its most recent conversation here.

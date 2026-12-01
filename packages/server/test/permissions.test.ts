@@ -4,6 +4,7 @@ import type { AteamDb, Task } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
+import { answerQuestion, applyAskUser } from "../src/questions";
 import {
 	ALLOW,
 	ALLOW_ALWAYS,
@@ -59,6 +60,32 @@ const ask = (suggestions: unknown[] = [SUGGESTION]) =>
 const question = () => repo.getTask(db, task.id)?.question;
 
 describe("PermissionBridge", () => {
+	it("keeps the board question when a queued terminal prompt ends, and promotes the next live prompt", async () => {
+		applyAskUser(db, { taskId: task.id, text: "Release?" }, () => {});
+		const boardId = question()!.id;
+		const expired = ask();
+		expect(question()?.id).toBe(boardId);
+		expired.cancel();
+		expect(await expired.result).toBeNull();
+		expect(question()?.id).toBe(boardId);
+		const live = ask();
+		answerQuestion(
+			db,
+			() => {
+				throw new Error("dismissal sent a message");
+			},
+			{ taskId: task.id, questionId: boardId, answer: null },
+			() => {},
+		);
+		expect(question()?.kind).toBe("permission");
+		applyAskUser(db, { taskId: task.id, text: "Publish?" }, () => {});
+		bridge.answer(question()!.id, DENY);
+		expect(await live.result).toMatchObject({
+			hookSpecificOutput: { decision: { behavior: "deny" } },
+		});
+		expect(question()?.text).toBe("Publish?");
+	});
+
 	it("files the prompt as the task's question and answers Allow as Claude's decision", async () => {
 		const { result } = ask();
 		const q = question();

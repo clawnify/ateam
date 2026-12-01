@@ -94,8 +94,10 @@ export async function checkProjectSwitching(root: Root) {
 		},
 	});
 	Object.assign(window, {
+		ateamPins: { read: async () => ({ tasks: [], grids: {} }), onChange: subscribe },
 		ateamWindow: { isFullScreen: () => false, onFullScreen: subscribe },
 		ateamHost: {
+			...window.ateamHost,
 			macBrowserSessions: empty,
 			onMacBrowserSessions: subscribe,
 			origins: async () => ({ "beta-box": "box" }),
@@ -258,10 +260,13 @@ export async function checkProjectSwitching(root: Root) {
 
 	await open(boxTask.name);
 	Object.assign(window.ateam.pty, {
-		listForTask: async (id: string) =>
-			[draft, second, boxTask].some((t) => t.id === id)
-				? [{ taskId: id, terminalId: `term-${id}`, agentId: "codex", status: "running" }]
-				: [],
+		listForTask: async (id: string) => {
+			if (![draft, second, boxTask].some((t) => t.id === id)) return [];
+			const agent = { taskId: id, terminalId: `term-${id}`, agentId: "codex", status: "running" };
+			return id === draft.id
+				? [agent, { ...agent, terminalId: "draft-shell", agentId: "shell" }]
+				: [agent];
+		},
 	});
 	const split = await wait(
 		() => document.querySelector<HTMLButtonElement>('[aria-label="Mission Control: Split layout"]'),
@@ -295,6 +300,134 @@ export async function checkProjectSwitching(root: Root) {
 	checks.push(
 		"Mission Control restores the grid layout, page and highlighted tile across machines and modes",
 	);
+
+	const search = document.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+	const keyDown = (key: string, metaKey = false) =>
+		document.activeElement!.dispatchEvent(
+			new KeyboardEvent("keydown", { bubbles: true, key, metaKey }),
+		);
+	const typeSearch = (value: string) => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+		search.dispatchEvent(new Event("input", { bubbles: true }));
+	};
+	const results = () => document.querySelector(".ts-results");
+	const terminal = document.querySelector<HTMLTextAreaElement>(".tile .xterm-helper-textarea")!;
+	terminal.focus();
+	keyDown("f", true);
+	await wait(() => document.activeElement === search, "Cmd+F from a terminal");
+	typeSearch("Draft");
+	await wait(results, "task matches");
+	keyDown("f", true);
+	await wait(
+		() => document.activeElement === terminal && !search.value && !results(),
+		"toggle back to the terminal",
+	);
+	keyDown("f", true);
+	typeSearch("Draft");
+	await wait(results, "new search");
+	window.dispatchEvent(new Event("blur"));
+	window.dispatchEvent(new Event("focus"));
+	await wait(() => !results() && !search.value, "dismissed search after returning to the window");
+	checks.push(
+		"Cmd+F toggles terminal and search focus, and window focus cannot reopen stale results",
+	);
+
+	const otherPage = [draft, second].find((t) => t.name !== lastTile)!;
+	keyDown("f", true);
+	typeSearch(otherPage.name);
+	await wait(results, "off-page task match");
+	keyDown("Enter");
+	await wait(
+		() => highlighted() === otherPage.name && document.activeElement?.closest(".tile.highlighted"),
+		"search jumps to the other page and focuses the tile",
+	);
+	keyDown("f", true);
+	typeSearch("#bug");
+	await wait(() => search.value === "#bug" && !results(), "tag filter");
+	keyDown("Escape");
+	await wait(
+		() => search.value === "#bug" && document.activeElement !== search && !results(),
+		"tag filter survives dismissal",
+	);
+	Object.assign(window.ateam, {
+		search: {
+			sessions: async (opts: { projectId: string }) =>
+				opts.projectId === draft.projectId
+					? [
+							{
+								taskId: draft.id,
+								taskName: draft.name,
+								sessionId: "shell",
+								terminalId: "draft-shell",
+								excerpt: "Session match",
+							},
+						]
+					: [],
+		},
+	});
+	keyDown("f", true);
+	typeSearch("Session match");
+	await click(".ts-hit-name", "Find the session that did this");
+	await click(".ts-hit-why", "Session match");
+	await wait(
+		() =>
+			document.activeElement?.closest('[data-terminal-id="draft-shell"]') &&
+			highlighted() === draft.name,
+		"session search focuses the matching terminal in the grid",
+	);
+	checks.push("tag filters survive Escape and a session result focuses its exact terminal");
+
+	const auto = document.querySelector<HTMLButtonElement>(
+		'[aria-label="Mission Control: Auto layout"]',
+	)!;
+	const countButton = () =>
+		document.querySelector<HTMLButtonElement>('[aria-label^="Terminals per page:"]');
+	if (countButton()) throw new Error("Fixed layout showed the Auto count");
+	auto.click();
+	await wait(() => document.querySelector('.mc[data-layout="auto"] .tile'), "Auto grid");
+	const count = await wait(countButton, "Auto count");
+	const autoRect = auto.getBoundingClientRect();
+	const countRect = count.getBoundingClientRect();
+	if (
+		auto.nextElementSibling !== count ||
+		countRect.left < autoRect.right ||
+		countRect.width !== autoRect.width ||
+		countRect.height !== autoRect.height
+	) {
+		throw new Error("Auto count must sit to the right at the same size");
+	}
+	const initial = Number(count.textContent);
+	for (let i = 0; i < 10; i++) {
+		const expected = (Number(count.textContent) % 10) + 1;
+		count.click();
+		await wait(() => Number(count.textContent) === expected, `count ${expected}`);
+		if (expected === 1 || expected >= 3) {
+			await wait(() => tiles().length === Math.min(expected, 3), `visible tiles at ${expected}`);
+		}
+	}
+	count.click();
+	const saved = (initial % 10) + 1;
+	await wait(() => Number(count.textContent) === saved, "manual count");
+	split.click();
+	await wait(() => !countButton(), "count hidden in Split");
+	auto.click();
+	await wait(() => Number(countButton()?.textContent) === saved, "saved Auto count");
+	auto.click();
+	await wait(() => Number(countButton()?.textContent) === initial, "automatic sizing restored");
+	checks.push(
+		"Auto count matches its icon, cycles through ten page sizes and restores automatic sizing",
+	);
+
+	await click(".mcmode", "Loops");
+	await wait(() => !tiles().length, "empty grid before missing-tile search");
+	keyDown("f", true);
+	typeSearch(draft.name);
+	await click(".ts-hit-name", draft.name);
+	await expectPanel(draft.name);
+	checks.push(
+		"a task search focuses its tile across pages and opens the panel when the tile is missing",
+	);
+
 	Object.assign(window.ateam.pty, { listForTask: empty });
 	await switchTo("All projects");
 	await expectPanel(draft.name);

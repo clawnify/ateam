@@ -498,10 +498,21 @@ export function BoxPage({
 					<div className="box-lead-row">
 						<span className="gh-access-muted">
 							Main Lead on {actions.role.pair.main}. Fallback Lead on {actions.role.pair.fallback}.{" "}
-							{actions.role.active
-								? `${actions.role.pair[actions.role.active]} is active.`
-								: "Active Lead unknown."}
+							{actions.role.offline
+								? "The main Lead has local control while disconnected."
+								: actions.role.active
+									? `${actions.role.pair[actions.role.active]} is active.`
+									: "Active Lead unknown."}
 						</span>
+						{actions.role.pair.fallback === row.alias && !actions.role.pair.shareHistory && (
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => void actions.setFallback(row, true)}
+							>
+								Share main history
+							</Button>
+						)}
 						{actions.role.pair.fallback === row.alias && (
 							<Button
 								size="xs"
@@ -541,7 +552,7 @@ export function BoxPage({
 								variant="outline"
 								onClick={() => void actions.setFallback(row, true)}
 							>
-								Use as fallback
+								Use as fallback and share main history
 							</Button>
 						)}
 					</div>

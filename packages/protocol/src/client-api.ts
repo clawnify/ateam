@@ -138,7 +138,8 @@ export function leadClient(rpc: RpcClient): LeadClient {
 				: call(LEAD_CH.snapshot)) as Promise<LeadSnapshot>,
 		older: (beforeId, limit) =>
 			call(LEAD_CH.older, beforeId, limit) as Promise<{ items: LeadItem[]; more: boolean }>,
-		send: async (text, files) => void (await call(LEAD_CH.send, text, files ?? [])),
+		send: async (text, files, id) =>
+			void (await call(LEAD_CH.send, text, files ?? [], ...(id ? [id] : []))),
 		attachBytes: (name, base64) => call(LEAD_CH.attachBytes, name, base64) as Promise<LeadFile>,
 		interrupt: async () => void (await call(LEAD_CH.interrupt)),
 		reset: async () => void (await call(LEAD_CH.reset)),

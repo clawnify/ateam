@@ -237,9 +237,10 @@ export const tasks = sqliteTable(
 		/** The `lastEventAt` the summary covers. Activity after it makes the
 		 *  summary stale, so the next quiet spell writes a new one. */
 		summaryAsOf: integer("summary_as_of"),
-		/** What the agent asked the user (ask_user) and waits on; null when
-		 *  nothing is pending. One at a time: a new ask replaces it. */
+		/** The question currently shown by every client. */
 		question: text("question", { mode: "json" }).$type<TaskQuestion>(),
+		/** Later questions on the same task, in the order they arrived. */
+		queuedQuestions: text("queued_questions", { mode: "json" }).$type<TaskQuestion[]>(),
 		/** The page the agent made for the user (show_page); its HTML is in
 		 *  task_pages, so listing the board never reads it. */
 		page: text("page", { mode: "json" }).$type<TaskPage>(),
@@ -453,6 +454,9 @@ export const peerMessages = sqliteTable(
 		/** An agent on another box (cross-box): JSON of RemoteSenderDTO, for the
 		 *  recipient's header. Its fromTerminalId is then `ateam:task:<its task id>`. */
 		fromRemote: text("from_remote"),
+		/** The sender's tab label at send time, before a sibling can close and renumber it. */
+		fromTabLabel: text("from_tab_label"),
+		/** Null for task-wide delivery. Otherwise identifies the addressed tab's session row. */
 		toTerminalId: text("to_terminal_id"),
 		toTaskId: text("to_task_id")
 			.notNull()

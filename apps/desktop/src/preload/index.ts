@@ -1,9 +1,11 @@
+import "./task-pins";
 import {
 	type AteamApi,
 	type AteamLead,
 	CH,
 	type KanbanColumn,
 	LEAD_CH,
+	LEAD_ROLE,
 	type LeadEvent,
 	type LeadHome,
 	type LoopDTO,
@@ -295,7 +297,9 @@ const lead: AteamLead = {
 	updateSettings: (machine, patch) => ipcRenderer.invoke(LEAD_CH.updateSettings, machine, patch),
 	snapshot: (opts) => ipcRenderer.invoke(LEAD_CH.snapshot, opts),
 	older: (beforeId, limit) => ipcRenderer.invoke(LEAD_CH.older, beforeId, limit),
-	send: (text, files, expectedBox) => ipcRenderer.invoke(LEAD_CH.send, text, files, expectedBox),
+	mainHistory: (id, request) => ipcRenderer.invoke(LEAD_ROLE.mainChat, id, request),
+	send: (text, files, expectedBox, id) =>
+		ipcRenderer.invoke(LEAD_CH.send, text, files, expectedBox, id),
 	attach: (paths, expected) => ipcRenderer.invoke(LEAD_CH.attach, paths, expected),
 	attachBytes: (name, data, expected) =>
 		ipcRenderer.invoke(LEAD_CH.attachBytes, name, data, expected),
@@ -317,6 +321,7 @@ const lead: AteamLead = {
 	home: () => ipcRenderer.invoke(LEAD_CH.home),
 	setHome: (box) => ipcRenderer.invoke(LEAD_CH.setHome, box),
 	setFallback: (box) => ipcRenderer.invoke(LEAD_CH.setFallback, box),
+	control: (pairId, target) => ipcRenderer.invoke(LEAD_ROLE.control, pairId, target),
 	onHome: (cb: (home: LeadHome) => void) => {
 		const handler = (_: unknown, home: LeadHome) => cb(home);
 		ipcRenderer.on(LEAD_CH.evtHome, handler);

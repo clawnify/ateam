@@ -18,6 +18,7 @@ import type {
 	MergeStrategy,
 	PtyDataEvent,
 	PtyExitEvent,
+	RemoteSenderDTO,
 	TaskDTO,
 } from "@ateam/protocol";
 import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
@@ -40,6 +41,7 @@ import { LoopRunner } from "./loops/runner";
 import { MergeQueue } from "./merge-queue";
 import {
 	capPeers,
+	peerAddress,
 	PEER_SEARCH_LIMIT,
 	type PeerSearch,
 	type PeerView,
@@ -71,7 +73,7 @@ import {
 	proposalsOfTask,
 	takeProposalNote,
 } from "./proposals";
-import { answerQuestion, applyAskUser, CLEAR_QUESTION } from "./questions";
+import { answerQuestion, applyAskUser } from "./questions";
 import { readSettings } from "./settings-file";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
@@ -122,7 +124,7 @@ export interface PeerRelay {
 			to: string;
 			body: string;
 			hop: number;
-			from: { taskId: string; name: string; agent: string };
+			from: Omit<RemoteSenderDTO, "box">;
 		},
 	): Promise<SendResult>;
 }
@@ -174,7 +176,7 @@ export interface Engine {
 	): { ok: boolean; reason: string };
 	/** This box's tasks for an agent on a linked box (peers:list, cross-box):
 	 *  every task in play, or the ones matching a search. */
-	peersForBox(search?: string): PeerView[] | PeerSearch;
+	peersForBox(search?: string, recipient?: string): PeerView[] | PeerSearch;
 	/** A message to a task here from an agent on a linked box (peers:sendFromBox). */
 	messageFromBox(
 		req: { to: unknown; body: unknown; hop?: unknown; from: unknown },
@@ -234,10 +236,13 @@ function mapEventToStatus(eventType: string): AgentStatus {
  * A session's status after `eventType`. A Start is the process coming up (a
  * `--resume`, or compaction mid-turn), not work, so the session keeps what it
  * was. isWorking() reads this: a resume written as "running" held its box awake
- * for as long as the idle pane lived, because only a Stop clears it.
+ * for as long as the idle pane lived, because only a Stop clears it. The one
+ * exception is a pane whose agent quit (`stopped`, pty/agent-quit.ts): a Start
+ * there is an agent the user ran again by hand, at its prompt, so it is `idle`.
  */
 export function sessionStatusAfter(eventType: string, current: AgentStatus): AgentStatus {
-	return eventType === "Start" ? current : mapEventToStatus(eventType);
+	if (eventType !== "Start") return mapEventToStatus(eventType);
+	return current === "stopped" ? "idle" : current;
 }
 
 function mapEventToColumn(eventType: string): KanbanColumn {
@@ -402,8 +407,16 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		get: async (callerTerminalId) => {
 			const view = await buildBoardView(db);
 			const session = callerTerminalId ? repo.getSessionByTerminal(db, callerTerminalId) : undefined;
-			const mine = session ? proposalsOfTask(db, session.taskId) : [];
-			return mine.length > 0 ? { ...view, proposalsFromYourTask: mine } : view;
+			if (!session) return view;
+			const task = repo.getTask(db, session.taskId);
+			const mine = proposalsOfTask(db, session.taskId);
+			return {
+				...view,
+				pendingQuestionsFromYourTask: task?.question
+					? [task.question, ...(task.queuedQuestions ?? [])].map(({ id, text }) => ({ id, text }))
+					: [],
+				...(mine.length ? { proposalsFromYourTask: mine } : {}),
+			};
 		},
 		createSession: (req) => createSessionInCallerTask(services, sendTaskUpdated, req),
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
@@ -430,9 +443,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		sendMessage: async (req) => {
 			const relay = opts.peerRelay;
-			if (!relay?.active() || !peers.missing(req.to)) return peers.send(req);
+			const address = peerAddress(req.to);
+			if (!relay?.active() || !peers.missing(address.task)) return peers.send(req);
 			// No such task here: the linked box that has it takes the message.
-			const found = await relay.find(req.to.trim());
+			const found = await relay.find(address.task);
 			if (found.box === null) return { ok: false, reason: found.reason };
 			const out = peers.outgoing({
 				fromTerminalId: req.fromTerminalId,
@@ -441,7 +455,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			});
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {
-				to: found.taskId,
+				to: address.terminalId ? req.to.trim() : found.taskId,
 				body: out.body,
 				hop: out.hop,
 				from: out.from,
@@ -747,7 +761,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			return;
 		// Before anything below can act on this event: the peer messenger
 		// restarts an agent at its Stop, and that restart must resume by id.
-		adoptReportedConversation(db, session, e.sessionId);
+		adoptReportedConversation(db, session, e.sessionId, e.eventType);
 		// The agent moving on means a prompt held for an Ateam client was answered
 		// in its terminal (or abandoned): take that card down. Its own
 		// PermissionRequest notification is not moving on.
@@ -806,7 +820,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// A fresh launch already filed the card as running when it spawned, and
 		// its first Working follows within seconds; a resume sits idle at the
 		// prompt and must not move the card or refresh its "last activity".
-		if (e.eventType === "Start") return;
+		if (e.eventType === "Start") {
+			// A pane drawn as a shell holds an agent again (sessionStatusAfter):
+			// the card's tab glyphs follow (liveAgentIds).
+			if (session.status === "stopped") sendTaskUpdated(session.taskId);
+			return;
+		}
 		const task = repo.getTask(db, session.taskId);
 		if (task) {
 			// Activity brings an archived task back, whatever the event: the early
@@ -816,8 +835,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				repo.updateTask(db, task.id, { archivedAt: null, restoredAt: Date.now() });
 				sendTaskUpdated(task.id);
 			}
-			// A pending question holds the card in Needs You whatever this says
-			// (repo.updateTask), so a Stop cannot bury it in Review.
+			// Even UserReply can be about something else. Hook activity updates the
+			// task's status, while its open board question holds it in Needs You.
 			const column = mapEventToColumn(e.eventType);
 			// Subagents fire PreToolUse too, so a Working event must never mask a
 			// pending question — only an explicit user reply (UserReply), Stop, or
@@ -846,16 +865,6 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				// unless the Stop is just a loop's tick ending on schedule.
 				isUnread: mapEventToUnread(e.eventType, ownedByLoop),
 				...(cameBack ? CLEAR_WAIT : {}),
-				// The user typed into the task: that is their answer to its question.
-				...(e.eventType === "UserReply" &&
-				task.question &&
-				(!task.question.askingTerminalId ||
-					task.question.askingTerminalId === e.terminalId ||
-					(session.agentSessionId &&
-						repo.getSessionByTerminal(db, task.question.askingTerminalId)?.agentSessionId ===
-							session.agentSessionId))
-					? CLEAR_QUESTION
-					: {}),
 				// What the Lead chat reads back (tasks:lastReply).
 				...(e.eventType === "Stop" && e.lastAssistantMessage
 					? { lastReply: e.lastAssistantMessage, lastReplyAt: Date.now() }
@@ -982,13 +991,19 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			emitter.emit("loopsUpdated", loopRunner.describe());
 		},
 		messageFrom: (sender, req) => peers.sendFrom(sender, req),
-		peersForBox: (search) =>
-			search ? peers.searchPeers(undefined, search) : peers.listPeers(undefined),
+		peersForBox: (search, recipient) => {
+			if (recipient) return peers.recipientPeers(recipient);
+			return search ? peers.searchPeers(undefined, search) : peers.listPeers(undefined);
+		},
 		messageFromBox: (req, viaBox) => peers.receive(req, viaBox),
 		answerQuestion: (req) => {
 			// A permission prompt is answered by resolving the hook that holds it,
 			// not by a message: the agent is mid-turn, waiting on exactly this.
-			if (permissions.holds(req.questionId)) return permissions.answer(req.questionId, req.answer);
+			if (permissions.holds(req.questionId)) {
+				if (repo.getTask(db, req.taskId)?.question?.id !== req.questionId)
+					throw new Error("That prompt is not the current question on this task.");
+				return permissions.answer(req.questionId, req.answer);
+			}
 			return answerQuestion(db, (sender, r) => peers.sendFrom(sender, r), req, sendTaskUpdated);
 		},
 		clearProposal: (req) => clearProposal(db, req, sendTaskUpdated),

@@ -121,7 +121,7 @@ export class Follower {
 			f.pageId = task.page.id;
 			f.pageAt = task.page.at;
 			this.save();
-			if (task.question?.pageId !== task.page.id)
+			if (!task.page.fromQuestion && task.question?.pageId !== task.page.id)
 				this.o.record({
 					kind: "page",
 					id: randomUUID(),
@@ -134,11 +134,13 @@ export class Follower {
 		const at = task.lastReplyAt ?? 0;
 		if (at <= f.lastReplyAt) return;
 		// Claimed before the read, so a second update for the same turn can't show it twice.
+		const previousReplyAt = f.lastReplyAt;
 		f.lastReplyAt = at;
 		this.save();
 		// A turn that ended by asking (ask_user) says no more than "I asked": the
 		// question's own card, right below the thread, is the message.
-		if (task.question) return;
+		if (task.question && task.question.askedAt > previousReplyAt && task.question.askedAt <= at)
+			return;
 		try {
 			const reply = (await this.o.handle(CH.tasksLastReply, [task.id])) as TaskLastReplyDTO | null;
 			if (reply)

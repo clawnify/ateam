@@ -693,6 +693,8 @@ export interface TaskDTO {
 	 *  waiting on; null when nothing is pending. Absent on an engine older than
 	 *  v19, which reads the same. */
 	question?: TaskQuestionDTO | null;
+	/** Later cards in filing order. Their contents arrive when they become current. */
+	queuedQuestions?: Pick<TaskQuestionDTO, "id" | "pageId">[];
 	/** When the agent last finished a turn with a reply (read it with
 	 *  tasks:lastReply); null until one has. Absent on an engine older than v19. */
 	lastReplyAt?: number | null;
@@ -1210,6 +1212,7 @@ export interface SystemInfo {
 	protocolVersion: number;
 	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
 	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1324,8 +1327,10 @@ export interface RemoteSenderDTO {
 	box: string;
 	taskId: string;
 	name: string;
-	/** The agent's label ("Claude Code"). */
+	/** Sender's display label, including its tab number when known. */
 	agent: string;
+	/** Paired with taskId to address a reply to this tab. Older boxes omit it. */
+	terminalId?: string;
 	/** The Lead chat on that box rather than a task's agent. Through a link it is
 	 *  weighed as a colleague's request, never as the user's own words. */
 	lead?: boolean;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { LeadRole } from "@ateam/protocol";
+import { LEAD_ROLE, type LeadRole, type RpcClient } from "@ateam/protocol";
+import { mainChatClient } from "./main-chat";
 import { resolveLeadRole } from "./lead-role";
 
 describe("the phone's shared Lead", () => {
@@ -25,7 +26,89 @@ describe("the phone's shared Lead", () => {
 		).toEqual({
 			key: fallbackKey,
 			label: "Fallback Lead on Sprite",
+			chatKey: JSON.stringify([pair.id, "fallback"]),
 		});
+	});
+	it("opens the main through the fallback and keeps takeover bound to the pair", () => {
+		const main = row(fallbackKey, "Sprite", "main");
+		const report = {
+			...main,
+			role: { ...main.role, relay: true as const, control: true as const },
+		};
+		expect(resolveLeadRole([report], keys, binding).target).toMatchObject({
+			key: fallbackKey,
+			relay: pair.id,
+			control: { key: fallbackKey, pairId: pair.id, target: "fallback" },
+		});
+		const held = {
+			...report,
+			role: { ...report.role, active: "fallback" as const, held: true as const },
+		};
+		const own = resolveLeadRole([held], keys, binding).target;
+		expect(own?.mainHistory).toMatchObject({
+			key: fallbackKey,
+			relay: pair.id,
+			chatKey: JSON.stringify([pair.id, "main"]),
+		});
+		expect(own?.relay).toBeUndefined();
+		expect(own?.control?.target).toBe("main");
+	});
+	it("limits the relayed conversation to reading, including when a stale composer tries to send", async () => {
+		const calls: unknown[] = [];
+		const rpc: RpcClient = {
+			call: async (method, args) => {
+				calls.push([method, args]);
+			},
+			on: () => () => {},
+		};
+		const chat = mainChatClient(rpc, pair.id);
+		await expect(chat.send("For the main")).rejects.toThrow("main machine");
+		await expect(chat.send("Files", ["/box/file"])).rejects.toThrow("main machine");
+		await chat.older("first", 20);
+		expect(calls).toEqual([
+			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
+		]);
+	});
+	it("keeps a main conversation's draft key across direct, relayed and offline reads", () => {
+		const boxPair = { ...pair, mac: false };
+		const direct = {
+			key: observerKey,
+			role: { pair: boxPair, self: pair.main, active: "main" as const, control: true as const },
+		};
+		const fallback = {
+			key: fallbackKey,
+			role: { pair: boxPair, self: pair.fallback, active: "main" as const, relay: true as const },
+		};
+		const key = resolveLeadRole([direct, fallback], keys, null).target?.chatKey;
+		expect(key).toBe(JSON.stringify([pair.id, "main"]));
+		expect(resolveLeadRole([fallback], keys, null).target).toMatchObject({
+			chatKey: key,
+			readOnly: true,
+		});
+		expect(
+			resolveLeadRole([{ ...direct, role: { ...direct.role, active: null } }], keys, null).target
+				?.chatKey,
+		).toBe(key);
+	});
+	it("offers offline control only on the configured box main", () => {
+		const main = {
+			key: observerKey,
+			role: {
+				pair: { ...pair, mac: false },
+				self: pair.main,
+				active: null,
+				control: true as const,
+			},
+		};
+		expect(resolveLeadRole([main], keys, binding).target).toMatchObject({
+			key: observerKey,
+			readOnly: true,
+			control: { key: observerKey, target: "main" },
+		});
+		expect(
+			resolveLeadRole([{ ...main, role: { ...main.role, self: "another box" } }], keys, binding)
+				.target?.control,
+		).toBeUndefined();
 	});
 	it("keeps the authority through an outage and returns to local selection when it removes the pair", () => {
 		expect(resolveLeadRole([{ key: observerKey, role: null }], keys, binding)).toMatchObject({

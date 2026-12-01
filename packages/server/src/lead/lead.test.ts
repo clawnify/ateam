@@ -252,7 +252,19 @@ describe("lead tools", () => {
 		const tools = createLeadTools({ handle: r.handle, machineOf: () => null });
 		const board = (await tools.call("get_board", {}))?.text ?? "";
 		expect(board).toContain("asks the user: Deploy?");
-		const res = await tools.call("answer_question", { task: "fix login", answer: "Wait" });
+		expect(board).toContain("questionId q1");
+		const stale = await tools.call("answer_question", {
+			task: "fix login",
+			questionId: "old",
+			answer: "Deploy",
+		});
+		expect(stale?.isError).toBe(true);
+		expect(r.calls.some((c) => c.method === CH.tasksAnswerQuestion)).toBe(false);
+		const res = await tools.call("answer_question", {
+			task: "fix login",
+			questionId: "q1",
+			answer: "Wait",
+		});
 		expect(res?.isError).toBeFalsy();
 		const sent = r.calls.find((c) => c.method === CH.tasksAnswerQuestion);
 		expect(sent?.args[0]).toEqual({ taskId: "t1", questionId: "q1", via: "lead", answer: "Wait" });
@@ -451,6 +463,23 @@ function answer(p: FakeClaude, subtype: string, response: unknown, error?: strin
 			: { subtype: "success", request_id: id, response },
 	});
 }
+
+it("accepts a retried submission only once, including after reopening the transcript", () => {
+	const { session, procs, dir } = makeSession();
+	const id = "f96128c0-2590-43cc-915a-4b53dc9603b8";
+	session.send("receipt check", [], id);
+	session.send("receipt check", [], id);
+	expect(procs[0]?.written.filter((w) => w.type === "user")).toHaveLength(1);
+	session.dispose();
+	const reopened = makeSession(dir);
+	try {
+		reopened.session.send("receipt check", [], id);
+		expect(reopened.session.snapshot().items.filter((i) => i.kind === "user")).toHaveLength(1);
+		expect(reopened.procs).toHaveLength(0);
+	} finally {
+		reopened.session.dispose();
+	}
+});
 
 describe("leadToolsMissing", () => {
 	it("says nothing when Ateam's server connected, is still pending, or Claude listed no servers", () => {

@@ -15,6 +15,9 @@ import {
 	type LeadThread,
 	type LeadThreadEntry,
 	type LeadToolItem,
+	leadControlTarget,
+	leadSubmission,
+	mergeLeadTail,
 	leadToolResult,
 	leadToolStep,
 	leadToolTask,
@@ -1141,7 +1144,15 @@ function Thinking() {
 /** What the user has typed and not sent. Outlives the component, because the
  *  chat moves between the Lead tab and the sidebar by unmounting one and
  *  mounting the other, and hiding the sidebar unmounts it too. */
-const drafts = new Map<string | null, { text: string; files: LeadFile[]; refs: DraftRef[] }>();
+const drafts = new Map<
+	string | null,
+	{
+		text: string;
+		files: LeadFile[];
+		refs: DraftRef[];
+		submission?: ReturnType<typeof leadSubmission>;
+	}
+>();
 // Proposals whose dialog already opened by itself: each does once, as it
 // arrives while the chat is on screen (kept across the tab and the sidebar).
 const autoOpened = new Set<string>();
@@ -1205,7 +1216,14 @@ export function LeadChat({
 	/** The sidebar's way to the full-width chat, the Lead tab. */
 	onExpand?: () => void;
 }) {
-	const [snap, setSnap] = useState<LeadSnapshot>(EMPTY);
+	const [activeSnap, setSnap] = useState<LeadSnapshot>(EMPTY);
+	const role = home.role;
+	const [viewPair, setViewPair] = useState<string | null>(null);
+	const viewingMain = !!role && role.active === "fallback" && viewPair === role.pair.id;
+	const [history, setHistory] = useState<LeadSnapshot>(EMPTY);
+	const snap = viewingMain ? history : activeSnap;
+	const readOnly = viewingMain || role?.active === null;
+	const pairId = viewingMain ? role.pair.id : null;
 	const call = useLeadCall();
 	// A call's voice session is opened with this Mac's OpenAI key (main/lead/call.ts),
 	// whichever machine the chat lives on. Without one, go where it is added
@@ -1272,7 +1290,7 @@ export function LeadChat({
 	const [attachNote, setAttachNote] = useState<string | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const scroller = useRef<HTMLDivElement>(null);
-	const thread = useRef<HTMLDivElement>(null);
+	const thread = useRef<HTMLFieldSetElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	// Follow the conversation only while the user is at the bottom of it.
 	const pinned = useRef(true);
@@ -1312,17 +1330,42 @@ export function LeadChat({
 			live = false;
 		};
 	}, [home.box]);
+	useEffect(() => {
+		setHistory(EMPTY);
+		setAttachNote(null);
+	}, [pairId]);
+	const historyVersion = role?.historyVersion;
+	useEffect(() => {
+		if (!pairId) return;
+		let live = true;
+		void window.ateamLead.mainHistory(pairId, { op: "snapshot", count: PAGE }).then(
+			({ snapshot }) => {
+				if (live) {
+					setAttachNote(null);
+					setHistory((prev) => mergeLeadTail(prev, snapshot));
+				}
+			},
+			(e) => {
+				if (live) setAttachNote(cleanError(e));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [pairId, historyVersion]);
 	const [paging, setPaging] = useState(false);
 	const showEarlier = () => {
 		const first = snap.items[0];
 		if (!first || paging) return;
 		setPaging(true);
 		pinned.current = false;
-		void window.ateamLead
-			.older(first.id, PAGE)
+		const page = pairId
+			? window.ateamLead.mainHistory(pairId, { op: "older", before: first.id, count: PAGE })
+			: window.ateamLead.older(first.id, PAGE);
+		void page
 			.then(
 				(page) =>
-					setSnap((s) =>
+					(viewingMain ? setHistory : setSnap)((s) =>
 						s.items[0]?.id === first.id
 							? { ...s, items: [...page.items, ...s.items], more: page.more }
 							: s,
@@ -1394,17 +1437,21 @@ export function LeadChat({
 
 	const admitting = useRef(false);
 	const send = async (body = text, attach = files) => {
+		if (readOnly) return;
 		if (admitting.current || (!body.trim() && !attach.length)) return;
 		admitting.current = true;
 		pinned.current = true;
 		ownTurn.current = true;
 		setAttachNote(null);
 		try {
-			await window.ateamLead.send(
-				expandRefs(body, refs),
-				attach.map((f) => f.path),
-				home.box,
+			const message = expandRefs(body, refs);
+			const paths = attach.map((f) => f.path);
+			const submission = leadSubmission(draft.submission, message, paths, () =>
+				crypto.randomUUID(),
 			);
+			draft.submission = submission;
+			await window.ateamLead.send(message, paths, home.box, submission.id);
+			if (draft.submission === submission) delete draft.submission;
 			// A role change can refuse the send. Clear only an accepted draft, and
 			// preserve edits made while waiting for its box to answer.
 			if (draft.text === text && draft.refs === refs && draft.files === files) {
@@ -1464,25 +1511,30 @@ export function LeadChat({
 		}
 	};
 
-	if (home.role && !home.role.active)
-		return (
-			<div className="lead-head">
-				<div>
-					<h2>Active Lead unknown</h2>
-					<p>Reconnect {home.role.pair.fallback} in Settings → Boxes to find the active chat.</p>
-				</div>
-			</div>
-		);
-	const roleLabel = home.role?.active
-		? `${home.role.active === "main" ? "Main" : "Fallback"} Lead on ${home.role.pair[home.role.active]}`
+	const shownRole = viewingMain ? "main" : (role?.active ?? "main");
+	const roleLabel = role
+		? `${shownRole === "main" ? "Main" : "Fallback"} Lead on ${role.pair[shownRole]}`
 		: null;
+	const [switching, setSwitching] = useState(false);
+	const changeControl = async (target: "main" | "fallback") => {
+		if (!role || switching) return;
+		setSwitching(true);
+		setAttachNote(null);
+		try {
+			await window.ateamLead.control(role.pair.id, target);
+		} catch (e) {
+			setAttachNote(cleanError(e));
+		} finally {
+			setSwitching(false);
+		}
+	};
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: a file dropped anywhere on the chat attaches it; the paperclip does the same from the keyboard
 		<div
 			className="lead"
 			onDragOver={(e) => {
-				if (!e.dataTransfer.types.includes("Files")) return;
+				if (readOnly || !e.dataTransfer.types.includes("Files")) return;
 				e.preventDefault();
 				setDragging(true);
 			}}
@@ -1491,7 +1543,7 @@ export function LeadChat({
 			}}
 			onDrop={(e) => {
 				setDragging(false);
-				if (!e.dataTransfer.files.length) return;
+				if (readOnly || !e.dataTransfer.files.length) return;
 				e.preventDefault();
 				e.stopPropagation();
 				void attachFiles(Array.from(e.dataTransfer.files));
@@ -1518,7 +1570,7 @@ export function LeadChat({
 						icon={SquarePen}
 						label="New conversation"
 						size={14}
-						disabled={snap.items.length === 0}
+						disabled={readOnly || snap.items.length === 0}
 						onClick={() => void window.ateamLead.reset(home.box)}
 					/>
 					{onExpand && (
@@ -1570,7 +1622,7 @@ export function LeadChat({
 						className="iconbtn"
 						title="New conversation"
 						aria-label="New conversation"
-						disabled={snap.items.length === 0}
+						disabled={readOnly || snap.items.length === 0}
 						onClick={() => void window.ateamLead.reset(home.box)}
 					>
 						<SquarePen size={14} />
@@ -1586,13 +1638,13 @@ export function LeadChat({
 					pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 				}}
 			>
-				<div className="lead-thread" ref={thread}>
-					{snap.more && (
-						<button type="button" className="lead-earlier" disabled={paging} onClick={showEarlier}>
-							{paging ? "Loading…" : "Show earlier"}
-						</button>
-					)}
-					{!drawn && !snap.busy && (
+				{snap.more && (
+					<button type="button" className="lead-earlier" disabled={paging} onClick={showEarlier}>
+						{paging ? "Loading…" : "Show earlier"}
+					</button>
+				)}
+				<fieldset className="lead-thread" ref={thread} disabled={readOnly}>
+					{!readOnly && !drawn && !snap.busy && (
 						<div className="lead-empty">
 							{scope ? (
 								<p>
@@ -1680,25 +1732,76 @@ export function LeadChat({
 					) : (
 						snap.busy && !toolRunning && <Thinking />
 					)}
-				</div>
+				</fieldset>
 			</div>
 
 			{/* Only questions. A task in Needs You for another reason is on the
 			    board, and one touched from this chat already replies into the
 			    thread (main/lead/follow.ts), so a count here repeated both. */}
-			{asking.length > 0 && (
+			{!readOnly && asking.length > 0 && (
 				<div className="lead-asking">
 					<div className="lead-asking-title">Waiting on you</div>
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<QuestionCard key={t.id} task={t} onOpenTask={onOpenTask} onAnswer={answerTask} />
+							<QuestionCard
+								key={t.question?.id}
+								task={t}
+								onOpenTask={onOpenTask}
+								onAnswer={answerTask}
+							/>
 						))}
 					</div>
 				</div>
 			)}
 
 			<div className="lead-composer">
-				{away && (
+				{role && (
+					<div className="lead-attach-note">
+						{(role.active === null || role.offline) && (
+							<div>
+								{role.control || role.offline
+									? role.pair.fallback + " is out of reach."
+									: "Unable to confirm the active Lead with " + role.pair.fallback + "."}{" "}
+								{role.offline
+									? "You have control here. The fallback may also be taking messages."
+									: "Showing the main conversation."}
+							</div>
+						)}
+						{role.active === "fallback" && (role.relay || viewingMain) && (
+							<button
+								type="button"
+								className="lead-earlier"
+								onClick={() => setViewPair(viewingMain ? null : role.pair.id)}
+							>
+								{viewingMain ? "Back to fallback chat" : "View main conversation"}
+							</button>
+						)}
+						{role.control && !role.offline && !viewingMain && (
+							<button
+								type="button"
+								className="lead-earlier"
+								disabled={switching}
+								onClick={() => void changeControl(leadControlTarget(role))}
+							>
+								{role.active === "main"
+									? "Switch to fallback"
+									: role.active === "fallback" && !role.held
+										? "Keep control here"
+										: role.active === null
+											? role.pair.mac
+												? "Take control on this Mac"
+												: "Take control on " + role.pair.main
+											: "Return control to main"}
+							</button>
+						)}
+						{role.active === null && (
+							<button type="button" className="lead-earlier" onClick={onOpenLeadSettings}>
+								Open Boxes
+							</button>
+						)}
+					</div>
+				)}
+				{!readOnly && away && (
 					<div className="lead-attach-note">
 						{home.box} isn't connected. Sending connects it, waking it if it's asleep.
 					</div>
@@ -1750,7 +1853,7 @@ export function LeadChat({
 						)}
 					</output>
 				)}
-				<div className={`lead-box ${dragging ? "dropping" : ""}`}>
+				<div hidden={readOnly} className={`lead-box ${dragging ? "dropping" : ""}`}>
 					{files.length > 0 && (
 						<div className="lead-files">
 							{files.map((f) => (
