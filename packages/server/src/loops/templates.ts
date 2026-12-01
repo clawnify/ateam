@@ -1,5 +1,6 @@
-import { join } from "node:path";
-import { repo } from "@ateam/db";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type AteamDb, repo } from "@ateam/db";
 import { effortLabel, isEffort } from "@ateam/protocol";
 import type { LoopCadence, LoopContext, LoopOutcome } from "./types";
 
@@ -70,6 +71,36 @@ function stateInstructions(worktreePath: string): string {
 	].join("\n\n");
 }
 
+/** The loop's one task, as its config links it (`lastTaskId` from before persistent tasks). */
+function linkedTaskId(config: Record<string, unknown> | null | undefined): string | undefined {
+	return str(config?.taskId) ?? str(config?.lastTaskId);
+}
+
+/** The id of the task a loop owns here, when that task still exists. */
+export function loopTaskId(db: AteamDb, loopId: string): string | null {
+	const taskId = linkedTaskId(repo.getLoop(db, loopId)?.config);
+	return taskId && repo.getTask(db, taskId) ? taskId : null;
+}
+
+/**
+ * A loop's notes as they stand, for loops:state: its task's state file or, for
+ * a loop moved here that has not run since, the notes it brought along
+ * (`movedNotes`). Null when it has none. A move to another environment reads
+ * them here and hands them to the new copy, so its first run there picks up
+ * where the last run here stopped.
+ */
+export function readLoopNotes(db: AteamDb, loopId: string): string | null {
+	const row = repo.getLoop(db, loopId);
+	if (!row || row.kind !== "user") throw new Error(`Loop not found: ${loopId}`);
+	const taskId = linkedTaskId(row.config);
+	const task = taskId ? repo.getTask(db, taskId) : undefined;
+	const file = task ? join(task.worktreePath, STATE_FILE) : null;
+	// existsSync, not a catch-all around the read: a file that is there but
+	// can't be read must stop the move, not leave its notes behind unsaid.
+	if (file && existsSync(file)) return readFileSync(file, "utf8");
+	return str(row.config?.movedNotes) ?? null;
+}
+
 /**
  * How long a session may go silent before a tick stops treating its agent as
  * working.
@@ -95,8 +126,8 @@ const AGENT_SILENT_MS = 2 * 60 * 60 * 1000;
  * loop is one card on the board however long it lives. A tick is skipped while
  * the previous run's agent is still working; otherwise the previous idle pane
  * is closed so terminals don't pile up as tabs. Because the loop row lives in
- * one engine's database, WHERE it runs is simply where it was created — this
- * Mac or a box.
+ * one engine's database, WHERE it runs is simply where it was created or last
+ * moved to — this Mac or a box.
  */
 const agentSession: LoopTemplate = {
 	id: "agent-session",
@@ -219,6 +250,25 @@ const agentSession: LoopTemplate = {
 			// Persist the link under `taskId`; drop the legacy key it migrated from.
 			const { lastTaskId: _legacy, ...rest } = row.config ?? {};
 			repo.updateLoop(ctx.db, loopId, { config: { ...rest, taskId: task.id } });
+		}
+
+		// A loop moved here from another environment brought its notes: put them
+		// where every run is told to look, before the agent reads them, and never
+		// over notes a run here has written. After the claim, so a failed write
+		// costs this run and not another task; the notes leave the config only
+		// once the file is in place, so the next run tries again.
+		const moved = str(row?.config?.movedNotes);
+		if (moved) {
+			const notesFile = join(task.worktreePath, STATE_FILE);
+			if (!existsSync(notesFile)) {
+				mkdirSync(dirname(notesFile), { recursive: true });
+				writeFileSync(notesFile, moved);
+			}
+			const current = loopId ? repo.getLoop(ctx.db, loopId) : undefined;
+			if (loopId && current) {
+				const { movedNotes: _placed, ...kept } = current.config ?? {};
+				repo.updateLoop(ctx.db, loopId, { config: kept });
+			}
 		}
 
 		const started = await ctx.spawnAgent({

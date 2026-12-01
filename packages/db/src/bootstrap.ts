@@ -80,7 +80,8 @@ export function bootstrap(db: SqliteExecutor): void {
 			started_at INTEGER,
 			last_event_at INTEGER,
 			exited_at INTEGER,
-			exit_reason TEXT
+			exit_reason TEXT,
+			browser_route TEXT
 		);
 		CREATE INDEX IF NOT EXISTS agent_sessions_task_idx ON agent_sessions (task_id);
 
@@ -268,6 +269,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		// history is never mistaken for tabs that were open at shutdown.
 		"ALTER TABLE agent_sessions ADD COLUMN agent_session_id TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN browser_route TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",

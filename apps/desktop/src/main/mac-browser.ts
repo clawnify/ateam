@@ -209,6 +209,17 @@ export class MacBrowser {
 		if (!linked() || !this.available()) throw new Error("Mac browser access is unavailable.");
 		// Discovery runs before an agent has even asked to browse. The scoped
 		// endpoint only returns metadata here; a JSON-RPC batch is never accepted.
+		if (msg.method === "ping" && msg.params?._meta?.["ateam/browser-ready"] === true) {
+			await this.connection();
+			const reply = await this.send(randomUUID(), raw, AbortSignal.timeout(8000));
+			if (reply.status !== 200) return reply;
+			const answer = JSON.parse(reply.body);
+			if (answer.id === msg.id && answer.result && !answer.error) {
+				answer.result._meta = { ...answer.result._meta, "ateam/browser-ready": true };
+				return { status: 200, body: JSON.stringify(answer) };
+			}
+			return reply;
+		}
 		if (discovery.has(msg.method)) return this.send(randomUUID(), raw, AbortSignal.timeout(15_000));
 		if (typeof msg.id !== "string" && typeof msg.id !== "number")
 			throw new Error("Missing browser request ID.");

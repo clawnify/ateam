@@ -11,15 +11,16 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, repo, type SessionExitReason } from "@ateam/db";
 import { diff, patches } from "@ateam/git-core";
-import type {
-	AgentStatus,
-	KanbanColumn,
-	LoopDTO,
-	MergeStrategy,
-	PtyDataEvent,
-	PtyExitEvent,
-	RemoteSenderDTO,
-	TaskDTO,
+import {
+	type AgentStatus,
+	type KanbanColumn,
+	type LoopDTO,
+	type MergeStrategy,
+	type PtyDataEvent,
+	type PtyExitEvent,
+	type RemoteSenderDTO,
+	runsAgent,
+	type TaskDTO,
 } from "@ateam/protocol";
 import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
 import { ARCHIVE_SWEEP_MS, archiveIdleTasks } from "./archive";
@@ -54,6 +55,7 @@ import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
 import { boardToolsMissing, type Services, taskSessionAgents, toTaskDTO } from "./services";
+import { SessionBrowsers } from "./session-browsers";
 import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import {
 	adoptReportedConversation,
@@ -595,20 +597,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		notify: (taskId) => sendTaskUpdated(taskId),
 		log: opts.log ?? ((line) => console.log(line)),
 	});
-	if (opts.browserRoute) {
-		const route = opts.browserRoute;
-		hooks.setBrowserRelay(async (terminalId, service, body, signal) => {
-			const session = repo.getSessionByTerminal(db, terminalId);
-			const host = session && repo.getTask(db, session.taskId)?.browserHost;
-			if (
-				!host ||
-				session.exitedAt != null ||
-				session.status === "stopped" ||
-				session.exitReason != null
-			)
-				throw new Error("This browser session is no longer active.");
-			return route.request(host, service, body, { taskId: session.taskId, terminalId }, signal);
-		});
+	if (opts.browserRoute && services.sharedBrowser) {
+		const browsers = new SessionBrowsers(db, opts.browserRoute, services.sharedBrowser, sendTaskUpdated);
+		services.sessionBrowsers = browsers;
+		hooks.setBrowserRelay((terminalId, service, body, signal) =>
+			browsers.call(terminalId, service, body, signal),
+		);
 	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
@@ -829,8 +823,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// prompt and must not move the card or refresh its "last activity".
 		if (e.eventType === "Start") {
 			// A pane drawn as a shell holds an agent again (sessionStatusAfter):
-			// the card's tab glyphs follow (liveAgentIds).
-			if (session.status === "stopped") sendTaskUpdated(session.taskId);
+			// the card's tab glyphs follow (taskSessionAgents).
+			if (!runsAgent(session)) sendTaskUpdated(session.taskId);
 			return;
 		}
 		const task = repo.getTask(db, session.taskId);

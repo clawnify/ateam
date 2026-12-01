@@ -98,7 +98,9 @@ const api: AteamApi = {
 		install: (taskId) => ipcRenderer.invoke(CH.editorInstall, taskId),
 	},
 	browser: {
-		view: (taskId) => ipcRenderer.invoke(CH.browserViewUrl, taskId),
+		selectSession: (taskId, terminalId, target) =>
+			ipcRenderer.invoke(CH.browserSessionSelect, taskId, terminalId, target),
+		view: (taskId, terminalId) => ipcRenderer.invoke(CH.browserViewUrl, taskId, terminalId),
 		install: (taskId) => ipcRenderer.invoke(CH.browserInstall, taskId),
 	},
 	search: {
@@ -119,7 +121,8 @@ const api: AteamApi = {
 		templates: () => ipcRenderer.invoke(CH.loopsTemplates),
 		create: (input) => ipcRenderer.invoke(CH.loopsCreate, input),
 		update: (input) => ipcRenderer.invoke(CH.loopsUpdate, input),
-		remove: (id) => ipcRenderer.invoke(CH.loopsDelete, id),
+		remove: (id, opts) => ipcRenderer.invoke(CH.loopsDelete, id, opts),
+		state: (id) => ipcRenderer.invoke(CH.loopsState, id),
 		onUpdated: (cb: (loops: LoopDTO[]) => void) => {
 			const handler = (_: unknown, loops: LoopDTO[]) => cb(loops);
 			ipcRenderer.on(CH.evtLoopsUpdated, handler);

@@ -15,6 +15,7 @@ const epochMs = (name: string) => integer(name, { mode: "number" }).$defaultFn((
 
 export type KanbanColumn = "todo" | "running" | "needs_attention" | "review" | "merged";
 
+/** As protocol's AgentStatus: ask its runsAgent whether a tab runs an agent. */
 export type AgentStatus = "idle" | "running" | "awaiting_input" | "stopped";
 
 export type PrState = "open" | "merged" | "closed";
@@ -298,6 +299,7 @@ export const agentSessions = sqliteTable(
 		exitedAt: integer("exited_at"),
 		/** How this session ended — see `SessionExitReason`. Null while it runs. */
 		exitReason: text("exit_reason").$type<SessionExitReason>(),
+		browserRoute: text("browser_route").$type<"unavailable" | "setup" | "own-unavailable" | "own" | "own-new" | "preferred-new">(),
 	},
 	(t) => [index("agent_sessions_task_idx").on(t.taskId)],
 );

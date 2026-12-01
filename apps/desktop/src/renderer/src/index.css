@@ -1027,6 +1027,41 @@ input {
 	color: var(--text-dim);
 	white-space: nowrap;
 }
+.browser-grant {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 2px 0 8px;
+	font-size: 11px;
+}
+.browser-grant button {
+	height: 20px;
+	padding: 0 5px;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0 999px 999px 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+}
+.browser-grant button:hover {
+	background: var(--bg-elev-2);
+}
+.browser-session-choice {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.browser-session-choice button {
+	font-size: inherit;
+	padding: 2px 6px;
+}
 .pill.green {
 	--pill: var(--green);
 	color: var(--green);
@@ -2886,7 +2921,7 @@ input {
 	opacity: 0.5;
 }
 /* The loop form borrows the composer's foot pills (agent, environment, Auto);
-   the interval and a fixed-at-creation environment are the loop-specific two. */
+   the interval is the loop-specific one. */
 .comp-every {
 	display: inline-flex;
 	align-items: center;
@@ -2921,19 +2956,21 @@ input {
 	-webkit-appearance: none;
 	margin: 0;
 }
-.comp-env-fixed {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 13px;
-	color: var(--text-dim);
-	padding: 4px 6px;
-	/* Locked, not disabled: the house idiom for "fixed at creation" is a dimmed
-	   pill (dashed means clickable-but-not-real, see .sess-tab.restorable). */
-	opacity: 0.65;
-}
 .loop-form .comp-prompt {
 	width: 100%;
+}
+/* What saving an environment change does, in the follow-up hint's voice. */
+.loop-move-note {
+	font-size: 11px;
+	color: var(--text-dim);
+}
+/* A run still going on the machine the loop leaves: worth a second look. */
+.loop-move-warn {
+	display: flex;
+	align-items: baseline;
+	gap: 5px;
+	margin-top: 6px;
+	color: var(--text);
 }
 /* The loop form's foot holds more than the composer's (a schedule, a time, a
    project pill under All projects, Cancel), so it wraps rather than push the

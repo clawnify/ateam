@@ -70,6 +70,7 @@ const ENTITY = new Set<string>([
 	CH.gitStatus,
 	CH.editorOpen, // taskId — the editor lives on the task's engine
 	CH.editorInstall, // taskId — installs on that same engine
+	CH.browserSessionSelect, // taskId, terminalId, destination
 	CH.browserView, // taskId — the browser lives on the task's box
 	CH.browserInstall, // taskId — installs on that same box
 	CH.agentsInstall, // {projectId} — installs the agent CLI on that engine's machine
@@ -84,6 +85,7 @@ const ENTITY = new Set<string>([
 	CH.loopsRunNow, // loop id
 	CH.loopsUpdate, // {id}
 	CH.loopsDelete, // loop id
+	CH.loopsState, // loop id — its notes are on the engine that runs it
 	CH.searchSessions, // {projectId} — a box searches the history on its own disk
 	CH.ptyListForTask, // taskId
 	CH.ptyListRestorable, // taskId
