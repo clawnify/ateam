@@ -1,5 +1,5 @@
 import { type AgentSession, type AteamDb, repo } from "@ateam/db";
-import { withTimeout } from "@ateam/protocol";
+import { runsAgent, withTimeout } from "@ateam/protocol";
 import { dispatchMcpTools, type JsonRpcMessage } from "./hooks/board-mcp";
 import type {
 	BrowserReply,
@@ -79,12 +79,7 @@ export class SessionBrowsers {
 	private current(terminalId: string) {
 		const session = repo.getSessionByTerminal(this.db, terminalId);
 		const host = session && repo.getTask(this.db, session.taskId)?.browserHost;
-		if (
-			!host ||
-			session.exitedAt != null ||
-			session.status === "stopped" ||
-			session.exitReason != null
-		)
+		if (!host || session.exitedAt != null || !runsAgent(session) || session.exitReason != null)
 			throw new Error("This browser session is no longer active.");
 		return { session, host };
 	}

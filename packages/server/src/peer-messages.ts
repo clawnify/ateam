@@ -107,7 +107,8 @@ import { AGENTS, getAgent } from "@ateam/agents";
 import type { AgentSession, AteamDb, PeerMessage, Project, Task, TaskUndelivered } from "@ateam/db";
 import { repo } from "@ateam/db";
 import { isBranchForName } from "@ateam/git-core";
-import { projectRepo, type RemoteSenderDTO, sessionTabs } from "@ateam/protocol";
+import { projectRepo, type RemoteSenderDTO, runsAgent, sessionTabs } from "@ateam/protocol";
+import { liveAgent } from "./pty/agent-quit";
 import { holdsWork, INPUT_QUIET_MS } from "./pty/reap";
 import { toSessionDTO } from "./services";
 
@@ -521,6 +522,8 @@ export class PeerMessenger {
 	private sweepTimer: ReturnType<typeof setInterval> | null = null;
 	private readonly now: () => number;
 	private readonly startedAt: number;
+	/** deps.isLive as a bare function, for liveAgent. */
+	private readonly isLive = (terminalId: string) => this.deps.isLive(terminalId);
 
 	constructor(private deps: PeerMessengerDeps) {
 		this.now = deps.now ?? Date.now;
@@ -845,8 +848,7 @@ export class PeerMessenger {
 			if (
 				!origin ||
 				origin.taskId !== target.id ||
-				(!origin.agentSessionId &&
-					(origin.status === "stopped" || !this.deps.isLive(origin.terminalId)))
+				(!origin.agentSessionId && !liveAgent(origin, this.isLive))
 			) {
 				return { ok: false, reason: "The asking tab is gone and has no conversation to resume." };
 			}
@@ -1560,11 +1562,7 @@ export class PeerMessenger {
 	private addressedSession(taskId: string, terminalId: string): AgentSession | undefined {
 		const row = repo.getSessionByTerminal(this.deps.db, terminalId);
 		if (!row || row.taskId !== taskId || row.agentId === "shell") return undefined;
-		const open = (s: AgentSession) =>
-			s.exitReason == null &&
-			s.exitedAt == null &&
-			s.status !== "stopped" &&
-			this.deps.isLive(s.terminalId);
+		const open = (s: AgentSession) => s.exitReason == null && liveAgent(s, this.isLive);
 		if (open(row)) return row;
 		if (!row.agentSessionId) return undefined;
 		const latest = repo
@@ -1583,8 +1581,7 @@ export class PeerMessenger {
 	 * whose agent quit (`stopped` on a live PTY, pty/agent-quit.ts), which is a
 	 * shell too and would hold every message for as long as the tab stays open.
 	 * An agent run there again by hand counts once it reports a Start (engine.ts,
-	 * sessionStatusAfter) or its listener asks for messages: OpenCode reports no
-	 * Start, and Claude's listener can ask before its Start is recorded. With
+	 * sessionStatusAfter) or its listener asks for messages (runsAgent). With
 	 * `origin`, only that tab or another holding its conversation.
 	 */
 	private liveAgentSession(taskId: string, origin?: AgentSession): AgentSession | undefined {
@@ -1592,12 +1589,9 @@ export class PeerMessenger {
 			.listSessionsByTask(this.deps.db, taskId)
 			.filter(
 				(s) =>
-					s.agentId !== "shell" &&
-					s.exitedAt == null &&
-					this.deps.isLive(s.terminalId) &&
-					(s.status !== "stopped" || this.waiters.has(s.terminalId)) &&
+					liveAgent(s, this.isLive, this.waiters.has(s.terminalId)) &&
 					(!origin ||
-						(s.status !== "stopped" &&
+						(runsAgent(s) &&
 							(s.terminalId === origin.terminalId ||
 								(s.agentId === origin.agentId &&
 									origin.agentSessionId != null &&
