@@ -27,6 +27,11 @@ export interface AggregateBackend<C = unknown> {
 /** Collection reads with no entity key — merge the results across every backend. */
 const MERGE = new Set<string>([CH.projectsList, CH.agentsList, CH.loopsList]);
 
+/** Pushes that name a task or a loop no read has returned yet (the phone, an agent,
+ *  a loop or the Lead started it). Both clients learn their ids, so opening one
+ *  reaches the engine that sent it rather than the fallback. */
+export const LEARN_FROM: ReadonlySet<string> = new Set(["taskUpdated", "loopsUpdated"]);
+
 // A merge read is a SQLite select on every engine, so slowness here means the WIRE, not
 // the work: a box that's asleep, half-open, or wedged. The union must degrade to the
 // engines that answered — "the rest of the board never waits for it" — and NOT take the

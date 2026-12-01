@@ -37,6 +37,7 @@ import {
 	filled,
 	type GithubAccessDTO,
 	INSTALL_SH_URL,
+	LEARN_FROM,
 	NEEDS_PAIRING,
 	type PairingGrantDTO,
 	type PairingInviteDTO,
@@ -373,7 +374,13 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 
 	function bindEvents(backend: Backend): () => void {
 		const offs = FORWARDED.map(({ event, channel }) =>
-			backend.on(event, (payload) => broadcast(channel, payload)),
+			backend.on(event, (payload) => {
+				// A task made on a box after the board read its project (from the phone,
+				// a loop, the Lead) reaches the board only through this push. Learned
+				// first, so opening it reaches the box and not this Mac's engine.
+				if (LEARN_FROM.has(event)) agg.learn(backend, payload);
+				broadcast(channel, payload);
+			}),
 		);
 		return () => {
 			for (const off of offs) off();
