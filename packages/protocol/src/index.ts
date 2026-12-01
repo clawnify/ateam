@@ -489,6 +489,11 @@ export function boxSupports(feature: GatedFeature, engineVersion: number): boole
 
 export type KanbanColumn = "todo" | "running" | "needs_attention" | "review" | "merged";
 
+/**
+ * On a session, `stopped` is an ended session, and also a pane whose agent quit
+ * while its PTY lives on as a shell. To ask whether an agent is running in a
+ * tab, use runsAgent (session-tabs.ts), not `stopped` by hand.
+ */
 export type AgentStatus = "idle" | "running" | "awaiting_input" | "stopped";
 
 /** State of the branch's pull request, when one exists. */

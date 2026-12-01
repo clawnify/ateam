@@ -11,15 +11,16 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, repo, type SessionExitReason } from "@ateam/db";
 import { diff, patches } from "@ateam/git-core";
-import type {
-	AgentStatus,
-	KanbanColumn,
-	LoopDTO,
-	MergeStrategy,
-	PtyDataEvent,
-	PtyExitEvent,
-	RemoteSenderDTO,
-	TaskDTO,
+import {
+	type AgentStatus,
+	type KanbanColumn,
+	type LoopDTO,
+	type MergeStrategy,
+	type PtyDataEvent,
+	type PtyExitEvent,
+	type RemoteSenderDTO,
+	runsAgent,
+	type TaskDTO,
 } from "@ateam/protocol";
 import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
 import { ARCHIVE_SWEEP_MS, archiveIdleTasks } from "./archive";
@@ -822,8 +823,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// prompt and must not move the card or refresh its "last activity".
 		if (e.eventType === "Start") {
 			// A pane drawn as a shell holds an agent again (sessionStatusAfter):
-			// the card's tab glyphs follow (liveAgentIds).
-			if (session.status === "stopped") sendTaskUpdated(session.taskId);
+			// the card's tab glyphs follow (taskSessionAgents).
+			if (!runsAgent(session)) sendTaskUpdated(session.taskId);
 			return;
 		}
 		const task = repo.getTask(db, session.taskId);
