@@ -1943,6 +1943,7 @@ export {
 	type AggregateBackend,
 	candidateId,
 	createAggregate,
+	LEARN_FROM,
 } from "./aggregate";
 // A box's board as last seen, served while the box isn't held.
 export {
