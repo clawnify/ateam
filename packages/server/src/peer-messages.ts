@@ -244,10 +244,11 @@ export interface UserDeliveryFacts {
 	/** The mod's last batch was dropped after it was queued (the user's Esc
 	 *  came after the words): hold until a turn ends. */
 	paused: boolean;
-	/** Claude refused the mod's last batch because the session was stopped
-	 *  (an Esc) and nobody has typed since (isStopRefusal): it refuses every mod
-	 *  prompt until someone types, so the words go in by a restart. */
-	refused: boolean;
+	/** When Claude refused the mod's last batch because the session was
+	 *  stopped (an Esc) and nobody has typed since (isStopRefusal), or null: it
+	 *  refuses every mod prompt until someone types, so the words go in by a
+	 *  restart. */
+	refusedAt: number | null;
 	lastInputAt: number | null;
 	lastEventAt: number | null;
 	now: number;
@@ -260,9 +261,11 @@ export interface UserDeliveryFacts {
  * header).
  */
 export function planUserDelivery(f: UserDeliveryFacts): DeliveryPlan {
-	// The refusal says no turn is running, whatever the status still says, so
-	// only someone typing there holds the restart back.
-	if (f.refused) return holdsWork("idle", f.lastInputAt, f.lastEventAt, f.now) ? "wait" : "restart";
+	// The refusal says no turn is running, whatever the status still says, and
+	// that nothing was sent since the Esc: typing from before it (the prompt the
+	// Esc stopped) is no draft. Only typing after the refusal holds the restart.
+	if (f.refusedAt != null)
+		return f.lastInputAt != null && f.lastInputAt > f.refusedAt ? "wait" : "restart";
 	if (f.paused) return "wait";
 	if (f.modWaiting) return "listener";
 	if (f.modExpected) return "wait";
@@ -511,7 +514,7 @@ export class PeerMessenger {
 	 *  turn ends there (kick). */
 	private paused = new Map<string, string>();
 	/** Terminals whose Claude refused the user's words after an Esc (ackUser), by task. */
-	private refused = new Map<string, string>();
+	private refused = new Map<string, { taskId: string; at: number }>();
 	private waking = new Set<string>();
 	/** Tasks with a `codex queue` call under way. */
 	private queuing = new Set<string>();
@@ -949,7 +952,7 @@ export class PeerMessenger {
 		if (entered) {
 			repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "mod", this.now());
 		} else if (isStopRefusal(drop)) {
-			this.refused.set(terminalId, lease.taskId);
+			this.refused.set(terminalId, { taskId: lease.taskId, at: this.now() });
 			this.deliver(lease.taskId);
 		} else {
 			this.paused.set(terminalId, lease.taskId);
@@ -961,7 +964,8 @@ export class PeerMessenger {
 	kick(taskId: string): void {
 		// A turn ended: whatever the user's Esc held back can go in now.
 		for (const [terminalId, t] of this.paused) if (t === taskId) this.paused.delete(terminalId);
-		for (const [terminalId, t] of this.refused) if (t === taskId) this.refused.delete(terminalId);
+		for (const [terminalId, r] of this.refused)
+			if (r.taskId === taskId) this.refused.delete(terminalId);
 		if (repo.listPendingPeerMessages(this.deps.db, taskId).length > 0) this.deliver(taskId);
 	}
 
@@ -1078,7 +1082,7 @@ export class PeerMessenger {
 				(seen != null && now - seen < MOD_FRESH_MS) ||
 				now - Math.max(live.startedAt ?? 0, this.startedAt) < MOD_GRACE_MS,
 			paused: this.paused.has(terminalId),
-			refused: this.refused.has(terminalId),
+			refusedAt: this.refused.get(terminalId)?.at ?? null,
 			lastInputAt: this.deps.lastInputAt(terminalId),
 			lastEventAt: live.lastEventAt ?? null,
 			now,
