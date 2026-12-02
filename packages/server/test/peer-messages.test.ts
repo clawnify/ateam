@@ -139,7 +139,7 @@ function userFacts(over: Partial<UserDeliveryFacts> = {}): UserDeliveryFacts {
 		modWaiting: false,
 		modExpected: false,
 		paused: false,
-		refused: false,
+		refusedAt: null,
 		lastInputAt: null,
 		lastEventAt: NOW - 5 * 60_000,
 		now: NOW,
@@ -172,21 +172,22 @@ describe("planUserDelivery", () => {
 describe("planUserDelivery after Claude refused the words (an Esc, nobody typing since)", () => {
 	it("restarts, mod waiting or not, and whatever the status still says", () => {
 		for (const status of ["idle", "running"]) {
-			expect(planUserDelivery(userFacts({ refused: true, status, modWaiting: true }))).toBe(
+			expect(planUserDelivery(userFacts({ refusedAt: NOW, status, modWaiting: true }))).toBe(
 				"restart",
 			);
 		}
 	});
 
-	it("waits while someone is typing there, or left a draft", () => {
-		expect(
-			planUserDelivery(userFacts({ refused: true, lastInputAt: NOW - INPUT_QUIET_MS + 1 })),
-		).toBe("wait");
-		expect(
-			planUserDelivery(
-				userFacts({ refused: true, lastEventAt: NOW - 10 * 60_000, lastInputAt: NOW - 5 * 60_000 }),
-			),
-		).toBe("wait");
+	it("restarts at once though the prompt the Esc stopped was typed seconds ago", () => {
+		expect(planUserDelivery(userFacts({ refusedAt: NOW - 1000, lastInputAt: NOW - 25_000 }))).toBe(
+			"restart",
+		);
+	});
+
+	it("waits when someone typed there after the refusal", () => {
+		expect(planUserDelivery(userFacts({ refusedAt: NOW - 5000, lastInputAt: NOW - 1000 }))).toBe(
+			"wait",
+		);
 	});
 });
 
