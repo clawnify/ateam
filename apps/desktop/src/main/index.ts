@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CH, type TaskDTO } from "@ateam/protocol";
@@ -17,6 +17,7 @@ import { checkMacBrowser, MacBrowser } from "./mac-browser";
 import { startMacLink } from "./mac-link";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
+import { createRendererCrashHandler } from "./renderer-crash";
 import { showStartupFailure } from "./startup-failure";
 import { registerTaskPins } from "./task-pins";
 import { registerThemeIpc, savedTheme } from "./theme";
@@ -218,6 +219,21 @@ function createWindow(projectId?: string): BrowserWindow {
 	});
 	windowProject.set(win, projectId ?? null);
 	guardPageFrames(win.webContents);
+	// A dead renderer leaves a blank window: reload it, and log why it died.
+	const onRendererGone = createRendererCrashHandler({
+		reload: () => {
+			if (!win.isDestroyed()) win.webContents.reload();
+		},
+		record: (line) => {
+			console.warn(`[ateam] ${line}`);
+			try {
+				appendFileSync(join(app.getPath("userData"), "renderer-crashes.log"), `${line}\n`);
+			} catch {
+				/* a full disk must not stop the reload */
+			}
+		},
+	});
+	win.webContents.on("render-process-gone", (_event, details) => onRendererGone(details));
 	// Native full screen hides the traffic lights; maximized windows keep them.
 	win.on("enter-full-screen", () => win.webContents.send(WINDOW_CH.evtFullScreen, true));
 	win.on("leave-full-screen", () => win.webContents.send(WINDOW_CH.evtFullScreen, false));
