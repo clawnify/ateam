@@ -225,9 +225,11 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			};
 		}
 		const reason =
-			changed === null && !existsSync(task.worktreePath)
-				? "merged, worktree folder already gone"
-				: "merged, clean, no live session";
+			changed !== null
+				? "merged, clean, no live session"
+				: existsSync(task.worktreePath)
+					? "merged, folder is no longer a git worktree"
+					: "merged, worktree folder already gone";
 		return { recommended: true, reason, live, changed };
 	}
 
