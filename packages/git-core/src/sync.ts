@@ -1,4 +1,4 @@
-import { baseRef, gitFor, safeRaw } from "./git-client";
+import { baseRef, safeRaw, worktreeGit } from "./git-client";
 
 export interface CommitInput {
 	worktreePath: string;
@@ -8,7 +8,7 @@ export interface CommitInput {
 }
 
 export async function commit(input: CommitInput): Promise<{ sha: string }> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	if (input.all !== false) await git.raw(["add", "-A"]);
 	await git.raw(["commit", "-m", input.message]);
 	const sha = (await git.raw(["rev-parse", "HEAD"])).trim();
@@ -26,7 +26,7 @@ export interface PushInput {
  * no upstream is configured yet.
  */
 export async function push(input: PushInput): Promise<void> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	const refspec = `HEAD:refs/heads/${input.branch}`;
 	try {
 		await git.raw(["push", "--set-upstream", "origin", refspec]);
@@ -41,7 +41,7 @@ export async function hasBranchCommits(
 	worktreePath: string,
 	baseBranch: string,
 ): Promise<boolean | undefined> {
-	const git = gitFor(worktreePath);
+	const git = worktreeGit(worktreePath);
 	const base = await baseRef(git, baseBranch);
 	if (!base) return undefined;
 	try {
@@ -61,7 +61,7 @@ export interface TrackingStatus {
 export async function trackingStatus(
 	worktreePath: string,
 ): Promise<TrackingStatus | null> {
-	const git = gitFor(worktreePath);
+	const git = worktreeGit(worktreePath);
 	try {
 		const out = (
 			await git.raw([
@@ -88,7 +88,7 @@ export async function trackingStatus(
  */
 export async function uncommittedCount(worktreePath: string): Promise<number | null> {
 	try {
-		const out = (await gitFor(worktreePath).raw(["status", "--porcelain"])).trim();
+		const out = (await worktreeGit(worktreePath).raw(["status", "--porcelain"])).trim();
 		return out === "" ? 0 : out.split("\n").length;
 	} catch {
 		return null;
@@ -129,7 +129,7 @@ export async function uncommittedWorkCount(worktreePath: string): Promise<number
 	let out: string;
 	try {
 		// -z leaves paths unquoted, so a screenshot's spaces don't hide its name.
-		out = await gitFor(worktreePath).raw(["status", "--porcelain", "-z"]);
+		out = await worktreeGit(worktreePath).raw(["status", "--porcelain", "-z"]);
 	} catch {
 		return null;
 	}
@@ -172,7 +172,7 @@ export interface UpdateResult {
 export async function updateFromBase(
 	input: UpdateFromBaseInput,
 ): Promise<UpdateResult> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	await git.raw(["fetch", "origin", input.baseBranch]);
 	let failure: unknown;
 	try {
@@ -191,7 +191,7 @@ export async function updateFromBase(
 }
 
 async function listConflicts(worktreePath: string): Promise<string[]> {
-	const git = gitFor(worktreePath);
+	const git = worktreeGit(worktreePath);
 	const out = await safeRaw(git, ["diff", "--name-only", "--diff-filter=U"]);
 	return out
 		.split("\n")

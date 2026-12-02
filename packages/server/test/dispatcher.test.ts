@@ -1063,6 +1063,14 @@ describe("createDispatcher", () => {
 				return t;
 			};
 			const vanished = mk("vanished", join(dir, "gone"), 210);
+			// The project folder is a repo with work of its own, and a task folder
+			// inside it is a plain folder again (its worktree removed, a tool's
+			// settings file written back). Its verdict must not count the project's.
+			await gitFor(dir).raw(["init", "-q"]);
+			await Bun.write(join(dir, "project-only.txt"), "p");
+			const strandedTree = join(dir, "stranded");
+			await Bun.write(join(strandedTree, ".claude", "settings.local.json"), "{}");
+			const stranded = mk("stranded", strandedTree, 5);
 			const cleanTree = join(dir, "clean");
 			await gitFor(dir).raw(["init", "-q", cleanTree]);
 			const clean = mk("clean", cleanTree, 2);
@@ -1085,6 +1093,12 @@ describe("createDispatcher", () => {
 				reason: "merged, worktree folder already gone",
 			});
 			expect(by(vanished.id).task.gitStatus).toBeNull();
+			// Folder there but no longer a worktree: as gone, said as such.
+			expect(by(stranded.id)).toMatchObject({
+				recommended: true,
+				reason: "merged, folder is no longer a git worktree",
+			});
+			expect(by(stranded.id).task.gitStatus).toBeNull();
 			// On disk and clean: the stored 2 gives way to what git status says.
 			expect(by(clean.id).recommended).toBe(true);
 			expect(by(clean.id).task.gitStatus?.dirty).toBe(0);
