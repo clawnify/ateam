@@ -1358,6 +1358,19 @@ describe("PeerMessenger.searchPeers", () => {
 		expect(messenger.searchPeers("ta", "me").peers.find((p) => p.name === "me")?.you).toBe(true);
 	});
 
+	it("reads each task's summary too", () => {
+		const shipped = addTask("export-invoices");
+		repo.updateTask(db, shipped.id, { summary: "In review, with pull request #812 open." });
+		addTask("unrelated");
+		expect(messenger.searchPeers(undefined, "812").peers.map((p) => p.name)).toEqual([
+			"export-invoices",
+		]);
+		// One word in the name, one only in the summary.
+		expect(messenger.searchPeers(undefined, "export 812").peers.map((p) => p.name)).toEqual([
+			"export-invoices",
+		]);
+	});
+
 	it("caps the matches and says more matched", () => {
 		for (let i = 0; i <= PEER_SEARCH_LIMIT; i++) addTask(`fix-${i}`);
 		const r = messenger.searchPeers(undefined, "fix");
