@@ -205,7 +205,7 @@ const TOOLS = [
 				search: {
 					type: "string",
 					description:
-						"Words that must all appear in a task's name, branch or description, in any case. Returns { peers, more }: at most 25 tasks, newest first, and more: true when others matched too (add a word to narrow it).",
+						"Words that must all appear in a task's name, branch, summary or description, in any case. Returns { peers, more }: at most 25 tasks, newest first, and more: true when others matched too (add a word to narrow it).",
 				},
 			},
 			additionalProperties: false,
