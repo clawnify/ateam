@@ -578,8 +578,8 @@ export class PeerMessenger {
 	}
 
 	/**
-	 * The newest tasks whose name, branch or description holds every word of
-	 * `search`, merged and archived ones too. send() reaches those, but
+	 * The newest tasks whose name, branch, summary or description holds every
+	 * word of `search`, merged and archived ones too. send() reaches those, but
 	 * listPeers leaves them out, so without this an agent told to hand work back
 	 * to the task that built something had no way to find it and went reading
 	 * the sqlite file instead.
