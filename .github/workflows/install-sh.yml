@@ -19,6 +19,7 @@ on:
     paths:
       - packages/server/scripts/install.sh
       - packages/server/scripts/install-coordinated.sh
+      - packages/server/scripts/install-browser.sh
       - packages/server/scripts/build.ts
       - packages/server/scripts/test-lifecycle.py
       - packages/server/scripts/test-install-lifecycle.py
@@ -65,8 +66,8 @@ jobs:
           echo "$SHELLCHECK_SHA256  $tarball" | sha256sum -c -
           tar -xzf "$tarball" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION" >>"$GITHUB_PATH"
-      - run: bash -n packages/server/scripts/install.sh && bash -n packages/server/scripts/install-coordinated.sh
-      - run: shellcheck --version && shellcheck -S warning packages/server/scripts/install.sh packages/server/scripts/install-coordinated.sh
+      - run: bash -n packages/server/scripts/install.sh && bash -n packages/server/scripts/install-coordinated.sh && bash -n packages/server/scripts/install-browser.sh
+      - run: shellcheck --version && shellcheck -S warning packages/server/scripts/install.sh packages/server/scripts/install-coordinated.sh packages/server/scripts/install-browser.sh
       # An option it doesn't know stops it before it touches anything: a typo such as
       # --tailscle must not install a box without what was asked for.
       - name: An unknown option is refused
@@ -137,6 +138,11 @@ jobs:
       # running. It must stop that daemon and answer from the new dist (#171).
       - name: Note the daemon the re-run must replace
         run: pgrep -f "$DAEMON_PAT" | tee "$RUNNER_TEMP/daemon.pid"
+      # As if the browser had been installed: the re-run then tries to update its
+      # TaskWindow. This container has no service manager, so that fails, and the
+      # engine update must go on regardless.
+      - name: Mark the browser as installed
+        run: su - tester -c 'mkdir -p ~/.ateam/browser && echo test >~/.ateam/browser/vnc-password'
       - name: Re-run install.sh over the running install
         run: su - tester -c 'cat ~/install.sh | ATEAM_TARBALL=/tmp/ateam-candidate/ateam-server.tar.gz bash -s' 2>&1 | tee "$RUNNER_TEMP/rerun.log"
       # The pid check is the one that does not take install.sh's word for it: a
@@ -150,6 +156,9 @@ jobs:
           daemons="$(pgrep -f "$DAEMON_PAT" | paste -sd ' ')"
           echo "daemon $old -> $daemons"
           [ "$(wc -w <<<"$daemons")" = 1 ] && [ "$daemons" != "$old" ]
+      - name: Check a failed TaskWindow update didn't stop the engine update
+        run: |
+          grep -F "WARNING: TaskWindow wasn't updated" "$RUNNER_TEMP/rerun.log"
 
   # --service, which every Ateam client passes, needs systemd, and a container
   # has none. The runner VM does, with passwordless sudo, so a box user with sudo
@@ -191,6 +200,35 @@ jobs:
           echo "oom_score_adj $(cat "/proc/$main/oom_score_adj")"
           [ "$(cat "/proc/$main/oom_score_adj")" = -500 ]
           echo "$main" >"$RUNNER_TEMP/main.pid"
+      # A box whose browser an older release installed: TaskWindow behind this
+      # release's pin, run by the system unit install-browser.sh writes. Chrome
+      # itself isn't needed to update the daemon.
+      - name: Stand in for a browser an older release installed
+        run: |
+          cat >"$RUNNER_TEMP/old-browser.sh" <<'EOF'
+          set -euo pipefail
+          node="$(sed -n 's/^exec \([^ ]*\) .*/\1/p' ~/.local/bin/ateam | head -1)"
+          PATH="$(dirname "$node"):$PATH" npm install --prefix ~/.ateam/browser/taskwindow \
+            --omit=dev --no-audit --no-fund taskwindow@0.2.13 >/dev/null
+          mkdir -p ~/.ateam/browser
+          echo test >~/.ateam/browser/vnc-password
+          echo "$node"
+          EOF
+          sudo install -o tester -m 0644 "$RUNNER_TEMP/old-browser.sh" /home/tester/old-browser.sh
+          node="$(sudo su - tester -c 'bash ~/old-browser.sh')"
+          printf '%s\n' '[Unit]' 'Description=Ateam browser: ateam-taskwindow' '[Service]' \
+            'User=tester' 'WorkingDirectory=/home/tester' 'Environment=HOME=/home/tester' \
+            'Environment=TASKWINDOW_PORT=9377' \
+            "ExecStart=$node /home/tester/.ateam/browser/taskwindow/node_modules/taskwindow/src/index.js" \
+            'Restart=always' 'RestartSec=3' | sudo tee /etc/systemd/system/ateam-taskwindow.service >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start ateam-taskwindow.service
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9377/health | grep -F '"version":"0.2.13"'; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9377/health | grep -F '"version":"0.2.13"'
+          systemctl show -p MainPID --value ateam-taskwindow.service | tee "$RUNNER_TEMP/tw.pid"
       - name: Re-run install.sh --service over the running service
         run: sudo su - tester -c 'cat ~/install.sh | ATEAM_TARBALL=/tmp/ateam-candidate/ateam-server.tar.gz bash -s -- --service' 2>&1 | tee "$RUNNER_TEMP/rerun.log"
       - name: Check the upgrade restarted the service
@@ -205,6 +243,19 @@ jobs:
           echo "MainPID $old -> $main; daemons: $daemons"
           [ "$main" != "$old" ]
           [ "$daemons" = "$main" ]
+      - name: Check the re-run moved TaskWindow to this release's pin
+        run: |
+          pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
+          echo "pin: $pin"
+          [ -n "$pin" ]
+          grep -F "TaskWindow $pin is running" "$RUNNER_TEMP/rerun.log"
+          sudo grep -F "TaskWindow 0.2.13 -> $pin" /home/tester/.ateam/browser-install.log
+          curl -fsS http://127.0.0.1:9377/health | grep -F "\"version\":\"$pin\""
+          old="$(cat "$RUNNER_TEMP/tw.pid")"
+          new="$(systemctl show -p MainPID --value ateam-taskwindow.service)"
+          echo "ateam-taskwindow MainPID $old -> $new"
+          [ "$new" != "$old" ]
+          sudo grep -F "update the box in the Ateam app" /home/tester/.taskwindow/managed
 
       - name: Race and crash recovery with real daemons
         run: |

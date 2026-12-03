@@ -291,6 +291,11 @@ when the agent runs on the laptop too. A box gets a Chrome of its own instead.
 New x86 boxes created in the desktop app or Ateam Go include it by default;
 clear **Include browser** to leave it out. Arm boxes remain terminal-only.
 Connecting an existing box or upgrading its engine keeps its current setup.
+Upgrading does move an installed browser's TaskWindow to the version that Ateam
+release was tested with. Only the TaskWindow daemon restarts, and only when its
+version changed: agents' browser tools stop answering for a few seconds, while
+Chrome and its tabs stay open. To update a box's TaskWindow, update the box
+rather than running `taskwindow update` there.
 
 In the desktop app, click the globe button on a task on the box: on a box with
 no browser yet, Ateam asks, then installs it there. Or run the installer bundled
