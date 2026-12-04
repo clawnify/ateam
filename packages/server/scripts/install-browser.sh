@@ -56,7 +56,7 @@ for arg in "$@"; do
 done
 
 TW_EXACT="${TASKWINDOW_VERSION:+1}"
-TASKWINDOW_VERSION="${TASKWINDOW_VERSION:-0.2.21}"
+TASKWINDOW_VERSION="${TASKWINDOW_VERSION:-0.2.22}"
 # The Chrome Web Store id of TaskWindow; the store build pairs with the daemon by
 # this origin, so nobody has to click through a pairing.
 TASKWINDOW_EXTENSION_ID="adbfpkbjndcpjihceobeegkokblgifpe"
