@@ -343,6 +343,32 @@ describe("listSkills: antigravity", () => {
 		).toEqual(["/my-skill"]);
 	});
 
+	test("manifest selection preserves symlink names and inherited collection-relative names", async () => {
+		const file = join(repo, "docs", "review.md");
+		write(file, "---\ndescription: Check a change\n---\nReview it.");
+		mkdirSync(join(repo, "review"));
+		symlinkSync(file, join(repo, "review", "SKILL.md"));
+		skill(join(repo, "tools", "nested"), "selected");
+		write(
+			join(repo, "shared.json"),
+			JSON.stringify({
+				entries: [{ path: "tools", include_only: ["nested/selected"] }],
+			}),
+		);
+		for (const filter of ["include_only", "exclude"]) {
+			write(
+				join(repo, ".agents", "skills.json"),
+				JSON.stringify({
+					entries: [{ path: "review/SKILL.md" }],
+					inherits: [{ path: "shared.json", [filter]: ["nested/selected"] }],
+				}),
+			);
+			expect(names(await listSkills("antigravity", { cwd: repo, root: repo, home }))).toEqual(
+				filter === "include_only" ? ["review", "selected"] : ["review"],
+			);
+		}
+	});
+
 	test("workspace manifest links resolve within the worktree, including when its root is a symlink", async () => {
 		const alias = join(home, "checkout");
 		symlinkSync(repo, alias, "dir");

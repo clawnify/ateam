@@ -459,7 +459,7 @@ type DiscoveryManifest = {
 	inherits?: DiscoveryEntry[];
 	exclude?: string[];
 };
-type DiscoveryDirs = { dirs: string[]; excluded: string[] };
+type DiscoveryDirs = { dirs: Map<string, Set<string>>; excluded: string[] };
 const agyPluginManifests = [
 	"plugin.json",
 	".antigravity-plugin/plugin.json",
@@ -483,28 +483,35 @@ async function agyDeclaredDirs(
 	seen = new Map<string, DiscoveryDirs>(),
 ): Promise<DiscoveryDirs> {
 	const canonical = await agyCanonicalPath(file, workspace);
-	if (!canonical) return { dirs: [], excluded: [] };
+	if (!canonical) return { dirs: new Map(), excluded: [] };
 	const cached = seen.get(canonical);
 	if (cached) return cached;
 	// Break inheritance cycles and evaluate a shared manifest only once per walk.
-	seen.set(canonical, { dirs: [], excluded: [] });
+	seen.set(canonical, { dirs: new Map(), excluded: [] });
 	const manifest = (await readConfig<DiscoveryManifest>(canonical)) ?? {};
 	const excluded = Array.isArray(manifest.exclude) ? manifest.exclude : [];
-	const dirs: string[] = [];
-	const matches = (entry: DiscoveryEntry, dir: string, name: string) => {
+	// Inherited selectors can use a collection-relative name like "db/review".
+	const dirs = new Map<string, Set<string>>();
+	const add = (entry: DiscoveryEntry, dir: string, name: string) => {
 		const keys = [basename(dir), name];
-		return (
-			(!Array.isArray(entry.include_only) || keys.some((k) => entry.include_only?.includes(k))) &&
-			!keys.some(
+		if (Array.isArray(entry.include_only) && !keys.some((k) => entry.include_only?.includes(k)))
+			return;
+		if (
+			keys.some(
 				(k) => (Array.isArray(entry.exclude) && entry.exclude.includes(k)) || excluded.includes(k),
 			)
-		);
+		)
+			return;
+		const names = dirs.get(dir) ?? new Set<string>();
+		names.add(name);
+		dirs.set(dir, names);
 	};
 	const resolveEntry = async (path: string) => {
 		const local = resolve(base, path);
 		if (!workspace) return local;
 		const dir = existsSync(local) ? local : resolve(workspace, path);
-		return agyCanonicalPath(dir, workspace);
+		// The declared path supplies the item's name even when its target has a different one.
+		return (await agyCanonicalPath(dir, workspace)) ? dir : null;
 	};
 	for (const entry of Array.isArray(manifest.entries) ? manifest.entries : []) {
 		if (typeof entry?.path !== "string" || !entry.path) continue;
@@ -516,7 +523,7 @@ async function agyDeclaredDirs(
 			existsSync(join(dir, "SKILL.md")) ||
 			agyPluginManifests.some((f) => existsSync(join(dir, f)))
 		) {
-			if (matches(entry, dir, basename(dir))) dirs.push(dir);
+			add(entry, dir, basename(dir));
 			continue;
 		}
 		const names = Array.isArray(entry.include_only) ? entry.include_only : await entries(dir);
@@ -524,7 +531,7 @@ async function agyDeclaredDirs(
 			if (typeof name !== "string") continue;
 			const child = resolve(dir, name);
 			if (!child.startsWith(dir + sep)) continue;
-			if (matches(entry, child, name)) dirs.push(child);
+			add(entry, child, name);
 		}
 	}
 	for (const entry of Array.isArray(manifest.inherits) ? manifest.inherits : []) {
@@ -532,9 +539,9 @@ async function agyDeclaredDirs(
 		const path = await resolveEntry(entry.path);
 		if (!path) continue;
 		const inherited = await agyDeclaredDirs(path, base, workspace, seen);
-		for (const dir of inherited.dirs) if (matches(entry, dir, basename(dir))) dirs.push(dir);
+		for (const [dir, names] of inherited.dirs) for (const name of names) add(entry, dir, name);
 	}
-	const result = { dirs: [...new Set(dirs)], excluded };
+	const result = { dirs, excluded };
 	seen.set(canonical, result);
 	return result;
 }
@@ -545,7 +552,7 @@ async function agyDirs(dir: string, kind: "skills" | "plugins", base: string, wo
 	return {
 		dirs: [
 			...(defaults ? (await entries(defaults)).sort().map((name) => join(defaults, name)) : []),
-			...declared.dirs,
+			...declared.dirs.keys(),
 		],
 		excluded: declared.excluded,
 	};
