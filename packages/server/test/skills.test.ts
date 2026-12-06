@@ -298,6 +298,8 @@ describe("listSkills: antigravity", () => {
 			skill(join(plugins, name, "skills"), "review");
 		}
 		write(join(plugins, "disabled-by-user", "plugin.json"), "{}");
+		skill(join(repo, ".agents", "skills"), "review");
+		write(join(repo, ".agents", "skills.json"), JSON.stringify({ exclude: ["review"] }));
 		write(
 			join(home, ".gemini", "config", "config.json"),
 			JSON.stringify({
@@ -348,6 +350,7 @@ describe("listSkills: antigravity", () => {
 		write(
 			join(config, "skills.json"),
 			JSON.stringify({
+				entries: [{ path: "collection" }],
 				inherits: [{ path: ".agents/team.json" }, { path: ".agents/personal.json" }],
 			}),
 		);
@@ -357,6 +360,11 @@ describe("listSkills: antigravity", () => {
 		symlinkSync(join(home, "personal.json"), join(config, "personal.json"));
 		skill(join(repo, "team-skills"), "team");
 		skill(join(repo, "unused-skills"), "unused");
+		skill(home, "personal");
+		const collection = join(repo, "collection");
+		mkdirSync(join(collection, "file-link"), { recursive: true });
+		symlinkSync(join(home, "personal"), join(collection, "folder-link"), "dir");
+		symlinkSync(join(home, "personal", "SKILL.md"), join(collection, "file-link", "SKILL.md"));
 		expect(names(await listSkills("antigravity", { cwd: alias, root: alias, home }))).toEqual([
 			"team",
 		]);

@@ -281,7 +281,10 @@ the dialog says what stays behind.
 > shows the box's own skill folders (`~/.claude/skills`, `~/.agents/skills` and
 > the agents' others there), not your Mac's. **Add skill…** links a folder on
 > this Mac, so it is offered on local tasks only: for a box, put the skill in
-> the box's folders. A box on an Ateam older than the skills menu says so in the
+> the box's folders. For Antigravity, a project skill goes in
+> `.agents/skills/<name>/SKILL.md` inside the worktree. To share a skill
+> stored elsewhere, link its folder under `~/.agents/skills` on the box.
+> A box on an Ateam older than the skills menu says so in the
 > menu and takes the next release first.
 
 ### A browser for the box's agents

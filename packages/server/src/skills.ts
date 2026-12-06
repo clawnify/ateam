@@ -224,8 +224,9 @@ async function candidate(
 	scope: SkillScope,
 	rule: "claude" | "codex" | "opencode" | "antigravity",
 	prefix = "",
+	readPath = file,
 ): Promise<Found | null> {
-	const text = await readText(file);
+	const text = await readText(readPath);
 	if (text === null) return null;
 	const fm = parseFrontmatter(text);
 	if (rule === "codex" && (!fm.present || !fm.description)) return null;
@@ -465,6 +466,15 @@ const agyPluginManifests = [
 	".gemini-plugin/plugin.json",
 ];
 
+async function agyCanonicalPath(path: string, workspace?: string): Promise<string | null> {
+	const target = await realpath(path).catch(() => null);
+	if (!target || !workspace) return target;
+	const root = await realpath(workspace).catch(() => null);
+	if (!root) return null;
+	const rel = relative(root, target);
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? target : null;
+}
+
 /** Resolve the skill and plugin directories an Antigravity discovery manifest names. */
 async function agyDeclaredDirs(
 	file: string,
@@ -472,14 +482,8 @@ async function agyDeclaredDirs(
 	workspace?: string,
 	seen = new Map<string, DiscoveryDirs>(),
 ): Promise<DiscoveryDirs> {
-	const canonical = await realpath(file).catch(() => null);
+	const canonical = await agyCanonicalPath(file, workspace);
 	if (!canonical) return { dirs: [], excluded: [] };
-	const boundary = workspace ? await realpath(workspace).catch(() => null) : null;
-	const within = (dir: string, parent: string) => {
-		const path = relative(parent, dir);
-		return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-	};
-	if (workspace && (!boundary || !within(canonical, boundary))) return { dirs: [], excluded: [] };
 	const cached = seen.get(canonical);
 	if (cached) return cached;
 	// Break inheritance cycles and evaluate a shared manifest only once per walk.
@@ -500,8 +504,7 @@ async function agyDeclaredDirs(
 		const local = resolve(base, path);
 		if (!workspace) return local;
 		const dir = existsSync(local) ? local : resolve(workspace, path);
-		const target = await realpath(dir).catch(() => null);
-		return target && boundary && within(target, boundary) ? target : null;
+		return agyCanonicalPath(dir, workspace);
 	};
 	for (const entry of Array.isArray(manifest.entries) ? manifest.entries : []) {
 		if (typeof entry?.path !== "string" || !entry.path) continue;
@@ -537,11 +540,11 @@ async function agyDeclaredDirs(
 }
 
 async function agyDirs(dir: string, kind: "skills" | "plugins", base: string, workspace?: string) {
-	const defaults = join(dir, kind);
+	const defaults = await agyCanonicalPath(join(dir, kind), workspace);
 	const declared = await agyDeclaredDirs(join(dir, `${kind}.json`), base, workspace);
 	return {
 		dirs: [
-			...(await entries(defaults)).sort().map((name) => join(defaults, name)),
+			...(defaults ? (await entries(defaults)).sort().map((name) => join(defaults, name)) : []),
 			...declared.dirs,
 		],
 		excluded: declared.excluded,
@@ -560,18 +563,26 @@ async function antigravitySkills(
 	);
 	const priority: Found[] = [];
 	const regular: Found[] = [];
-	const add = async (out: Found[], file: string, scope: SkillScope, prefix = "") => {
-		if (!(await stat(file).catch(() => null))?.isFile()) return;
-		const f = await candidate(file, scope, "antigravity", prefix);
+	const add = async (
+		out: Found[],
+		file: string,
+		scope: SkillScope,
+		prefix = "",
+		workspace?: string,
+	) => {
+		const target = await agyCanonicalPath(file, workspace);
+		if (!target || !(await stat(target).catch(() => null))?.isFile()) return;
+		const f = await candidate(file, scope, "antigravity", prefix, target);
 		if (f && (scope !== "system" || agyBuiltinCommands.has(f.name))) out.push(f);
 	};
 	// The CLI-specific personal folders win even over workspace overrides.
 	for (const dir of [cli, gemini])
 		for (const file of await oneLevel(join(dir, "skills"))) await add(priority, file, "personal");
 
-	const repoConfig = await readConfig<{ personal_customization_dir?: string }>(
-		join(root, ".gemini", "config.json"),
-	);
+	const repoConfigFile = await agyCanonicalPath(join(root, ".gemini", "config.json"), root);
+	const repoConfig = repoConfigFile
+		? await readConfig<{ personal_customization_dir?: string }>(repoConfigFile)
+		: null;
 	const personal = repoConfig?.personal_customization_dir;
 	const projectDirs = upToRoot(cwd, root).map((dir) => ({ dir, base: dir }));
 	if (typeof personal === "string" && personal) {
@@ -589,15 +600,16 @@ async function antigravitySkills(
 	roots.push({ dir: config, base: config, scope: "personal" });
 	const skillExcludes = new Set<string>();
 	const pluginExcludes = new Set<string>();
-	const plugins: string[] = [];
+	const plugins: { path: string; workspace?: string }[] = [];
 	for (const { dir, base, scope } of roots) {
 		const workspace = scope === "project" ? root : undefined;
 		const declared = await agyDirs(dir, "skills", base, workspace);
 		for (const name of declared.excluded) skillExcludes.add(name);
-		for (const path of declared.dirs) await add(regular, join(path, "SKILL.md"), scope);
+		for (const path of declared.dirs)
+			await add(regular, join(path, "SKILL.md"), scope, "", workspace);
 		const declaredPlugins = await agyDirs(dir, "plugins", base, workspace);
 		for (const name of declaredPlugins.excluded) pluginExcludes.add(name);
-		plugins.push(...declaredPlugins.dirs);
+		for (const path of declaredPlugins.dirs) plugins.push({ path, workspace });
 	}
 	for (const file of await oneLevel(join(home, ".agents", "skills")))
 		await add(regular, file, "personal");
@@ -605,25 +617,35 @@ async function antigravitySkills(
 		await add(regular, file, "system");
 	for (const base of [cli, gemini, join(cli, "builtin")]) {
 		const dir = join(base, "plugins");
-		for (const name of await entries(dir)) plugins.push(join(dir, name));
+		for (const name of await entries(dir)) plugins.push({ path: join(dir, name) });
 	}
 	const seenPlugins = new Set<string>();
-	for (const path of plugins) {
+	const pluginSkills: Found[] = [];
+	for (const { path, workspace } of plugins) {
 		const name = basename(path);
 		if (!/^[\w.-]+$/.test(name) || seenPlugins.has(name) || pluginExcludes.has(name)) continue;
+		const pluginDir = await agyCanonicalPath(path, workspace);
+		if (!pluginDir) continue;
 		const manifest = agyPluginManifests
-			.map((file) => join(path, file))
+			.map((file) => join(pluginDir, file))
 			.find((file) => existsSync(file));
 		if (!manifest) continue;
+		const target = await agyCanonicalPath(manifest, workspace);
+		if (!target) continue;
+		const plugin = await readConfig<{ disabled: boolean }>(target);
+		if (!plugin) continue;
 		seenPlugins.add(name);
-		const plugin = await readConfig<{ disabled: boolean }>(manifest);
-		if (!plugin || !(settings?.plugins?.[name]?.enabled ?? !plugin.disabled)) continue;
-		const declared = await agyDirs(path, "skills", path, path);
+		if (!(settings?.plugins?.[name]?.enabled ?? !plugin.disabled)) continue;
+		const declared = await agyDirs(pluginDir, "skills", pluginDir, pluginDir);
 		for (const dir of declared.dirs)
 			if (!declared.excluded.includes(basename(dir)))
-				await add(regular, join(dir, "SKILL.md"), "plugin", `${name}:`);
+				await add(pluginSkills, join(dir, "SKILL.md"), "plugin", `${name}:`, pluginDir);
 	}
-	return [...priority, ...regular.filter((f) => !skillExcludes.has(basename(dirname(f.path))))];
+	return [
+		...priority,
+		...regular.filter((f) => !skillExcludes.has(basename(dirname(f.path)))),
+		...pluginSkills,
+	];
 }
 
 // ---- usage: what the user actually types, from the agent's own prompt history ----
