@@ -87,21 +87,24 @@ export function PhonePairingPage({
 		try {
 			const next = await window.ateamHost.phonePairing(aliases);
 			if (seq !== requestSeq.current) return;
-			setPairing(next);
-			setNow(Date.now());
 			const lockedBoxes = next.boxes.filter((b) => b.state === "locked").map((b) => b.alias);
 			const counts = new Map<string, number>();
+			// Capture initial device counts BEFORE exposing the QR/link so a quick scan
+			// cannot redeem before its baseline is sampled.
 			await Promise.all(
 				lockedBoxes.map(async (alias) => {
 					try {
 						const st = await window.ateamHost.pairingStatus(alias);
 						counts.set(alias, st.devices.length);
 					} catch {
-						/* ignore */
+						/* skip boxes whose status can't be polled */
 					}
 				}),
 			);
-			if (seq === requestSeq.current) baseline.current = counts;
+			if (seq !== requestSeq.current) return;
+			baseline.current = counts;
+			setPairing(next);
+			setNow(Date.now());
 		} catch (e) {
 			if (seq === requestSeq.current) setError(errorText(e));
 		} finally {
@@ -137,15 +140,17 @@ export function PhonePairingPage({
 	}, [pairing]);
 	const expired = pairing?.expiresAt != null && now >= pairing.expiresAt;
 
-	// Watch locked boxes in the active link so the Mac confirms as soon as the phone pairs.
+	// Watch locked boxes in the active link so the Mac confirms once every tracked box pairs.
 	useEffect(() => {
 		if (!pairing?.link || expired || paired) return;
-		const locked = pairing.boxes.filter((b) => b.state === "locked").map((b) => b.alias);
-		if (locked.length === 0) return;
+		const tracked = pairing.boxes
+			.filter((b) => b.state === "locked" && baseline.current.has(b.alias))
+			.map((b) => b.alias);
+		if (tracked.length === 0) return;
 		let cancelled = false;
 		const timer = setInterval(() => {
 			void Promise.all(
-				locked.map(async (alias) => {
+				tracked.map(async (alias) => {
 					try {
 						const st = await window.ateamHost.pairingStatus(alias);
 						const before = baseline.current.get(alias);
@@ -158,7 +163,7 @@ export function PhonePairingPage({
 				if (cancelled) return;
 				const done = hits.filter(Boolean).length;
 				setPairedCount(done);
-				if (done === locked.length) setPaired(true);
+				if (done === tracked.length) setPaired(true);
 			});
 		}, 2500);
 		return () => {
@@ -183,6 +188,8 @@ export function PhonePairingPage({
 	const byAlias = new Map(pairing?.boxes.map((b) => [b.alias, b]));
 	const selectedSet = new Set(selected);
 	const includedBoxes = pairing?.boxes.filter((b) => b.state === "locked" || b.state === "open");
+	const trackedLockedCount =
+		pairing?.boxes.filter((b) => b.state === "locked" && baseline.current.has(b.alias)).length ?? 0;
 	const singleCode =
 		includedBoxes?.length === 1 && includedBoxes[0]?.state === "locked"
 			? includedBoxes[0].code
@@ -228,8 +235,8 @@ export function PhonePairingPage({
 							) : null}
 						</div>
 						<div className="gh-access-muted">
-							{pairedCount > 0 && pairing.boxes.filter((b) => b.state === "locked").length > 1
-								? `${pairedCount} of ${pairing.boxes.filter((b) => b.state === "locked").length} paired…`
+							{pairedCount > 0 && trackedLockedCount > 1
+								? `${pairedCount} of ${trackedLockedCount} paired…`
 								: pairing.expiresAt
 									? "One-time codes inside this link work for 10 minutes."
 									: "Open boxes only, so this link does not expire."}

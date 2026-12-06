@@ -3035,13 +3035,20 @@ export default function App() {
 		[link],
 	);
 	// `ateamgo://pair?…` / `ateamgo-dev://pair?…`: the QR or copied link a Mac shows
-	// (src/pair-link.ts). Opens the guided PairSheet (never auto-pairs without confirmation).
+	// (src/pair-link.ts). Gates on first-connection consent before opening PairSheet
+	// so ConsentScreen is never obscured on a fresh install.
 	const offerPairLink = useCallback((url: string | null): void => {
 		const entries = url ? parsePairLinks(url) : null;
 		if (!entries?.length) return;
-		redeemedCodes.current.clear();
-		setError(null);
-		setPendingPair(entries);
+		const openSheet = () => {
+			redeemedCodes.current.clear();
+			setError(null);
+			setPendingPair(entries);
+		};
+		void booted.current.then(() => {
+			if (!consented.current) hooks.current.askConsent(openSheet);
+			else openSheet();
+		});
 	}, []);
 	const connectPairEntry = useCallback(
 		async (entry: PairLink) => {
@@ -4226,7 +4233,7 @@ export default function App() {
 		<>
 			{screen}
 			{scanner}
-			{pairSheet}
+			{!consentOpen && pairSheet}
 			<AttachmentSheetHost />
 		</>
 	);

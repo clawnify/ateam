@@ -272,11 +272,13 @@ export function LoopForm({
 	const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const current =
-		pickable.find((a) => a.id === agentId && a.available) ??
-		pickable.find((a) => a.available) ??
-		pickable[0];
-	// Revalidate the chosen agent when switching the target project onto another box.
+	const current = editing
+		? (pickable.find((a) => a.id === agentId) ??
+			({ id: agentId, label: agentId, available: true } as AgentDTO))
+		: (pickable.find((a) => a.id === agentId && a.available) ??
+			pickable.find((a) => a.available) ??
+			pickable[0]);
+	// Revalidate the chosen agent for new loops when switching the target project onto another box.
 	useEffect(() => {
 		if (editing) return;
 		if (current && current.id !== agentId) setAgentId(current.id);
