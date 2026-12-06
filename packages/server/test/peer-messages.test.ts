@@ -30,6 +30,7 @@ import {
 	STARTING_WATCH_MS,
 	terminalTail,
 	type UserDeliveryFacts,
+	WAIT_WINDOW_MS,
 } from "../src/peer-messages";
 import { answerQuestion, applyAskUser } from "../src/questions";
 
@@ -430,9 +431,10 @@ describe("messages between sibling tabs", () => {
 		const task = addTask("roots");
 		addSession(task, "opencode", "pane");
 		addSession(task, "claude", "other");
-		const first = messenger.wait("pane", "ses_first");
+		const first = messenger.wait("pane", "ses_first", 1);
 		const before = messenger.listSessions("pane").find((t) => t.you)!.address;
-		const second = messenger.wait("pane", "ses_second");
+		const second = messenger.wait("pane", "ses_second", 2);
+		expect(await messenger.wait("pane", "ses_first", 1).result).toEqual({ kind: "superseded" });
 		expect(await first.result).toEqual({ kind: "superseded" });
 		expect(messenger.send({ fromTerminalId: "other", to: before, body: "old" }).ok).toBe(false);
 		const after = messenger.listSessions("pane").find((t) => t.you)!.address;
@@ -441,8 +443,9 @@ describe("messages between sibling tabs", () => {
 		const args = { fromTerminalId: "pane", conversationId: "ses_first", to: `tab:${task.id}:other`, body: "reply" };
 		expect(messenger.send(args).ok).toBe(false);
 		expect(messenger.outgoing(args).ok).toBe(false);
-		const restored = messenger.wait("pane", "ses_first");
+		const restored = messenger.wait("pane", "ses_first", 3);
 		const own = messenger.listSessions("pane").find((t) => t.you)!.address;
+		expect(own).toBe(before);
 		const receiver = messenger.wait("other");
 		expect(messenger.send(args).ok).toBe(true);
 		expect(await receiver.result).toMatchObject({ text: expect.stringContaining(own) });
@@ -458,6 +461,18 @@ describe("messages between sibling tabs", () => {
 		messenger.sweep();
 		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
 		expect(await messenger.wait("pane", "ses_first").result).toMatchObject({ text: expect.stringContaining("first") });
+	});
+
+	it("reports a missing OpenCode startup poll to the sending tab", async () => {
+		const task = addTask("no-listener");
+		addSession(task, "opencode", "pane");
+		addSession(task, "claude", "sender");
+		const notice = messenger.wait("sender");
+		expect(messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok).toBe(true);
+		now += WAIT_WINDOW_MS + 1;
+		messenger.sweep();
+		expect(await notice.result).toMatchObject({ text: expect.stringContaining("conversation ID") });
+		expect(launched).toHaveLength(0);
 	});
 
 	it("honors a close while the old process is stopping for a restart", async () => {

@@ -75,6 +75,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			terminal_id TEXT NOT NULL UNIQUE,
 			agent_session_id TEXT,
 			peer_route_id TEXT,
+			peer_initial_conversation TEXT,
 			status TEXT NOT NULL DEFAULT 'idle',
 			pid INTEGER,
 			cwd TEXT NOT NULL,
@@ -270,6 +271,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		// history is never mistaken for tabs that were open at shutdown.
 		"ALTER TABLE agent_sessions ADD COLUMN agent_session_id TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN peer_route_id TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN peer_initial_conversation TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN browser_route TEXT",
 		// Null until the first login-shell probe succeeds on this machine.

@@ -102,7 +102,7 @@
  * launches run at once, so a burst cannot spawn a herd of agents.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AGENTS, getAgent } from "@ateam/agents";
 import type { AgentSession, AteamDb, PeerMessage, Project, Task, TaskUndelivered } from "@ateam/db";
 import { repo } from "@ateam/db";
@@ -516,6 +516,7 @@ function outsideSender(m: PeerMessage): "lead" | "user" | null {
 
 export class PeerMessenger {
 	/** Listeners on the hook door (Claude's inbox.sh, OpenCode's plugin). */
+	private rootGeneration = new Map<string, number>();
 	private waiters = new Map<string, Waiter<WaitOutcome>>();
 	/** Claude mods waiting for the user's own words, by terminal. */
 	private modWaiters = new Map<string, Waiter<UserWaitOutcome>>();
@@ -958,11 +959,18 @@ export class PeerMessenger {
 	wait(
 		terminalId: string,
 		conversationId?: string,
+		generation?: number,
 	): { result: Promise<WaitOutcome>; cancel: () => void } {
 		const { db } = this.deps;
 		const session = repo.getSessionByTerminal(db, terminalId);
 		if (!session || !this.deps.isLive(terminalId)) {
 			return { result: Promise.resolve({ kind: "gone" }), cancel: () => {} };
+		}
+		if (session.agentId === "opencode" && generation !== undefined && Number.isSafeInteger(generation)) {
+			if (generation < (this.rootGeneration.get(terminalId) ?? 0)) {
+				return { result: Promise.resolve({ kind: "superseded" }), cancel: () => {} };
+			}
+			this.rootGeneration.set(terminalId, generation);
 		}
 		if (
 			session.agentId === "opencode" &&
@@ -970,11 +978,12 @@ export class PeerMessenger {
 			/^[\w-]{1,200}$/.test(conversationId) &&
 			conversationId !== session.agentSessionId
 		) {
+			const initial = session.peerInitialConversation ?? session.agentSessionId ?? (runsAgent(session) ? conversationId : "");
 			repo.updateSession(db, session.id, {
 				agentSessionId: conversationId,
-				...(session.agentSessionId || !runsAgent(session)
-					? { peerRouteId: randomUUID() }
-					: {}),
+				peerInitialConversation: initial,
+				peerRouteId: initial === conversationId ? null :
+					createHash("sha256").update(terminalId).update("\0").update(conversationId).digest("hex"),
 			});
 		}
 		// Its listener is up, so its agent is: the one sign OpenCode gives, which
@@ -1062,6 +1071,7 @@ export class PeerMessenger {
 
 	/** Every task with something pending, leases past their time included. */
 	sweep(): void {
+		for (const id of this.rootGeneration.keys()) if (!this.isLive(id)) this.rootGeneration.delete(id);
 		const now = this.now();
 		for (const [terminalId, s] of this.starting) {
 			if (now - s.at <= STARTING_WATCH_MS) continue;
@@ -1207,6 +1217,15 @@ export class PeerMessenger {
 		const listenerTerminal = live
 			? this.listenerFor(task.id, live.terminalId, Boolean(origin))
 			: null;
+		// Allow one full poll window for a fresh OpenCode pane to report its root.
+		if (!listenerTerminal && live?.agentId === "opencode" && origin && !origin.agentSessionId) {
+			const expired = batch.filter((m) => !outsideSender(m) && this.now() - (m.createdAt ?? 0) >= WAIT_WINDOW_MS);
+			if (expired.length) {
+				this.fail(task, expired, UNKNOWN_CONVERSATION);
+				batch = batch.filter((m) => !expired.includes(m));
+				if (!batch.length) return "unavailable";
+			}
+		}
 		const canQueue =
 			live?.agentId === "codex" &&
 			live.agentSessionId != null &&

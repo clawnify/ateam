@@ -245,13 +245,13 @@ export const AteamInbox = async ({ client }) => {
 		}
 	};
 
-	let generation = 0;
+	let generation = Date.now() * 1000;
 	const listen = async (id, version) => {
 		let misses = 0;
 		while (generation === version) {
 			let res;
 			try {
-				res = await fetch(\`http://127.0.0.1:\${port}/inbox/wait?terminalId=\${encodeURIComponent(terminalId)}&conversationId=\${encodeURIComponent(id)}\`, {
+				res = await fetch(\`http://127.0.0.1:\${port}/inbox/wait?terminalId=\${encodeURIComponent(terminalId)}&conversationId=\${encodeURIComponent(id)}&generation=\${version}\`, {
 					headers: { "x-ateam-terminal-token": token },
 				});
 			} catch {

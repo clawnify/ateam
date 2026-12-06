@@ -109,6 +109,7 @@ export interface PeerInboxHandlers {
 	wait(
 		terminalId: string,
 		conversationId?: string,
+		generation?: number,
 	): {
 		result: Promise<
 			| { kind: "message"; text: string }
@@ -412,6 +413,7 @@ export class HookServer extends EventEmitter {
 					const { result, cancel } = this.inbox.wait(
 						terminalId,
 						url.searchParams.get("conversationId") ?? undefined,
+						Number(url.searchParams.get("generation")) || undefined,
 					);
 					res.on("close", cancel);
 					result.then((o) => {

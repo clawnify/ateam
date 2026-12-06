@@ -293,6 +293,8 @@ export const agentSessions = sqliteTable(
 		agentSessionId: text("agent_session_id"),
 		/** Null uses the original terminal address until another conversation takes over this pane. */
 		peerRouteId: text("peer_route_id"),
+		/** OpenCode root that owns the original terminal address across TUI switches. */
+		peerInitialConversation: text("peer_initial_conversation"),
 		status: text("status").$type<AgentStatus>().notNull().default("idle"),
 		pid: integer("pid"),
 		cwd: text("cwd").notNull(),
