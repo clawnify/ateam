@@ -224,6 +224,8 @@ export interface PhonePairingBox {
 	/** locked: in the link with a code. open: in it by its address alone. noPort:
 	 *  the phone can't reach it. failed: the box didn't answer (`error` says how). */
 	state: "locked" | "open" | "noPort" | "failed";
+	/** The one-time pairing code issued for this box when `state === "locked"`. */
+	code?: string;
 	error?: string;
 }
 
@@ -347,9 +349,10 @@ export interface AteamHost {
 	pairingRevoke(alias: string, id: string): Promise<PairingStatusDTO>;
 	/** Lock an open box to the devices paired with it, starting with this Mac. */
 	pairingLock(alias: string): Promise<PairingStatusDTO>;
-	/** The QR that puts every box this Mac holds on a phone: a fresh code for each
-	 *  locked one, the address alone for an open one. */
-	phonePairing(): Promise<PhonePairing>;
+	/** The QR and link that puts held boxes on a phone: a fresh code for each
+	 *  locked one, the address alone for an open one. Pass `aliases` to include
+	 *  only selected boxes. */
+	phonePairing(aliases?: string[]): Promise<PhonePairing>;
 	/** Whether the boxes reach each other (cross-box, v30), and how each one's
 	 *  links are doing. */
 	sharedBrowserSet(

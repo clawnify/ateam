@@ -221,7 +221,7 @@ const host: AteamHost = {
 	pairingInvite: (alias) => ipcRenderer.invoke(HOST_CH.pairingInvite, alias),
 	pairingRevoke: (alias, id) => ipcRenderer.invoke(HOST_CH.pairingRevoke, alias, id),
 	pairingLock: (alias) => ipcRenderer.invoke(HOST_CH.pairingLock, alias),
-	phonePairing: () => ipcRenderer.invoke(HOST_CH.phonePairing),
+	phonePairing: (aliases) => ipcRenderer.invoke(HOST_CH.phonePairing, aliases),
 	sharedBrowserSet: (worker, owner, access) =>
 		ipcRenderer.invoke(HOST_CH.sharedBrowserSet, worker, owner, access),
 	sharedBrowserRevoke: (owner, device) =>

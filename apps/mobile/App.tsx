@@ -49,10 +49,14 @@ import {
 	ActionSheetIOS,
 	ActivityIndicator,
 	Alert,
+	Animated,
 	AppState,
+	Easing,
+	Keyboard,
 	KeyboardAvoidingView,
 	Linking,
 	Modal,
+	PanResponder,
 	Platform,
 	Pressable,
 	ScrollView,
@@ -67,7 +71,7 @@ import {
 import { sshAvailable, sshNative } from "./modules/expo-ssh/src";
 import { AgentIcon } from "./src/AgentIcon";
 import { AiKeysScreen } from "./src/AiKeysScreen";
-import { filesToBox } from "./src/attach";
+import { AttachmentSheetHost, filesToBox } from "./src/attach";
 import { BoxesScreen } from "./src/BoxesScreen";
 import { BoxSettingsScreen } from "./src/BoxSettingsScreen";
 import { BoxTerminalScreen } from "./src/BoxTerminalScreen";
@@ -89,7 +93,7 @@ import {
 	touchBox,
 	withReportedProvider,
 } from "./src/boxes";
-import { Composer, type ComposerSubmit, type RunOn } from "./src/Composer";
+import { Composer, ComposerSnack, type ComposerSubmit, type RunOn } from "./src/Composer";
 import { ConsentScreen } from "./src/ConsentScreen";
 import { CreateBoxScreen } from "./src/CreateBoxScreen";
 import { connLog } from "./src/conn-log";
@@ -106,7 +110,14 @@ import { FinishSetupScreen } from "./src/FinishSetupScreen";
 import { type Board, createFleet, type Fleet, pickProject } from "./src/fleet";
 import { GetStartedScreen } from "./src/GetStartedScreen";
 import { GithubAccessScreen } from "./src/GithubAccessScreen";
-import { HomeScreen, type ProjectRow, placeText, type TaskPlace, useSidebarTasks } from "./src/HomeScreen";
+import { GlassPill } from "./src/GlassPill";
+import {
+	HomeScreen,
+	type ProjectRow,
+	placeText,
+	type TaskPlace,
+	useSidebarTasks,
+} from "./src/HomeScreen";
 import { LeadScreen } from "./src/LeadScreen";
 import { type LoopDraft, LoopForm, LoopsScreen } from "./src/LoopsScreen";
 import {
@@ -120,20 +131,21 @@ import { createLinks, type LinkDeps, type Waker } from "./src/links";
 import { MissionScreen, type MissionViewState } from "./src/MissionScreen";
 import { mainChatClient } from "./src/main-chat";
 import { NativeTerminalScreen, ReconnectingTerminal } from "./src/NativeTerminalScreen";
+import { PairSheet } from "./src/PairSheet";
 import { ProjectBrowser } from "./src/ProjectBrowser";
 import { ProjectSwitcher } from "./src/ProjectSwitcher";
 import { type ProposalItem, ProposalSheet } from "./src/ProposalSheet";
 import { ProviderIcon } from "./src/ProviderIcon";
-import { pairTarget, parsePairLinks } from "./src/pair-link";
+import { type PairLink, pairTarget, parsePairLinks } from "./src/pair-link";
 import type { SSHSetup } from "./src/provider-setup";
 import { ScanQrIcon } from "./src/ScanQrIcon";
 import { emptySSHForm, SSHFields, type SSHForm, savedSSHForm, saveSSHForm } from "./src/SSHFields";
 import { SSHPreview } from "./src/SSHPreview";
 import { type SwipeAction, SwipeActions, swipeAccessibility } from "./src/SwipeActions";
-import { useScrollFade } from "./src/scroll-fade";
 import { prepareSSH } from "./src/ssh";
 import { parseSSHLink } from "./src/ssh-link";
 import {
+	loadAllProjects,
 	loadBoards,
 	loadBoxes,
 	loadBoxToken,
@@ -149,6 +161,7 @@ import {
 	loadTaskPreferences,
 	removeBoard,
 	type SavedConnection,
+	saveAllProjects,
 	saveBoard,
 	saveBoxes,
 	saveBoxToken,
@@ -164,12 +177,13 @@ import {
 	saveTaskAgent,
 	saveTaskAuto,
 } from "./src/storage";
-import { type Tab, TabStrip } from "./src/TabStrip";
+import { TAB_PILL_HEIGHT, type Tab, TabIcon, TabStrip } from "./src/TabStrip";
 import { TerminalScreen } from "./src/TerminalScreen";
-import { STATUS_BAR, TopFade } from "./src/TopFade";
+import { BottomFade, STATUS_BAR, TopFade } from "./src/TopFade";
 import { taskSwipeActions } from "./src/task-actions";
 import { type TaskPreferences, taskAgentOnBox } from "./src/task-preferences";
 import { useBoxCreation } from "./src/useBoxCreation";
+import { KEYBOARD_EASING, useKeyboardHeight } from "./src/useKeyboardVisible";
 import { useLeadBadge } from "./src/useLeadBadge";
 import { useLeadRole } from "./src/useLeadRole";
 import { onReminderTap, syncReminders } from "./src/wait-notifications";
@@ -278,6 +292,7 @@ function TaskCard({
 	task,
 	tint,
 	place,
+	projectName,
 	onOpen,
 	actions,
 }: {
@@ -285,6 +300,8 @@ function TaskCard({
 	tint: string;
 	/** Where it runs (src/HomeScreen.tsx TaskPlace). */
 	place: TaskPlace;
+	/** Owning project name, shown while browsing All projects. */
+	projectName?: string | null;
 	onOpen: () => void;
 	/** Its swipe actions, offered to VoiceOver here (the swipe itself wraps the card). */
 	actions: SwipeAction[];
@@ -311,6 +328,7 @@ function TaskCard({
 			{/* No branch chip: the branch is the name as a slug. */}
 			<View style={styles.cardMeta}>
 				<Badge tint={tint}>{taskNote(task)}</Badge>
+				{projectName ? <Badge tint={C.muted}>{projectName}</Badge> : null}
 				{where ? <Badge tint={C.muted}>{where}</Badge> : null}
 			</View>
 		</Pressable>
@@ -401,7 +419,6 @@ function ConnectionScreen({
 	onBackToList,
 	backLabel,
 	canDisconnect,
-	onCreate,
 	editing,
 	onDisconnect,
 	onDemo,
@@ -420,15 +437,20 @@ function ConnectionScreen({
 	alwaysOn,
 	onAlwaysOn,
 	onScan,
+	pairingBox,
+	onPairInline,
 	scanner,
 }: {
 	sshForm: SSHForm;
 	onSSHChange: (value: SSHForm) => void;
 	/** A machine made at a provider (Create a box): its host and password, as it says. */
 	sshSetup: SSHSetup | null;
-	/** Add a box by scanning the pairing code a Mac shows (not while editing one). */
+	/** Scan a pairing QR from the inline NEEDS_PAIRING card (not while editing). */
 	onScan: (() => void) | null;
-	/** The scanner, while it is open (App's). */
+	/** Set when tapping Connect hit NEEDS_PAIRING: asks for the 8-char code inline. */
+	pairingBox: SavedConnection | null;
+	onPairInline: ((code: string) => Promise<void>) | null;
+	/** The scanner / pairing sheet overlays (App's). */
 	scanner: ReactNode;
 	host: string;
 	port: string;
@@ -453,13 +475,11 @@ function ConnectionScreen({
 	alwaysOn: boolean;
 	onAlwaysOn: (on: boolean) => void;
 	onConnect: () => void;
-	/** Back to the Boxes list (src/BoxesScreen.tsx), or Get started with no box yet. */
+	/** Back to the screen that opened this form. */
 	onBackToList: () => void;
 	backLabel: string;
 	/** No box is saved and the demo is connected: Disconnect leaves it. */
 	canDisconnect: boolean;
-	/** Create a box on Hetzner instead (not while editing one). */
-	onCreate: (() => void) | null;
 	/** Editing a saved box rather than adding one. */
 	editing: boolean;
 	onDisconnect: () => void;
@@ -469,7 +489,33 @@ function ConnectionScreen({
 	error: string | null;
 }) {
 	const [picking, setPicking] = useState(false);
+	const [showWake, setShowWake] = useState(() => Boolean(providerId || notice));
+	const [pairCode, setPairCode] = useState("");
+	const [pairingBusy, setPairingBusy] = useState(false);
+	const [pairError, setPairError] = useState<string | null>(null);
+	const [lastPairingBox, setLastPairingBox] = useState(pairingBox);
+	if (lastPairingBox !== pairingBox) {
+		setLastPairingBox(pairingBox);
+		setPairCode("");
+		setPairError(null);
+	}
 	const [drafts, setDrafts] = useState<InputValues>({});
+	useEffect(() => {
+		if (providerId || notice) setShowWake(true);
+	}, [providerId, notice]);
+	const submitInlinePair = async () => {
+		if (!onPairInline || !pairCode.trim() || pairingBusy) return;
+		setPairingBusy(true);
+		setPairError(null);
+		try {
+			await onPairInline(pairCode);
+			setPairCode("");
+		} catch (e) {
+			setPairError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setPairingBusy(false);
+		}
+	};
 	const def = WAKE_PROVIDERS.find((p) => p.id === providerId) ?? null;
 	const boxInputs = def ? inputsAt(def, "box") : [];
 	const accountInputs = def ? inputsAt(def, "account") : [];
@@ -495,14 +541,14 @@ function ConnectionScreen({
 				</Pressable>
 				{/* The desktop's words for the same thing (EnvironmentPicker.tsx). */}
 				<Text style={styles.navTitle} numberOfLines={1}>
-					{editing ? "Edit box" : "Add a box"}
+					{editing ? "Edit box" : "Connect a box"}
 				</Text>
 				<View style={styles.spacer} />
 				<Pressable
 					style={[styles.connectBtn, connecting && styles.connectBtnBusy]}
 					onPress={onConnect}
 					disabled={connecting}
-					hitSlop={6}
+					hitSlop={12}
 				>
 					{connecting ? (
 						<ActivityIndicator color="#15151a" size="small" />
@@ -512,30 +558,12 @@ function ConnectionScreen({
 				</Pressable>
 			</View>
 
-			<ScrollView contentContainerStyle={styles.formContent} showsVerticalScrollIndicator={false}>
+			<ScrollView
+				contentContainerStyle={styles.formContent}
+				showsVerticalScrollIndicator={false}
+				keyboardShouldPersistTaps="handled"
+			>
 				<View style={styles.contentColumn}>
-					{onScan && !sshForm.enabled ? (
-						<Pressable
-							style={[styles.formCard, styles.scanRow]}
-							onPress={onScan}
-							accessibilityRole="button"
-						>
-							<ScanQrIcon size={19} color={C.ink} />
-							<Text style={styles.scanText}>
-								Box private to your devices? Scan the code from Pair a phone on your Mac.
-							</Text>
-						</Pressable>
-					) : null}
-					{onCreate ? (
-						<Pressable
-							style={[styles.formCard, styles.scanRow]}
-							onPress={onCreate}
-							accessibilityRole="button"
-						>
-							<Feather name="server" size={18} color={C.ink} />
-							<Text style={styles.scanText}>No box yet? Create one from here.</Text>
-						</Pressable>
-					) : null}
 					<SSHFields
 						value={sshForm}
 						onChange={onSSHChange}
@@ -561,119 +589,201 @@ function ConnectionScreen({
 							onChangeText={setPort}
 							placeholder={sshForm.enabled ? (sshSetup?.portHint ?? "22") : "8787"}
 							keyboardType="numeric"
+							last
 						/>
-						<Pressable
-							style={styles.fieldRow}
-							onPress={() => setPicking((p) => !p)}
-							hitSlop={4}
-							accessibilityRole="button"
-							accessibilityLabel={`Provider: ${def?.label ?? "None"}`}
-						>
-							<Text style={styles.fieldLabel}>Provider</Text>
-							<Text style={styles.pickerValue}>{def?.label ?? "None"} ›</Text>
-						</Pressable>
 					</View>
 
-					{!picking && def ? (
-						<View style={[styles.formCard, styles.pickerCard]} accessibilityRole="radiogroup">
-							{[
-								{
-									on: true,
-									title: "Always on",
-									hint: "It never sleeps, so nothing needs a key to wake it. Billed around the clock.",
-								},
-								{
-									on: false,
-									title: "Sleeps when idle",
-									hint: `Sleeps when idle unless sharing its browser. Wake it with your ${def.label} ${keyLabel}.`,
-								},
-							].map((o, i) => (
-								<Pressable
-									key={o.title}
-									style={[styles.pickerOption, i === 0 && styles.fieldDivider]}
-									onPress={() => onAlwaysOn(o.on)}
-									accessibilityRole="radio"
-									accessibilityState={{ selected: alwaysOn === o.on }}
-								>
-									<View style={styles.pickerText}>
-										<Text style={styles.pickerTitle}>{o.title}</Text>
-										<Text style={styles.pickerHint}>{o.hint}</Text>
-									</View>
-									{alwaysOn === o.on ? <Feather name="check" size={15} color={C.ink} /> : null}
-								</Pressable>
-							))}
+					{connecting ? (
+						<View style={styles.connectingBanner}>
+							<ActivityIndicator size="small" color={C.ink} />
+							<Text style={styles.connectingText}>
+								{waking ? `Waking through ${waking}…` : `Connecting to ${host.trim() || "box"}…`}
+							</Text>
 						</View>
 					) : null}
-					{picking ? (
-						<View style={[styles.formCard, styles.pickerCard]}>
-							{options.map((p, i) => (
+
+					{error ? (
+						<View style={styles.errorBox}>
+							<Text style={styles.errorText}>{error}</Text>
+						</View>
+					) : null}
+
+					{pairingBox && onPairInline ? (
+						<View style={[styles.formCard, styles.inlinePairCard]}>
+							<Text style={styles.pairShortcutTitle}>Enter pairing code</Text>
+							<Text style={styles.pairShortcutSub}>
+								{pairingBox.host} is private. Enter a code from Settings &gt; Boxes &gt; Pair a
+								phone on your Mac (or `ateam pair` on the box).
+							</Text>
+							<View style={styles.inlinePairRow}>
+								<TextInput
+									style={styles.inlinePairInput}
+									value={pairCode}
+									onChangeText={setPairCode}
+									placeholder="XXXX-XXXX"
+									placeholderTextColor={C.faint}
+									autoCapitalize="characters"
+									autoCorrect={false}
+									autoFocus
+									accessibilityLabel="Pairing code"
+								/>
 								<Pressable
-									key={p?.id ?? "none"}
-									style={[styles.pickerOption, i < options.length - 1 && styles.fieldDivider]}
-									onPress={() => {
-										setPicking(false);
-										setDrafts({});
-										onPickProvider(p?.id ?? null);
-									}}
+									style={[
+										styles.connectBtn,
+										(!pairCode.trim() || pairingBusy) && styles.inlinePairOff,
+									]}
+									disabled={!pairCode.trim() || pairingBusy}
+									onPress={() => void submitInlinePair()}
 									accessibilityRole="button"
 								>
-									<ProviderIcon providerId={p?.id} size={30} />
-									<View style={styles.pickerText}>
-										<Text style={styles.pickerTitle}>{p?.label ?? "None"}</Text>
-										<Text style={styles.pickerHint}>
-											{p?.wake?.hint ?? "Connect without waking the box"}
-										</Text>
-									</View>
-									{(p?.id ?? null) === (def?.id ?? null) ? (
-										<Feather name="check" size={15} color={C.ink} />
-									) : null}
+									<Text style={styles.connectBtnText}>{pairingBusy ? "Pairing…" : "Pair"}</Text>
 								</Pressable>
-							))}
-						</View>
-					) : def && inputRows.length > 0 ? (
-						<View style={[styles.formCard, styles.pickerCard]}>
-							{inputRows.map(({ input, value, draft }, i) => (
-								<Field
-									key={input.key}
-									label={input.label}
-									value={value}
-									onChangeText={(t) =>
-										draft ? setDrafts((d) => ({ ...d, [input.key]: t })) : setBoxValue(input.key, t)
-									}
-									placeholder={input.placeholder}
-									secure={input.secret}
-									last={i === inputRows.length - 1}
-								/>
-							))}
+								{onScan ? (
+									<Pressable
+										style={styles.inlineScanBtn}
+										onPress={onScan}
+										accessibilityRole="button"
+										accessibilityLabel="Scan pairing QR"
+									>
+										<ScanQrIcon size={17} color={C.ink} />
+									</Pressable>
+								) : null}
+							</View>
+							{pairError ? <Text style={styles.errorText}>{pairError}</Text> : null}
 						</View>
 					) : null}
-					{!picking && notice ? <Text style={styles.formNotice}>{notice}</Text> : null}
-					{!picking && def && !alwaysOn && accountInputs.length > 0 ? (
-						unsaved.length === 0 ? (
-							<Pressable
-								style={styles.demoBtn}
-								onPress={() => onRemoveAccount(def)}
-								hitSlop={6}
-								accessibilityLabel={`Remove the saved ${def.label} ${keyLabel}`}
-							>
-								<Text style={styles.demoText}>{keyLabel} saved · Remove</Text>
-							</Pressable>
-						) : draftsFilled ? (
-							<Pressable
-								style={styles.demoBtn}
-								onPress={() =>
-									void onSaveAccount(def, drafts).then((ok) => {
-										if (ok) setDrafts({});
-									})
-								}
-								hitSlop={6}
-							>
-								<Text style={styles.demoText}>Save {keyLabel}</Text>
-							</Pressable>
-						) : null
-					) : null}
-					{!picking && !alwaysOn && def?.wake ? (
-						<Text style={styles.formNote}>{def.wake.note}</Text>
+
+					<Pressable
+						style={styles.advancedToggle}
+						onPress={() => setShowWake((v) => !v)}
+						accessibilityRole="button"
+						accessibilityState={{ expanded: showWake }}
+					>
+						<Feather name={showWake ? "chevron-down" : "chevron-right"} size={14} color={C.muted} />
+						<Text style={styles.advancedToggleText}>
+							Wake &amp; sleep options{def ? ` · ${def.label}` : ""}
+						</Text>
+					</Pressable>
+
+					{showWake ? (
+						<>
+							<View style={styles.formCard}>
+								<Pressable
+									style={styles.fieldRow}
+									onPress={() => setPicking((p) => !p)}
+									hitSlop={4}
+									accessibilityRole="button"
+									accessibilityLabel={`Provider: ${def?.label ?? "None"}`}
+								>
+									<Text style={styles.fieldLabel}>Provider</Text>
+									<Text style={styles.pickerValue}>{def?.label ?? "None"} ›</Text>
+								</Pressable>
+							</View>
+
+							{!picking && def ? (
+								<View style={[styles.formCard, styles.pickerCard]} accessibilityRole="radiogroup">
+									{[
+										{
+											on: true,
+											title: "Always on",
+											hint: "It never sleeps, so nothing needs a key to wake it. Billed around the clock.",
+										},
+										{
+											on: false,
+											title: "Sleeps when idle",
+											hint: `Sleeps when idle unless sharing its browser. Wake it with your ${def.label} ${keyLabel}.`,
+										},
+									].map((o, i) => (
+										<Pressable
+											key={o.title}
+											style={[styles.pickerOption, i === 0 && styles.fieldDivider]}
+											onPress={() => onAlwaysOn(o.on)}
+											accessibilityRole="radio"
+											accessibilityState={{ selected: alwaysOn === o.on }}
+										>
+											<View style={styles.pickerText}>
+												<Text style={styles.pickerTitle}>{o.title}</Text>
+												<Text style={styles.pickerHint}>{o.hint}</Text>
+											</View>
+											{alwaysOn === o.on ? <Feather name="check" size={15} color={C.ink} /> : null}
+										</Pressable>
+									))}
+								</View>
+							) : null}
+							{picking ? (
+								<View style={[styles.formCard, styles.pickerCard]}>
+									{options.map((p, i) => (
+										<Pressable
+											key={p?.id ?? "none"}
+											style={[styles.pickerOption, i < options.length - 1 && styles.fieldDivider]}
+											onPress={() => {
+												setPicking(false);
+												setDrafts({});
+												onPickProvider(p?.id ?? null);
+											}}
+											accessibilityRole="button"
+										>
+											<ProviderIcon providerId={p?.id} size={30} />
+											<View style={styles.pickerText}>
+												<Text style={styles.pickerTitle}>{p?.label ?? "None"}</Text>
+												<Text style={styles.pickerHint}>
+													{p?.wake?.hint ?? "Connect without waking the box"}
+												</Text>
+											</View>
+											{(p?.id ?? null) === (def?.id ?? null) ? (
+												<Feather name="check" size={15} color={C.ink} />
+											) : null}
+										</Pressable>
+									))}
+								</View>
+							) : def && inputRows.length > 0 ? (
+								<View style={[styles.formCard, styles.pickerCard]}>
+									{inputRows.map(({ input, value, draft }, i) => (
+										<Field
+											key={input.key}
+											label={input.label}
+											value={value}
+											onChangeText={(t) =>
+												draft
+													? setDrafts((d) => ({ ...d, [input.key]: t }))
+													: setBoxValue(input.key, t)
+											}
+											placeholder={input.placeholder}
+											secure={input.secret}
+											last={i === inputRows.length - 1}
+										/>
+									))}
+								</View>
+							) : null}
+							{!picking && notice ? <Text style={styles.formNotice}>{notice}</Text> : null}
+							{!picking && def && !alwaysOn && accountInputs.length > 0 ? (
+								unsaved.length === 0 ? (
+									<Pressable
+										style={styles.demoBtn}
+										onPress={() => onRemoveAccount(def)}
+										hitSlop={6}
+										accessibilityLabel={`Remove the saved ${def.label} ${keyLabel}`}
+									>
+										<Text style={styles.demoText}>{keyLabel} saved · Remove</Text>
+									</Pressable>
+								) : draftsFilled ? (
+									<Pressable
+										style={styles.demoBtn}
+										onPress={() =>
+											void onSaveAccount(def, drafts).then((ok) => {
+												if (ok) setDrafts({});
+											})
+										}
+										hitSlop={6}
+									>
+										<Text style={styles.demoText}>Save {keyLabel}</Text>
+									</Pressable>
+								) : null
+							) : null}
+							{!picking && !alwaysOn && def?.wake ? (
+								<Text style={styles.formNote}>{def.wake.note}</Text>
+							) : null}
+						</>
 					) : null}
 
 					{waking ? <Text style={styles.formNote}>Waking the box through {waking}…</Text> : null}
@@ -689,12 +799,6 @@ function ConnectionScreen({
 						<Pressable style={styles.demoBtn} onPress={onDemo} hitSlop={6}>
 							<Text style={styles.demoText}>Try the demo, no box needed</Text>
 						</Pressable>
-					) : null}
-
-					{error ? (
-						<View style={styles.errorBox}>
-							<Text style={styles.errorText}>{error}</Text>
-						</View>
 					) : null}
 
 					{/* On a phone with no box saved, the demo is all that's connected: this leaves it. */}
@@ -778,12 +882,13 @@ function PreviewModal({
 	);
 }
 
-// The floating top bar's height before it has measured itself (status bar,
-// the tabs pill and its padding), so the first frame doesn't jump.
-const TOP_INSET_GUESS = STATUS_BAR + 54;
+// The floating top and bottom bars' heights before they measure themselves,
+// so the first frame doesn't jump.
+const TOP_INSET_GUESS = STATUS_BAR + 56;
+const BOTTOM_INSET_GUESS = TAB_PILL_HEIGHT + 36;
 
-// ── Shell — status dot (left) · tab pill (center) · one of Home / Board / Mission
-// Control / Loops below, or the open task's terminal in their place ──
+// ── Shell — status dot (left) · project switcher (center) · Lead chat (right) on top,
+// floating tab pill + new-task bubble at the bottom, and Home / Board / Mission / Loops in between ──
 
 /** A box that runs another Ateam than this app: the banner over the board. */
 interface SkewNotice {
@@ -844,13 +949,97 @@ interface BoxTerminalView extends BoxView {
 	onRan: () => void;
 }
 
+const EDGE_SWIPE_ZONE = 36;
+
+/** iOS-style left-edge swipe right to dismiss a covering screen (Lead chat). */
+function EdgeSwipeDismiss({
+	leftOffset = 0,
+	onDismiss,
+	children,
+}: {
+	/** X offset of this container's left edge in window coordinates (sidebar width on iPad). */
+	leftOffset?: number;
+	onDismiss: () => void;
+	children: ReactNode;
+}) {
+	const x = useRef(new Animated.Value(0)).current;
+	const widthRef = useRef(360);
+	const leftRef = useRef(leftOffset);
+	leftRef.current = leftOffset;
+	const dismissRef = useRef(onDismiss);
+	dismissRef.current = onDismiss;
+	const closing = useRef(false);
+
+	const pan = useRef(
+		PanResponder.create({
+			onMoveShouldSetPanResponderCapture: (_, g) =>
+				!closing.current &&
+				g.x0 - leftRef.current <= EDGE_SWIPE_ZONE &&
+				g.dx > 10 &&
+				g.dx > Math.abs(g.dy) * 1.3,
+			onPanResponderTerminationRequest: () => false,
+			onPanResponderGrant: () => {
+				Keyboard.dismiss();
+			},
+			onPanResponderMove: (_, g) => {
+				x.setValue(Math.max(0, g.dx));
+			},
+			onPanResponderRelease: (_, g) => {
+				const w = Math.max(200, widthRef.current);
+				if (g.dx > w * 0.28 || g.vx > 0.5) {
+					closing.current = true;
+					Animated.timing(x, {
+						toValue: w,
+						duration: 180,
+						easing: Easing.out(Easing.cubic),
+						useNativeDriver: true,
+					}).start(() => dismissRef.current());
+				} else {
+					Animated.spring(x, {
+						toValue: 0,
+						useNativeDriver: true,
+						bounciness: 0,
+						speed: 22,
+					}).start();
+				}
+			},
+			onPanResponderTerminate: () => {
+				if (closing.current) return;
+				Animated.spring(x, {
+					toValue: 0,
+					useNativeDriver: true,
+					bounciness: 0,
+					speed: 22,
+				}).start();
+			},
+		}),
+	).current;
+
+	return (
+		<Animated.View
+			style={[styles.edgeSwipeWrap, { transform: [{ translateX: x }] }]}
+			onLayout={(e) => {
+				const w = e.nativeEvent.layout.width;
+				if (w > 0) widthRef.current = w;
+			}}
+			{...pan.panHandlers}
+		>
+			{children}
+		</Animated.View>
+	);
+}
+
 function Shell({
 	sidebarCollapsed,
 	onToggleSidebar,
 	connColor,
+	connLabel,
 	projects,
 	selectedKey,
+	allProjects,
 	onSelectProject,
+	onSelectAllProjects,
+	onTargetProject,
 	agents,
 	taskPreferences,
 	tasks,
@@ -866,6 +1055,7 @@ function Shell({
 	onAddProject,
 	notice,
 	api,
+	apiForTask,
 	tab,
 	onTab,
 	loops,
@@ -885,8 +1075,6 @@ function Shell({
 	snack,
 	onOpenSnack,
 	onDismissSnack,
-	composerLead,
-	onLeadSent,
 	runOn,
 	lead,
 	leadLabel,
@@ -911,9 +1099,15 @@ function Shell({
 	sidebarCollapsed: boolean;
 	onToggleSidebar: () => void;
 	connColor: string;
+	/** Short label beside the top-left dot when in Demo or Offline, so the way to Boxes is clear. */
+	connLabel?: string | null;
 	projects: ProjectRow[];
 	selectedKey: string | null;
+	allProjects: boolean;
 	onSelectProject: (key: string) => void;
+	onSelectAllProjects: () => void;
+	/** Re-targets New task / New loop without leaving All projects. */
+	onTargetProject: (key: string) => void;
 	/** The agents on the box a new task would run on. */
 	agents: AgentDTO[];
 	taskPreferences: TaskPreferences;
@@ -941,6 +1135,8 @@ function Shell({
 	notice: SkewNotice | null;
 	/** The merged board's api (src/fleet.ts): every box at once. */
 	api: AteamApi;
+	/** Box-scoped API for a task, used when a call (e.g. file upload) carries no routable id. */
+	apiForTask: (taskId: string) => AteamApi | null;
 	tab: Tab;
 	onTab: (tab: Tab) => void;
 	/** The selected project's loops. */
@@ -1005,6 +1201,12 @@ function Shell({
 	// Home becomes the navigator on wide windows; its main view is the board.
 	// Derive this instead of changing tab state during rotation/Split View.
 	const contentTab = wide && tab === "home" ? "board" : tab;
+	// Remember the last non-Mission tab so Mission Control's KeyBar returns to it.
+	const [missionReturnTab, setMissionReturnTab] = useState<Tab>(wide ? "board" : "home");
+	useEffect(() => {
+		if (contentTab !== "mission") setMissionReturnTab(contentTab);
+	}, [contentTab]);
+	const missionBackTab: Tab = wide && missionReturnTab === "home" ? "board" : missionReturnTab;
 	const leaveDetail = () => {
 		onCloseTask();
 		onCloseBoxTerminal();
@@ -1014,6 +1216,19 @@ function Shell({
 		leaveDetail();
 		onSelectProject(key);
 	};
+	const selectSidebarAllProjects = () => {
+		leaveDetail();
+		onSelectAllProjects();
+	};
+	const projectNameById = useMemo(
+		() => new Map(projects.flatMap((p) => p.members.map((m) => [m.id, p.name] as const))),
+		[projects],
+	);
+	const projectNameOf = useCallback(
+		(projectId: string | null) =>
+			allProjects && projectId ? (projectNameById.get(projectId) ?? null) : null,
+		[allProjects, projectNameById],
+	);
 	// The Board card swiped open, if any: one at a time.
 	const [swipedCard, setSwipedCard] = useState<string | null>(null);
 	const [missionSession, setMissionSession] = useState<SessionDTO | undefined>();
@@ -1022,7 +1237,7 @@ function Shell({
 	}, [openTask]);
 	const [missionMode, setMissionMode] = useState<"tasks" | "loops">("tasks");
 	const missionViews = useRef(new Map<string, MissionViewState>());
-	const missionScope = `${selectedKey}:${missionMode}`;
+	const missionScope = `${allProjects ? "all" : selectedKey}:${missionMode}`;
 	let missionMemory = missionViews.current.get(missionScope);
 	if (!missionMemory) {
 		missionMemory = { sessions: {} };
@@ -1042,6 +1257,7 @@ function Shell({
 		shown,
 		loops,
 		wide || (showTab && contentTab === "home"),
+		allProjects,
 	);
 	const missionTasks = useMemo(() => {
 		const byId = new Map(shown.map((t) => [t.id, t]));
@@ -1056,19 +1272,123 @@ function Shell({
 	}, [shown, sidebarList.loopTaskIds, missionMode, sidebarList.groups, sidebarList.ordered]);
 	// On a call with the Lead, its button says so from every screen.
 	const onCall = useLeadCall().state !== "off";
-	// The composer's Task | Lead switch floats over these lists: it fades while
-	// one scrolls and returns when it stops.
-	const { faded, scrollProps } = useScrollFade();
-	// The top bar floats too: these lists scroll beneath it and fade out under
-	// it (TopFade), padded by its height so they start below it. Terminals, the
-	// Lead and Mission's pages start below it instead.
+	// Track keyboard height at Shell level so the on-demand composer rides up
+	// flush on top of the keyboard without missing mount-time keyboardWillShow.
+	const kb = useKeyboardHeight();
+	// The composer is hidden by default and opened on demand from the bottom + bubble
+	// (or Mission Control's / the iPad sidebar's +).
+	const [composerOpen, setComposerOpen] = useState(false);
+	const composerClosing = useRef(false);
+	const sheetSlide = useRef(new Animated.Value(180)).current;
+	const backdropOpacity = useRef(new Animated.Value(0)).current;
+	const sheetTranslateY = useMemo(
+		() => Animated.add(Animated.multiply(kb.height, -1), sheetSlide),
+		[kb.height, sheetSlide],
+	);
+	const openComposer = useCallback(() => {
+		composerClosing.current = false;
+		sheetSlide.stopAnimation();
+		backdropOpacity.stopAnimation();
+		sheetSlide.setValue(180);
+		backdropOpacity.setValue(0);
+		setComposerOpen(true);
+		onNewTask();
+	}, [backdropOpacity, onNewTask, sheetSlide]);
+	const closeComposer = useCallback(() => {
+		if (composerClosing.current) return;
+		composerClosing.current = true;
+		Keyboard.dismiss();
+		sheetSlide.stopAnimation();
+		backdropOpacity.stopAnimation();
+		Animated.parallel([
+			Animated.timing(sheetSlide, {
+				toValue: 180,
+				duration: 200,
+				easing: KEYBOARD_EASING,
+				useNativeDriver: true,
+			}),
+			Animated.timing(backdropOpacity, {
+				toValue: 0,
+				duration: 180,
+				useNativeDriver: true,
+			}),
+		]).start(() => {
+			if (!composerClosing.current) return;
+			composerClosing.current = false;
+			setComposerOpen(false);
+		});
+	}, [backdropOpacity, sheetSlide]);
+	useEffect(() => {
+		if (!showTab) {
+			composerClosing.current = false;
+			setComposerOpen(false);
+		}
+	}, [showTab]);
+	// Reveal the composer in sync with the keyboard rising (with a brief fallback
+	// when a hardware keyboard is attached and no soft keyboard opens).
+	useEffect(() => {
+		if (!composerOpen || composerClosing.current) return;
+		const reveal = () => {
+			Animated.parallel([
+				Animated.timing(sheetSlide, {
+					toValue: 0,
+					duration: 250,
+					easing: KEYBOARD_EASING,
+					useNativeDriver: true,
+				}),
+				Animated.timing(backdropOpacity, {
+					toValue: 1,
+					duration: 200,
+					useNativeDriver: true,
+				}),
+			]).start();
+		};
+		if (kb.visible) {
+			reveal();
+			return;
+		}
+		const fallback = setTimeout(reveal, 120);
+		return () => clearTimeout(fallback);
+	}, [backdropOpacity, composerOpen, kb.visible, sheetSlide]);
+	// The top and bottom bars float over scrolling lists (with TopFade / BottomFade),
+	// padded by their measured heights. Single terminals and Mission Control open in
+	// full-height mode without the Home project/box nav bar or bottom dock.
 	const [topInset, setTopInset] = useState(TOP_INSET_GUESS);
+	const [bottomInset, setBottomInset] = useState(BOTTOM_INSET_GUESS);
+	const inTerminal = Boolean(openTask || boxTerminal);
+	const inMission = showTab && contentTab === "mission";
+	const hideTopNav = inTerminal || inMission;
+	const terminalDisconnected = Boolean(
+		(openTask && !openTaskView.api) || (boxTerminal && !boxTerminal.api),
+	);
+	const [showBoxPop, setShowBoxPop] = useState(terminalDisconnected);
+	const boxPopAnim = useRef(new Animated.Value(terminalDisconnected ? 1 : 0)).current;
+	useEffect(() => {
+		if (terminalDisconnected) {
+			setShowBoxPop(true);
+			Animated.spring(boxPopAnim, {
+				toValue: 1,
+				useNativeDriver: true,
+				damping: 18,
+				stiffness: 240,
+			}).start();
+			return;
+		}
+		Animated.timing(boxPopAnim, {
+			toValue: 0,
+			duration: 180,
+			useNativeDriver: true,
+		}).start(({ finished }) => {
+			if (finished) setShowBoxPop(false);
+		});
+	}, [boxPopAnim, terminalDisconnected]);
 	const listUnder =
 		showTab && (contentTab === "board" || contentTab === "home" || contentTab === "loops");
 	return (
 		<KeyboardAvoidingView
 			style={styles.shellRoot}
 			behavior={Platform.OS === "ios" ? "padding" : undefined}
+			enabled={(inTerminal || inMission || showLead) && !composerOpen}
 		>
 			<StatusBar barStyle="light-content" backgroundColor={C.bg} />
 			<View style={styles.shellColumns}>
@@ -1084,7 +1404,9 @@ function Shell({
 									style={styles.sidebarSwitcher}
 									projects={projects}
 									selectedKey={selectedKey}
+									all={allProjects}
 									onSelect={selectSidebarProject}
+									onSelectAll={selectSidebarAllProjects}
 									onAdd={onAddProject}
 								/>
 							)}
@@ -1099,14 +1421,16 @@ function Shell({
 							</Pressable>
 						</View>
 						<HomeScreen
-							key={selectedKey ?? "none"}
+							key={allProjects ? "all" : (selectedKey ?? "none")}
 							api={api}
 							list={sidebarList}
 							sidebar
 							rail={sidebarCollapsed}
 							projects={projects}
 							selectedKey={selectedKey}
+							allProjects={allProjects}
 							onSelectProject={selectSidebarProject}
+							onSelectAllProjects={selectSidebarAllProjects}
 							placeOf={placeOf}
 							onAddProject={onAddProject}
 							tasks={shown}
@@ -1130,10 +1454,8 @@ function Shell({
 							}}
 							onNewLoop={onNewLoop}
 							onNewTask={() => {
-								// The composer lives under the board: go there and hand it the keyboard.
 								leaveDetail();
-								onTab("board");
-								onNewTask();
+								openComposer();
 							}}
 							onTaskGone={onTaskGone}
 						/>
@@ -1141,109 +1463,151 @@ function Shell({
 				)}
 				{/* Keep the main pane mounted when the sidebar appears/disappears. */}
 				<View key="main" style={styles.shellMain} testID="main-pane">
-					<View style={styles.topBar} onLayout={(e) => setTopInset(e.nativeEvent.layout.height)}>
-						{/* Only behind a list: elsewhere the bar has nothing under it to fade. */}
-						{listUnder && <TopFade height={topInset} />}
-						<View style={styles.boardHeader}>
-							<Pressable style={styles.statusHit} onPress={onOpenConnection} hitSlop={10}>
-								<View style={[styles.statusDot, { backgroundColor: connColor }]} />
-							</Pressable>
-							<View style={styles.headerCenter}>
-								<TabStrip
-									tab={leadOpen ? null : contentTab}
-									hideHome={wide}
-									onChange={(t) => {
-										// A tab tap from the full terminal (or the Lead) leaves it, like the desktop.
-										onCloseTask();
-										onCloseBoxTerminal();
-										onLead(false);
-										onTab(t);
-									}}
-								/>
-							</View>
-							{/* The Lead, box-wide like the desktop's right sidebar, so it sits apart
-				    from the project's tabs. As wide as the status dot's slot, so the tabs
-				    stay centered. A box's terminal is on its card in Boxes. */}
-							<Pressable
-								style={styles.cornerHit}
-								onPress={() => {
-									// From a task opened out of the chat, back to the chat.
-									const back = covered;
-									onCloseTask();
-									onCloseBoxTerminal();
-									onLead(back || !leadOpen);
-								}}
-								hitSlop={10}
-								accessibilityRole="button"
-								accessibilityLabel={
-									onCall
-										? "Lead chat, on a call"
-										: leadBadge === "waiting"
-											? "Lead chat, waiting on you"
-											: leadBadge === "new"
-												? "Lead chat, new messages"
-												: "Lead chat"
-								}
-								accessibilityState={{ selected: showLead }}
-							>
-								<View>
-									{onCall ? (
-										<Feather name="phone" size={18} color={C.green} />
+					{!hideTopNav && (
+						<View style={styles.topBar} onLayout={(e) => setTopInset(e.nativeEvent.layout.height)}>
+							{/* Only behind a list: elsewhere the bar has nothing under it to fade. */}
+							{listUnder && <TopFade height={topInset} />}
+							<View style={styles.boardHeader}>
+								<Pressable
+									style={[styles.statusHit, connLabel && styles.statusHitLabeled]}
+									onPress={onOpenConnection}
+									hitSlop={10}
+									accessibilityRole="button"
+									accessibilityLabel={connLabel ? `Boxes, ${connLabel}` : "Boxes"}
+								>
+									{connLabel ? (
+										<View style={styles.statusPill}>
+											<Feather name="server" size={14} color={connColor} />
+											<Text style={styles.statusPillText}>{connLabel}</Text>
+										</View>
 									) : (
-										<Feather name="message-circle" size={19} color={showLead ? C.ink : C.muted} />
+										<Feather name="server" size={19} color={connColor} />
 									)}
-									{leadBadge && (
-										<View
-											style={[
-												styles.leadDot,
-												leadBadge === "waiting" && { backgroundColor: C.amber },
-											]}
+								</Pressable>
+								<View style={styles.headerCenter}>
+									{!sidebar && (
+										<ProjectSwitcher
+											centered
+											projects={projects}
+											selectedKey={selectedKey}
+											all={allProjects}
+											onSelect={selectSidebarProject}
+											onSelectAll={selectSidebarAllProjects}
+											onAdd={onAddProject}
 										/>
 									)}
 								</View>
-							</Pressable>
-						</View>
-
-						{/* The board still works on a skewed box, so this states the risk and offers
-			    the one fix, rather than blocking the way the handshake used to. A box
-			    AHEAD of the app can't be fixed from here: updating it would only take it
-			    further away, so that case just explains itself. */}
-						{notice && (
-							<View style={styles.skewBar}>
-								<Text style={styles.skewText}>{skewText(notice)}</Text>
-								{notice.version < PROTOCOL_VERSION && !notice.atLatest && (
+								{/* Matches the left slot's width so the project dropdown stays centered;
+								    while Lead chat covers the tabs, closes it back to the board. */}
+								{showLead ? (
 									<Pressable
-										style={[styles.skewBtn, notice.updating && styles.skewBtnBusy]}
-										onPress={notice.onUpdate}
-										disabled={notice.updating}
+										style={[styles.cornerHit, connLabel && styles.statusHitLabeled]}
+										onPress={() => onLead(false)}
+										hitSlop={10}
+										accessibilityRole="button"
+										accessibilityLabel="Close Lead chat"
 									>
-										<Text style={styles.skewBtnText}>
-											{notice.updating ? "Updating…" : "Update box"}
-										</Text>
+										<Feather name="x" size={20} color={C.ink} />
 									</Pressable>
+								) : (
+									<View style={[styles.cornerHit, connLabel && styles.statusHitLabeled]} />
 								)}
-								<Pressable onPress={notice.onDismiss} hitSlop={10} accessibilityLabel="Dismiss">
-									<Feather name="x" size={16} color={C.amber} />
+							</View>
+
+							{/* The board still works on a skewed box, so this states the risk and offers
+				    the one fix, rather than blocking the way the handshake used to. A box
+				    AHEAD of the app can't be fixed from here: updating it would only take it
+				    further away, so that case just explains itself. */}
+							{notice && (
+								<View style={styles.skewBar}>
+									<Text style={styles.skewText}>{skewText(notice)}</Text>
+									{notice.version < PROTOCOL_VERSION && !notice.atLatest && (
+										<Pressable
+											style={[styles.skewBtn, notice.updating && styles.skewBtnBusy]}
+											onPress={notice.onUpdate}
+											disabled={notice.updating}
+										>
+											<Text style={styles.skewBtnText}>
+												{notice.updating ? "Updating…" : "Update box"}
+											</Text>
+										</Pressable>
+									)}
+									<Pressable onPress={notice.onDismiss} hitSlop={10} accessibilityLabel="Dismiss">
+										<Feather name="x" size={16} color={C.amber} />
+									</Pressable>
+								</View>
+							)}
+							{notice?.error && (
+								<View style={styles.skewErrorBar}>
+									<Text style={styles.skewErrorText}>{notice.error}</Text>
+								</View>
+							)}
+						</View>
+					)}
+					{!listUnder && (
+						<View
+							style={{
+								height: hideTopNav ? STATUS_BAR : topInset,
+								backgroundColor: inMission ? "#000" : undefined,
+							}}
+						/>
+					)}
+					{inTerminal && showBoxPop && (
+						<Animated.View
+							pointerEvents="box-none"
+							style={[
+								styles.boxPopWrap,
+								{
+									opacity: boxPopAnim,
+									transform: [
+										{
+											translateX: boxPopAnim.interpolate({
+												inputRange: [0, 1],
+												outputRange: [-72, 0],
+											}),
+										},
+									],
+								},
+							]}
+						>
+							<GlassPill style={styles.boxPopPill}>
+								<Pressable
+									style={styles.boxPopHit}
+									onPress={onOpenConnection}
+									hitSlop={8}
+									accessibilityRole="button"
+									accessibilityLabel="Box disconnected. Open Boxes"
+								>
+									<Feather name="server" size={16} color={C.amber} />
+									<Text style={styles.boxPopText}>Boxes</Text>
+									<Feather name="chevron-right" size={13} color={C.muted} />
 								</Pressable>
-							</View>
-						)}
-						{notice?.error && (
-							<View style={styles.skewErrorBar}>
-								<Text style={styles.skewErrorText}>{notice.error}</Text>
-							</View>
-						)}
-					</View>
-					{!listUnder && <View style={{ height: topInset }} />}
+							</GlassPill>
+						</Animated.View>
+					)}
 					{openTask && launchEffortNotice && (
 						<Text accessibilityLiveRegion="polite" style={styles.launchEffortNotice}>
 							{launchEffortNotice}
 						</Text>
 					)}
 
-					{/* While its box is being reached (asleep, or dropped) an open terminal keeps
-			    its place, and attaches (a new gen remounts it) once the box answers. It
-			    talks to its box directly: a pasted image must land where its agent is. */}
-					{openTask && !openTaskView.api ? (
+					{/* Keep the native terminal mounted across box disconnects/sleeps so the last
+					    painted frame stays visible behind a frosted glass blur overlay instead of
+					    flashing a black reconnecting screen; reattaches cleanly once api returns. */}
+					{openTask && USE_NATIVE_TERMINAL ? (
+						<NativeTerminalScreen
+							key={openTask.id}
+							api={openTaskView.api}
+							task={tasks.find((t) => t.id === openTask.id) ?? openTask}
+							place={openTaskView.box}
+							onClose={onCloseTask}
+							autoFocus={openTaskFocus}
+							initialSession={missionSession?.taskId === openTask.id ? missionSession : undefined}
+							backIcon={<TabIcon tab={contentTab} size={16} color={C.ink} />}
+							reconnectStatus={openTaskView.status}
+							wakeError={openTaskView.wakeError}
+						/>
+					) : openTask && !openTaskView.api ? (
 						<ReconnectingTerminal
 							lead={<AgentIcon agentId={openTask.agentId} size={12} />}
 							title={(tasks.find((t) => t.id === openTask.id) ?? openTask).name}
@@ -1262,17 +1626,9 @@ function Shell({
 							autoFocus={openTaskFocus}
 							initialSession={missionSession?.taskId === openTask.id ? missionSession : undefined}
 						/>
-					) : boxTerminal && !boxTerminal.api ? (
-						<ReconnectingTerminal
-							lead={<Feather name="terminal" size={12} color={C.ink} />}
-							title={boxTerminal.title}
-							onBack={onCloseBoxTerminal}
-							status={boxTerminal.status}
-							wakeError={boxTerminal.wakeError}
-						/>
-					) : boxTerminal?.api ? (
+					) : boxTerminal ? (
 						<BoxTerminalScreen
-							key={`${boxTerminal.gen}:box`}
+							key="box-terminal"
 							api={boxTerminal.api}
 							onClose={onCloseBoxTerminal}
 							onUpdateBox={boxTerminal.onUpdateBox}
@@ -1281,19 +1637,22 @@ function Shell({
 							boxAtLatest={boxTerminal.boxAtLatest}
 							run={boxTerminal.run}
 							onRan={boxTerminal.onRan}
+							backIcon={<TabIcon tab={contentTab} size={16} color={C.ink} />}
+							reconnectStatus={boxTerminal.status}
+							wakeError={boxTerminal.wakeError}
 						/>
 					) : null}
 					{showTab && contentTab === "board" && (
 						<ScrollView
 							style={styles.board}
-							contentContainerStyle={[styles.boardContent, { paddingTop: topInset + 16 }]}
+							contentContainerStyle={[
+								styles.boardContent,
+								{ paddingTop: topInset + 16, paddingBottom: bottomInset + 16 },
+							]}
+							scrollIndicatorInsets={{ top: topInset, bottom: bottomInset }}
 							showsVerticalScrollIndicator={false}
 							keyboardShouldPersistTaps="handled"
-							{...scrollProps}
-							onScrollBeginDrag={(e) => {
-								setSwipedCard(null);
-								scrollProps.onScrollBeginDrag?.(e);
-							}}
+							onScrollBeginDrag={() => setSwipedCard(null)}
 						>
 							<View style={styles.contentColumn}>
 								{loading && shown.length === 0 ? (
@@ -1335,6 +1694,7 @@ function Shell({
 																task={t}
 																tint={col.tint}
 																place={place}
+																projectName={projectNameOf(t.projectId)}
 																onOpen={() => onOpenTask(t)}
 																actions={actions}
 															/>
@@ -1350,12 +1710,14 @@ function Shell({
 					)}
 					{showTab && contentTab === "home" && (
 						<HomeScreen
-							key={selectedKey ?? "none"}
+							key={allProjects ? "all" : (selectedKey ?? "none")}
 							api={api}
 							list={sidebarList}
 							projects={projects}
 							selectedKey={selectedKey}
+							allProjects={allProjects}
 							onSelectProject={onSelectProject}
+							onSelectAllProjects={onSelectAllProjects}
 							placeOf={placeOf}
 							onAddProject={onAddProject}
 							onTaskGone={onTaskGone}
@@ -1365,8 +1727,8 @@ function Shell({
 							onOpenTask={onOpenTask}
 							onOpenLoops={() => onTab("loops")}
 							onNewLoop={onNewLoop}
-							scrollProps={scrollProps}
 							topInset={topInset}
+							bottomInset={bottomInset}
 						/>
 					)}
 					{showTab && contentTab === "mission" && (
@@ -1374,9 +1736,11 @@ function Shell({
 							key={missionScope}
 							memory={missionMemory}
 							api={api}
+							apiForTask={apiForTask}
+							projectName={allProjects ? projectNameOf : undefined}
 							tasks={missionTasks}
 							agents={agents}
-							scope={selectedKey ?? "all"}
+							scope={allProjects ? "all" : (selectedKey ?? "all")}
 							mode={missionMode}
 							onMode={(mode) => {
 								setMissionJump(null);
@@ -1387,6 +1751,17 @@ function Shell({
 								setMissionSession(session);
 								onExpandTask(task);
 							}}
+							onClose={() => onTab(missionBackTab)}
+							backIcon={<TabIcon tab={missionBackTab} size={18} color={C.ink} />}
+							onNewTask={openComposer}
+							onNewLoop={onNewLoop}
+							onOpenLead={() => {
+								onCloseTask();
+								onCloseBoxTerminal();
+								onLead(true);
+							}}
+							onCall={onCall}
+							leadBadge={leadBadge}
 							jump={missionJump}
 							onJumpMissing={(id) => {
 								const task = shown.find((t) => t.id === id);
@@ -1394,73 +1769,175 @@ function Shell({
 							}}
 						/>
 					)}
-					{showLead && leadView && (
-						<ReconnectingTerminal
-							lead={<Feather name="message-circle" size={12} color={C.ink} />}
-							title={leadView.title}
-							onBack={() => onLead(false)}
-							status={leadView.status}
-							wakeError={leadView.wakeError}
-						/>
-					)}
-					{showLead && !leadView && (
-						<LeadScreen
-							key={leadChatKey ?? "unavailable"}
-							chatKey={leadChatKey ?? ""}
-							notice={leadNotice}
-							control={leadControl}
-							historyToggle={leadHistoryToggle}
-							historyVersion={historyVersion}
-							readOnly={leadReadOnly}
-							mainChat={mainChat}
-							lead={lead}
-							boxLabel={leadLabel}
-							supported={boxSupports("lead", boxVersion)}
-							boxVersion={boxVersion}
-							tasks={tasks}
-							onOpenTask={onOpenTask}
-							onUpdateBox={onUpdateLeadBox}
-							updating={updatingLeadBox}
-							onStartProposal={onStartProposal}
-							callKeyMissing={callKeyMissing}
-							onAddCallKey={onAddCallKey}
-						/>
+					{showLead && (
+						<EdgeSwipeDismiss
+							leftOffset={wide ? (sidebarCollapsed ? SIDEBAR_RAIL_WIDTH : SIDEBAR_WIDTH) : 0}
+							onDismiss={() => onLead(false)}
+						>
+							{leadView ? (
+								<ReconnectingTerminal
+									lead={<Feather name="message-circle" size={12} color={C.ink} />}
+									title={leadView.title}
+									onBack={() => onLead(false)}
+									status={leadView.status}
+									wakeError={leadView.wakeError}
+								/>
+							) : (
+								<LeadScreen
+									key={leadChatKey ?? "unavailable"}
+									chatKey={leadChatKey ?? ""}
+									notice={leadNotice}
+									control={leadControl}
+									historyToggle={leadHistoryToggle}
+									historyVersion={historyVersion}
+									readOnly={leadReadOnly}
+									mainChat={mainChat}
+									lead={lead}
+									boxLabel={leadLabel}
+									supported={boxSupports("lead", boxVersion)}
+									boxVersion={boxVersion}
+									tasks={tasks}
+									onOpenTask={onOpenTask}
+									onUpdateBox={onUpdateLeadBox}
+									updating={updatingLeadBox}
+									onStartProposal={onStartProposal}
+									callKeyMissing={callKeyMissing}
+									onAddCallKey={onAddCallKey}
+								/>
+							)}
+						</EdgeSwipeDismiss>
 					)}
 					{showTab && contentTab === "loops" && (
 						<LoopsScreen
 							api={api}
 							loops={loops}
 							tasks={shown}
+							projectName={allProjects ? projectNameOf : undefined}
 							onOpenTask={onOpenTask}
 							onCreate={onNewLoop}
 							onEdit={onEditLoop}
 							onChanged={onLoopsChanged}
 							topInset={topInset}
+							bottomInset={bottomInset}
 						/>
 					)}
+					{!listUnder && showTab && !inMission && <View style={{ height: bottomInset }} />}
 
-					{showTab && (contentTab === "board" || contentTab === "home") && (
-						<Composer
-							preferences={taskPreferences}
-							agents={agents}
-							api={api}
-							effortProjectId={effortProjectId}
-							busy={creating}
-							onSubmit={onCreate}
-							lead={composerLead}
-							leadNotice={
-								leadNotice ??
-								(leadReadOnly ? "Open the Lead chat to view history or take control." : undefined)
-							}
-							leadChatKey={leadChatKey}
-							onLeadSent={onLeadSent}
-							switchFaded={faded}
-							snack={snack}
-							onOpenSnack={onOpenSnack}
-							onDismissSnack={onDismissSnack}
-							runOn={runOn}
-							newTaskSeq={newTaskSeq}
-						/>
+					{inMission && snack && !composerOpen && (
+						<View pointerEvents="box-none" style={styles.missionSnackWrap}>
+							<ComposerSnack snack={snack} onOpen={onOpenSnack} onDismiss={onDismissSnack} />
+						</View>
+					)}
+
+					{showTab && !inMission && !composerOpen && (
+						<View
+							pointerEvents="box-none"
+							style={styles.bottomBar}
+							onLayout={(e) => setBottomInset(e.nativeEvent.layout.height)}
+						>
+							{listUnder && <BottomFade height={bottomInset} />}
+							{snack ? (
+								<ComposerSnack snack={snack} onOpen={onOpenSnack} onDismiss={onDismissSnack} />
+							) : null}
+							<View pointerEvents="box-none" style={styles.bottomDock}>
+								<TabStrip
+									tab={contentTab}
+									hideHome={wide}
+									onChange={(t) => {
+										onCloseTask();
+										onCloseBoxTerminal();
+										onLead(false);
+										onTab(t);
+									}}
+								/>
+								<GlassPill style={styles.plusBubble}>
+									<Pressable
+										style={styles.plusHit}
+										onPress={() => {
+											onCloseTask();
+											onCloseBoxTerminal();
+											onLead(true);
+										}}
+										hitSlop={6}
+										accessibilityRole="button"
+										accessibilityLabel={
+											onCall
+												? "Lead chat, on a call"
+												: leadBadge === "waiting"
+													? "Lead chat, waiting on you"
+													: leadBadge === "new"
+														? "Lead chat, new messages"
+														: "Lead chat"
+										}
+									>
+										<View>
+											{onCall ? (
+												<Feather name="phone" size={18} color={C.green} />
+											) : (
+												<Feather name="message-circle" size={19} color={C.ink} />
+											)}
+											{leadBadge && (
+												<View
+													style={[
+														styles.leadDot,
+														leadBadge === "waiting" && { backgroundColor: C.amber },
+													]}
+												/>
+											)}
+										</View>
+									</Pressable>
+								</GlassPill>
+								<GlassPill style={styles.plusBubble}>
+									<Pressable
+										style={styles.plusHit}
+										onPress={openComposer}
+										hitSlop={6}
+										accessibilityRole="button"
+										accessibilityLabel="New task"
+									>
+										<Feather name="plus" size={20} color={C.ink} />
+									</Pressable>
+								</GlassPill>
+							</View>
+						</View>
+					)}
+
+					{showTab && composerOpen && (
+						<View style={styles.composerOverlay} pointerEvents="box-none">
+							<Animated.View style={[styles.composerBackdrop, { opacity: backdropOpacity }]}>
+								<Pressable
+									style={StyleSheet.absoluteFill}
+									onPress={closeComposer}
+									accessibilityRole="button"
+									accessibilityLabel="Dismiss new task"
+								/>
+							</Animated.View>
+							<Animated.View
+								style={[styles.composerSheet, { transform: [{ translateY: sheetTranslateY }] }]}
+							>
+								<Composer
+									preferences={taskPreferences}
+									agents={agents}
+									api={api}
+									effortProjectId={effortProjectId}
+									busy={creating}
+									onSubmit={onCreate}
+									snack={snack}
+									onOpenSnack={onOpenSnack}
+									onDismissSnack={onDismissSnack}
+									runOn={runOn}
+									projectPicker={
+										allProjects && projects.length > 1
+											? { options: projects, value: selectedKey, onChange: onTargetProject }
+											: undefined
+									}
+									newTaskSeq={newTaskSeq}
+									autoFocus
+									keyboardUp={kb.visible}
+									onClose={closeComposer}
+								/>
+							</Animated.View>
+						</View>
 					)}
 				</View>
 			</View>
@@ -1474,13 +1951,18 @@ export default function App() {
 	useColorScheme(); // reserved: theme-aware later
 	const [view, setView] = useState<"connect" | "board">("connect");
 	// The connection screen shows the Boxes list (src/BoxesScreen.tsx), Get started when
-	// there's no box yet (src/GetStartedScreen.tsx), the form for adding or editing one,
-	// or Create a box (src/CreateBoxScreen.tsx).
-	const [connectScreen, setConnectScreen] = useState<"list" | "form" | "create">("list");
+	// there's no box yet (src/GetStartedScreen.tsx), the Add a box chooser ("choose"),
+	// the form for connecting or editing one, or Create a box (src/CreateBoxScreen.tsx).
+	const [connectScreen, setConnectScreen] = useState<"list" | "choose" | "form" | "create">("list");
+	// Where tapping Back on the manual form returns: Boxes when editing, chooser or Create
+	// when coming from those paths.
+	const [formReturnTo, setFormReturnTo] = useState<"list" | "choose" | "create">("list");
 	const [boxes, setBoxes] = useState<SavedBox[]>([]);
 	const boxesRef = useRef<SavedBox[]>([]);
 	// The saved box the form is editing, by its key.
 	const [editingKey, setEditingKey] = useState<string | null>(null);
+	const [inlinePairBox, setInlinePairBox] = useState<SavedConnection | null>(null);
+	const [pendingPair, setPendingPair] = useState<PairLink[] | null>(null);
 	const [swipeOpenKey, setSwipeOpenKey] = useState<string | null>(null);
 	// Which of Home / Board / Mission Control / Loops is showing.
 	const [tab, setTab] = useState<Tab>("home");
@@ -1592,8 +2074,9 @@ export default function App() {
 	const [tasks, setTasks] = useState<TaskDTO[]>([]);
 	const [projects, setProjects] = useState<ProjectDTO[]>([]);
 	// The selected project as its card key (@ateam/protocol unifyProjects): one repo,
-	// on however many boxes.
+	// on however many boxes. Kept even under All projects as the default target for New task/loop.
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
+	const [allProjects, setAllProjectsState] = useState(false);
 	const [agentsByBox, setAgentsByBox] = useState<Record<string, AgentDTO[]>>({});
 	const [loading, setLoading] = useState(false);
 	const [creating, setCreating] = useState(false);
@@ -2015,13 +2498,72 @@ export default function App() {
 	}, []);
 
 	// The app itself going (a reload in development): every socket closed, every try stopped.
-	useEffect(() => () => link.pause(), [link]);
+	// Unpause on mount so Fast Refresh cleanup can't leave `link` stuck paused.
+	useEffect(() => {
+		if (!demo.current) link.unpause();
+		return () => link.pause();
+	}, [link]);
 
 	// Back from the connection screen to the board.
 	const leaveConnect = useCallback(() => {
 		setView("board");
 		setSwipeOpenKey(null);
 	}, []);
+
+	// Pick a project and remember it, so the next launch lands on it (not project #1).
+	const selectProject = useCallback((key: string) => {
+		preferredKey.current = key;
+		setSelectedKey(key);
+		setAllProjectsState(false);
+		void saveSelectedProject(key);
+		void saveAllProjects(false);
+	}, []);
+	// Browse every project at once while keeping selectedKey as the default target for new tasks/loops.
+	const selectAllProjects = useCallback(() => {
+		setAllProjectsState(true);
+		void saveAllProjects(true);
+	}, []);
+	// Change the target project for New task / New loop without leaving All projects.
+	const targetProject = useCallback((key: string) => {
+		preferredKey.current = key;
+		setSelectedKey(key);
+		void saveSelectedProject(key);
+	}, []);
+
+	// After connecting, pairing, or tapping one or more boxes, land on those boxes
+	// rather than leaving an unrelated box's project selected: open Finish setup if no
+	// agent is installed, Add project if the box has no projects yet, or switch to a
+	// project on the target box(es) when the current selection isn't there.
+	const landOnBoxes = useCallback(
+		(keys: string[], opts?: { installed?: boolean; offerFinish?: boolean }) => {
+			leaveConnect();
+			const primary = keys[0];
+			if (!primary) return;
+			if (
+				keys.length === 1 &&
+				opts?.offerFinish &&
+				(opts.installed || !link.conn(primary)?.info.agents.length)
+			) {
+				setFinishKey(primary);
+				return;
+			}
+			const projs = lastRead.current.projects;
+			const cardsNow = unifyProjects(projs, originsOf(fleet, projs));
+			const keySet = new Set(keys);
+			const onTarget = cardsNow.filter((c) =>
+				c.members.some((m) => m.alias !== null && keySet.has(m.alias)),
+			);
+			if (onTarget.length === 0) {
+				if (link.conn(primary)) setBrowserKey(primary);
+				return;
+			}
+			const current = preferredKey.current ?? selectedKey;
+			if (!onTarget.some((c) => c.key === current) && onTarget[0]) {
+				selectProject(onTarget[0].key);
+			}
+		},
+		[fleet, leaveConnect, link, selectProject, selectedKey],
+	);
 
 	// Fill the form with a saved box, provider and all, or empty it for a new one.
 	const fillForm = useCallback(async (box: SavedBox | null) => {
@@ -2070,7 +2612,9 @@ export default function App() {
 			landOnBoard.current = false;
 			await fillForm(box);
 			setFormNotice(notice);
+			setInlinePairBox(null);
 			setEditingKey(boxKey(box));
+			setFormReturnTo("list");
 			setConnectScreen("form");
 		},
 		[fillForm],
@@ -2083,7 +2627,7 @@ export default function App() {
 			landOnBoard.current = false;
 			endDemo();
 			if (link.conn(key)) {
-				leaveConnect();
+				landOnBoxes([key]);
 				return;
 			}
 			// A box its provider puts to sleep that this phone can't wake (no key, or no
@@ -2098,20 +2642,22 @@ export default function App() {
 				link.retry(key);
 				return;
 			}
-			leaveConnect();
-			// A box with no project has nothing to show, so a wake the user asked for
-			// opens Add a project on it.
-			if (!lastRead.current.projects.some((p) => fleet.ownerOf(p.id) === key)) setBrowserKey(key);
+			landOnBoxes([key]);
 		},
-		[link, endDemo, fleet, leaveConnect, wakerFor, editBox],
+		[link, endDemo, landOnBoxes, wakerFor, editBox],
 	);
 
-	const addBox = useCallback(() => {
-		landOnBoard.current = false;
-		void fillForm(null);
-		setEditingKey(null);
-		setConnectScreen("form");
-	}, [fillForm]);
+	const addBox = useCallback(
+		(returnTo: "list" | "choose" = "list") => {
+			landOnBoard.current = false;
+			void fillForm(null);
+			setInlinePairBox(null);
+			setEditingKey(null);
+			setFormReturnTo(returnTo);
+			setConnectScreen("form");
+		},
+		[fillForm],
+	);
 
 	// A machine made at a provider (Create a box, src/provider-setup.ts): the same form,
 	// over SSH, with that provider's login and what its password is called there.
@@ -2129,6 +2675,7 @@ export default function App() {
 			// Any page can open such a link: the host is for the user to recognise.
 			if (at)
 				setFormNotice("Filled in from a link. Check the host is yours, then paste the password.");
+			setFormReturnTo(at ? "list" : "create");
 			setConnectScreen("form");
 		},
 		[fillForm],
@@ -2155,6 +2702,7 @@ export default function App() {
 			setEditingKey(null);
 			await fillForm(null);
 			if (wakeProvider) await onPickProvider(wakeProvider);
+			setFormReturnTo("create");
 			setConnectScreen("form");
 		},
 		[fillForm, onPickProvider],
@@ -2288,6 +2836,7 @@ export default function App() {
 	);
 
 	const onConnect = useCallback(async () => {
+		Keyboard.dismiss();
 		if (formBusy) return;
 		if (!consented.current) {
 			hooks.current.askConsent(() => void onConnect());
@@ -2349,17 +2898,17 @@ export default function App() {
 			const key = boxKey(box);
 			if (!(await link.connect(box, { wake: true, save: true, replaces, onWaking: setWaking }))) {
 				const failed = link.get(key).error;
-				// Locked to its paired devices: saved all the same, so its card asks for a code.
+				// Locked to its paired devices: save it and prompt for the 8-char code inline.
 				if (failed === NEEDS_PAIRING) {
 					commitBoxes(touchBox(boxesRef.current, box, Date.now(), replaces));
 					if (replaces && replaces !== key) forgetBox(replaces);
-					setEditingKey(null);
-					setConnectScreen("list");
+					setInlinePairBox(box);
 					return;
 				}
-				if (failed) setError(failed);
+				setError(failed ?? "Couldn't connect to the box.");
 				return;
 			}
+			setInlinePairBox(null);
 			// An edit that moved the box to another address: the old one leaves the board.
 			if (replaces && replaces !== key) forgetBox(replaces);
 			const unset = def && formAlwaysOnPicked ? await applyAlwaysOn(key, formAlwaysOn) : null;
@@ -2369,12 +2918,7 @@ export default function App() {
 			}
 			setEditingKey(null);
 			setConnectScreen("list");
-			leaveConnect();
-			// New to Ateam, or no coding agent to run a task with: the same checklist a box
-			// created here gets (sign in or install an agent, GitHub, a first project).
-			if (installed || !link.conn(key)?.info.agents.length) setFinishKey(key);
-			else if (!lastRead.current.projects.some((p) => fleet.ownerOf(p.id) === key))
-				setBrowserKey(key);
+			landOnBoxes([key], { installed, offerFinish: true });
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -2396,8 +2940,7 @@ export default function App() {
 		applyAlwaysOn,
 		formAlwaysOn,
 		formAlwaysOnPicked,
-		fleet,
-		leaveConnect,
+		landOnBoxes,
 		commitBoxes,
 	]);
 
@@ -2447,13 +2990,6 @@ export default function App() {
 		void startDemo();
 	}, [startDemo]);
 
-	// Pick a project and remember it, so the next launch lands on it (not project #1).
-	const selectProject = useCallback((key: string) => {
-		preferredKey.current = key;
-		setSelectedKey(key);
-		void saveSelectedProject(key);
-	}, []);
-
 	const onLeadBox = useCallback((box: SavedBox) => {
 		const key = boxKey(box);
 		setLeadPicked(key);
@@ -2492,51 +3028,27 @@ export default function App() {
 		},
 		[link],
 	);
-	// `ateamgo://pair?…`: the QR a Mac shows (src/pair-link.ts), for one box or every
-	// box it holds, opened by the iPhone's Camera. Any app or web page can open a link
-	// like this, so nothing happens on its own: a malformed one is dropped, and a good
-	// one asks first, naming the boxes it would add (or pair, when they're locked).
-	const offerPairLink = useCallback(
-		(url: string | null): void => {
-			const entries = url ? parsePairLinks(url) : null;
-			if (!entries?.length) return;
-			const where = entries.map((e) => `${e.box.host}:${e.box.port}`).join(", ");
-			Alert.alert(
-				entries.length === 1 ? "Pair with this box?" : `Add these ${entries.length} boxes?`,
-				`Ateam Go adds ${entries.length === 1 ? "the box at" : "the boxes at"} ${where}, pairing with the locked ones. Only go on if you just showed this code on your Mac.`,
-				[
-					{ text: "Cancel", style: "cancel" },
-					{
-						text: entries.length === 1 ? "Pair" : "Add them",
-						onPress: () =>
-							void (async () => {
-								await booted.current;
-								endDemo();
-								const failed: string[] = [];
-								for (const entry of entries) {
-									// A box already on the list keeps what it was saved with.
-									const box = pairTarget(boxesRef.current, entry);
-									try {
-										if (entry.code) await pairBox(box, entry.code, true);
-										else if (!(await link.connect(box, { wake: true, save: true }))) {
-											throw new Error(
-												link.get(boxKey(box)).error ?? "Couldn't connect to the box.",
-											);
-										}
-									} catch (e) {
-										const why = e instanceof Error ? e.message : String(e);
-										failed.push(entries.length === 1 ? why : `${entry.box.host}: ${why}`);
-									}
-								}
-								if (failed.length) {
-									setError(failed.join("\n"));
-									setConnectScreen("list");
-									setView("connect");
-								} else setView("board");
-							})(),
-					},
-				],
-			);
+	// `ateamgo://pair?…` / `ateamgo-dev://pair?…`: the QR or copied link a Mac shows
+	// (src/pair-link.ts). Opens the guided PairSheet (never auto-pairs without confirmation).
+	const offerPairLink = useCallback((url: string | null): void => {
+		const entries = url ? parsePairLinks(url) : null;
+		if (!entries?.length) return;
+		setError(null);
+		setPendingPair(entries);
+	}, []);
+	const connectPairEntry = useCallback(
+		async (entry: PairLink) => {
+			await booted.current;
+			endDemo();
+			// A box already on the list keeps what it was saved with (provider, wake settings).
+			const box = pairTarget(boxesRef.current, entry);
+			if (entry.code) {
+				await pairBox(box, entry.code, true);
+				return;
+			}
+			if (!(await link.connect(box, { wake: true, save: true }))) {
+				throw new Error(link.get(boxKey(box)).error ?? "Couldn't connect to the box.");
+			}
 		},
 		[pairBox, endDemo, link],
 	);
@@ -2583,16 +3095,36 @@ export default function App() {
 			);
 		}
 	}, []);
-	const Scanner = scanning ? scannerRef.current : null;
-	const scanner = Scanner ? (
-		<Scanner
-			onClose={() => setScanning(false)}
-			onScanned={(url) => {
-				setScanning(false);
-				offerPairLink(url);
+	const pairSheet = (
+		<PairSheet
+			entries={pendingPair}
+			onConnectEntry={connectPairEntry}
+			onDone={() => {
+				const paired = (pendingPair ?? []).map((e) => boxKey(e.box));
+				setPendingPair(null);
+				setInlinePairBox(null);
+				setEditingKey(null);
+				setConnectScreen("list");
+				landOnBoxes(paired, { offerFinish: true });
 			}}
+			onClose={() => setPendingPair(null)}
 		/>
-	) : null;
+	);
+	const Scanner = scanning ? scannerRef.current : null;
+	const scanner = (
+		<>
+			{Scanner ? (
+				<Scanner
+					onClose={() => setScanning(false)}
+					onScanned={(url) => {
+						setScanning(false);
+						offerPairLink(url);
+					}}
+				/>
+			) : null}
+			{pairSheet}
+		</>
+	);
 
 	// The projects, one card per repo across boxes (@ateam/protocol unifyProjects).
 	const cards = useMemo(
@@ -2609,6 +3141,8 @@ export default function App() {
 			cards.map((c) => ({
 				key: c.key,
 				name: c.name,
+				githubOwner: c.githubOwner,
+				color: c.color,
 				members: c.members.map((m) => ({
 					id: m.projectId,
 					machine: m.alias,
@@ -2625,10 +3159,16 @@ export default function App() {
 			})),
 		[cards, multi, labelOf, defaultBox],
 	);
-	const selectedCard = cards.find((c) => c.key === selectedKey) ?? null;
+	const selectedCard = cards.find((c) => c.key === selectedKey) ?? cards[0] ?? null;
+	const scopeAll = allProjects && cards.length > 0;
 	const memberIds = useMemo(
-		() => new Set(selectedCard?.members.map((m) => m.projectId) ?? []),
-		[selectedCard],
+		() =>
+			new Set(
+				scopeAll
+					? cards.flatMap((c) => c.members.map((m) => m.projectId))
+					: (selectedCard?.members.map((m) => m.projectId) ?? []),
+			),
+		[scopeAll, cards, selectedCard],
 	);
 	const shown = useMemo(() => tasks.filter((t) => memberIds.has(t.projectId)), [tasks, memberIds]);
 	// Where a task runs, for its row. The Lead's box goes unnamed (the default, as
@@ -2691,6 +3231,7 @@ export default function App() {
 			const [
 				savedBoxes,
 				savedProject,
+				savedAllProjects,
 				savedPreviewPort,
 				agreed,
 				leadBox,
@@ -2700,6 +3241,7 @@ export default function App() {
 			] = await Promise.all([
 				loadBoxes(),
 				loadSelectedProject(),
+				loadAllProjects(),
 				loadPreviewPort(),
 				loadConsent(),
 				loadLeadBox(),
@@ -2713,6 +3255,7 @@ export default function App() {
 			// of it and show the disclosure to someone who already accepted.
 			consented.current = agreed;
 			preferredKey.current = savedProject;
+			if (savedAllProjects) setAllProjectsState(true);
 			if (savedPreviewPort) setPreviewPort(savedPreviewPort);
 			setLeadPicked(leadBox);
 			setRunOnPicked(runOnBox);
@@ -3064,9 +3607,25 @@ export default function App() {
 	// a modal while the dropdown modal dismisses deadlocks iOS and freezes the app).
 	const browserConn = browserKey ? link.conn(browserKey) : undefined;
 	if (browserKey && browserConn) {
+		const extendable = cards
+			.filter(
+				(c): c is typeof c & { githubOwner: string; githubName: string } =>
+					Boolean(c.githubOwner && c.githubName) && !c.members.some((m) => m.alias === browserKey),
+			)
+			.map((c) => {
+				const fullName = `${c.githubOwner}/${c.githubName}`;
+				return {
+					name: c.name,
+					fullName,
+					cloneUrl: `https://github.com/${fullName}.git`,
+					onBoxes: c.members.map((m) => (m.alias ? labelOf(m.alias) : "Local")).join(" · "),
+				};
+			});
 		return (
 			<ProjectBrowser
 				conn={browserConn}
+				boxName={multi ? labelOf(browserKey) : undefined}
+				extendable={extendable}
 				onClose={() => setBrowserKey(null)}
 				onRegistered={(project) => {
 					setBrowserKey(null);
@@ -3138,10 +3697,38 @@ export default function App() {
 					onReachAt={(host) => void boxCreation.reachAt(host)}
 					onDelete={() => void boxCreation.deleteServer()}
 					onStartOver={boxCreation.dismiss}
-					onBack={() => setConnectScreen("list")}
+					onBack={() => setConnectScreen(boxes.length > 0 && !making ? "choose" : "list")}
 					onConnectOver={(setup) => void addBoxOver(setup)}
 					onAddTailnet={(wake) => void addBoxTailnet(wake)}
 					onScan={openScanner}
+					scanner={scanner}
+				/>
+			);
+		}
+		if (connectScreen === "choose") {
+			return (
+				<GetStartedScreen
+					leading={
+						<Pressable
+							onPress={() => {
+								setError(null);
+								setConnectScreen("list");
+							}}
+							hitSlop={8}
+						>
+							<Text style={styles.backText}>‹ Boxes</Text>
+						</Pressable>
+					}
+					title="Add a box"
+					intro="Is this box already working in Ateam for Mac, or are you setting up a new one?"
+					onScan={openScanner}
+					onPasteLink={offerPairLink}
+					onPasteError={setError}
+					onCreate={() => setConnectScreen("create")}
+					creating={making && making.step !== "done" ? making.name : null}
+					onHaveBox={() => addBox("choose")}
+					onDemo={null}
+					error={error}
 					scanner={scanner}
 				/>
 			);
@@ -3151,9 +3738,11 @@ export default function App() {
 				<GetStartedScreen
 					leading={leading}
 					onScan={openScanner}
+					onPasteLink={offerPairLink}
+					onPasteError={setError}
 					onCreate={() => setConnectScreen("create")}
 					creating={making && making.step !== "done" ? making.name : null}
-					onHaveBox={addBox}
+					onHaveBox={() => addBox("list")}
 					onDemo={() => void startDemo()}
 					error={error}
 					scanner={scanner}
@@ -3184,7 +3773,10 @@ export default function App() {
 					}
 					onRemove={onRemoveBox}
 					onLeadBox={shared ? undefined : onLeadBox}
-					onAdd={addBox}
+					onAdd={() => {
+						setError(null);
+						setConnectScreen("choose");
+					}}
 					onDemo={() => void startDemo()}
 					onPreview={(box) => {
 						setPreviewKey(boxKey(box));
@@ -3216,17 +3808,20 @@ export default function App() {
 				}}
 				host={host}
 				port={port}
-				setHost={setHost}
+				setHost={(h) => {
+					setInlinePairBox(null);
+					setHost(h);
+				}}
 				setPort={setPort}
 				onConnect={() => void onConnect()}
 				onBackToList={() => {
+					setInlinePairBox(null);
 					setEditingKey(null);
 					setError(null);
-					setConnectScreen("list");
+					setConnectScreen(formReturnTo);
 				}}
-				backLabel={boxes.length > 0 ? "‹ Boxes" : "‹ Back"}
+				backLabel={formReturnTo === "list" && boxes.length > 0 ? "‹ Boxes" : "‹ Back"}
 				canDisconnect={anyLive && boxes.length === 0}
-				onCreate={editingKey === null ? () => setConnectScreen("create") : null}
 				editing={editingKey !== null}
 				onDisconnect={onLeaveDemo}
 				onDemo={() => void startDemo()}
@@ -3248,6 +3843,19 @@ export default function App() {
 					setFormAlwaysOnPicked(true);
 				}}
 				onScan={editingKey === null ? openScanner : null}
+				pairingBox={inlinePairBox}
+				onPairInline={
+					inlinePairBox
+						? async (code) => {
+								const key = boxKey(inlinePairBox);
+								await pairBox(inlinePairBox, code, true);
+								setInlinePairBox(null);
+								setEditingKey(null);
+								setConnectScreen("list");
+								landOnBoxes([key], { offerFinish: true });
+							}
+						: null
+				}
 				scanner={scanner}
 			/>
 		);
@@ -3300,10 +3908,22 @@ export default function App() {
 					setSidebarCollapsed(next);
 					void saveSidebarCollapsed(next);
 				}}
-				connColor={health === "up" ? C.green : health === "partial" ? C.amber : C.faint}
+				connColor={
+					demo.current
+						? C.amber
+						: health === "up"
+							? C.green
+							: health === "partial"
+								? C.amber
+								: C.faint
+				}
+				connLabel={demo.current ? "Demo" : health === "down" ? "Offline" : null}
 				projects={projectRows}
 				selectedKey={selectedKey}
+				allProjects={scopeAll}
 				onSelectProject={selectProject}
+				onSelectAllProjects={selectAllProjects}
+				onTargetProject={targetProject}
 				agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
 				effortProjectId={
 					runOnMember && boxSupports("agentEffort", linkOf(runOnKey).version ?? 0)
@@ -3362,6 +3982,10 @@ export default function App() {
 				onAddProject={onAddProject}
 				notice={notice}
 				api={board}
+				apiForTask={(taskId) => {
+					const owner = fleet.ownerOf(taskId);
+					return owner ? (link.conn(owner)?.api ?? null) : null;
+				}}
 				tab={tab}
 				onTab={setTab}
 				loops={loops.filter((l) => l.projectId !== null && memberIds.has(l.projectId))}
@@ -3533,6 +4157,11 @@ export default function App() {
 					api={board}
 					agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
 					projectId={loopForm.proposal?.projectId ?? runOnMember?.projectId ?? null}
+					projectPicker={
+						scopeAll && projectRows.length > 1
+							? { options: projectRows, value: selectedKey, onChange: targetProject }
+							: undefined
+					}
 					boxProtocol={
 						linkOf(
 							loopForm.proposal
@@ -3576,6 +4205,8 @@ export default function App() {
 				onOpen={openPreview}
 				onClose={() => setPreviewOpen(false)}
 			/>
+			{scanner}
+			<AttachmentSheetHost />
 		</>
 	);
 }
@@ -3591,6 +4222,7 @@ const styles = StyleSheet.create({
 	shellRoot: { flex: 1, backgroundColor: C.bg },
 	shellColumns: { flex: 1, flexDirection: "row" },
 	shellMain: { flex: 1, minWidth: 0 },
+	edgeSwipeWrap: { flex: 1, backgroundColor: C.bg },
 	sidebar: {
 		width: SIDEBAR_WIDTH,
 		paddingTop: STATUS_BAR,
@@ -3599,6 +4231,76 @@ const styles = StyleSheet.create({
 		borderRightColor: C.line,
 	},
 	topBar: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 10, paddingTop: STATUS_BAR },
+	boxPopWrap: {
+		position: "absolute",
+		top: STATUS_BAR + 38,
+		left: 12,
+		zIndex: 30,
+	},
+	boxPopPill: {
+		borderRadius: 999,
+		backgroundColor: C.sunken,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 12,
+		shadowOffset: { width: 0, height: 4 },
+	},
+	boxPopHit: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 7,
+		paddingHorizontal: 12,
+		height: 36,
+	},
+	boxPopText: { color: C.ink, fontSize: 13, fontWeight: "600" },
+	bottomBar: {
+		position: "absolute",
+		bottom: 0,
+		left: 0,
+		right: 0,
+		zIndex: 10,
+		paddingTop: 8,
+		paddingBottom: 28,
+	},
+	missionSnackWrap: {
+		position: "absolute",
+		bottom: 140,
+		left: 0,
+		right: 0,
+		zIndex: 12,
+	},
+	bottomDock: {
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "center",
+		gap: 8,
+		paddingHorizontal: 12,
+	},
+	plusBubble: {
+		width: TAB_PILL_HEIGHT,
+		height: TAB_PILL_HEIGHT,
+		borderRadius: 999,
+		backgroundColor: C.sunken,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 12,
+		shadowOffset: { width: 0, height: 4 },
+	},
+	plusHit: { flex: 1, alignItems: "center", justifyContent: "center" },
+	composerOverlay: {
+		position: "absolute",
+		top: 0,
+		left: 0,
+		right: 0,
+		bottom: 0,
+		zIndex: 20,
+	},
+	composerBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.35)" },
+	composerSheet: { position: "absolute", left: 0, right: 0, bottom: 0 },
 
 	// logo mark (icon.svg redrawn) — connection screen only
 	logo: {
@@ -3636,10 +4338,22 @@ const styles = StyleSheet.create({
 	sidebarHeaderRail: { justifyContent: "center" },
 	// Its name starts where the task rows' icons do.
 	sidebarSwitcher: { flex: 1, minWidth: 0, paddingHorizontal: 8 },
-	statusHit: { width: 44, alignItems: "flex-start", justifyContent: "center" },
-	statusDot: { width: 12, height: 12, borderRadius: 6 },
+	statusHit: { minWidth: 44, height: 44, alignItems: "flex-start", justifyContent: "center" },
+	statusHitLabeled: { minWidth: 72 },
+	statusPill: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 6,
+		height: 30,
+		paddingHorizontal: 10,
+		borderRadius: 999,
+		backgroundColor: C.sunken,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+	},
+	statusPillText: { color: C.ink, fontSize: 12.5, fontWeight: "600" },
 	headerCenter: { flex: 1, alignItems: "center" },
-	cornerHit: { width: 44, alignItems: "flex-end", justifyContent: "center" },
+	cornerHit: { minWidth: 44, height: 44, alignItems: "flex-end", justifyContent: "center" },
 	// On the bubble's top-right shoulder, ringed in the header's colour so it
 	// reads apart from the outline.
 	leadDot: {
@@ -3761,15 +4475,47 @@ const styles = StyleSheet.create({
 	// connection form
 	formContent: { padding: 16, paddingTop: 20, paddingBottom: 40 },
 	formCard: { backgroundColor: C.surface, borderWidth: 1, borderColor: C.line, borderRadius: 10 },
-	scanRow: {
+	pairShortcutTitle: { color: C.ink, fontSize: 15, fontWeight: "700" },
+	pairShortcutSub: { color: C.muted, fontSize: 13, lineHeight: 18 },
+	inlinePairCard: {
+		padding: 14,
+		gap: 10,
+		marginTop: 14,
+		borderColor: C.ink,
+	},
+	inlinePairRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+	inlinePairInput: {
+		flex: 1,
+		color: C.ink,
+		fontSize: 15,
+		fontWeight: "600",
+		letterSpacing: 1,
+		backgroundColor: C.sunken,
+		borderWidth: 1,
+		borderColor: C.line,
+		borderRadius: 8,
+		paddingHorizontal: 12,
+		paddingVertical: 10,
+	},
+	inlinePairOff: { opacity: 0.45 },
+	inlineScanBtn: {
+		width: 40,
+		height: 40,
+		borderRadius: 8,
+		backgroundColor: C.sunken,
+		borderWidth: 1,
+		borderColor: C.line,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	advancedToggle: {
 		flexDirection: "row",
 		alignItems: "center",
-		gap: 12,
-		paddingHorizontal: 14,
-		paddingVertical: 12,
-		marginBottom: 18,
+		gap: 6,
+		paddingVertical: 14,
+		paddingHorizontal: 2,
 	},
-	scanText: { flex: 1, color: C.ink, fontSize: 14, lineHeight: 20 },
+	advancedToggleText: { color: C.muted, fontSize: 13, fontWeight: "600" },
 	fieldRow: {
 		flexDirection: "row",
 		alignItems: "center",
@@ -3796,6 +4542,19 @@ const styles = StyleSheet.create({
 		padding: 12,
 		marginTop: 16,
 	},
+	connectingBanner: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 10,
+		backgroundColor: C.surface,
+		borderWidth: 1,
+		borderColor: C.line,
+		borderRadius: 10,
+		paddingHorizontal: 14,
+		paddingVertical: 11,
+		marginTop: 14,
+	},
+	connectingText: { flex: 1, color: C.ink, fontSize: 13.5, fontWeight: "500" },
 	errorText: { color: C.red, fontSize: 13, lineHeight: 18 },
 	disconnectBtn: {
 		marginTop: 20,

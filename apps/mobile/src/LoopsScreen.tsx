@@ -22,6 +22,8 @@ import {
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
 import { EffortPicker } from "./EffortPicker";
+import type { ProjectRow } from "./HomeScreen";
+import { ProjectMark } from "./ProjectSwitcher";
 import { C, CONTENT_MAX } from "./theme";
 
 /** "in 45s" / "in 2m" / "now", or "—" when no next run is scheduled. */
@@ -51,21 +53,27 @@ export function LoopsScreen({
 	api,
 	loops,
 	tasks,
+	projectName,
 	onOpenTask,
 	onCreate,
 	onEdit,
 	onChanged,
 	topInset = 0,
+	bottomInset = 0,
 }: {
 	api: AteamApi;
 	loops: LoopDTO[];
 	tasks: TaskDTO[];
+	/** Owning project name, shown on loop cards while browsing All projects. */
+	projectName?: (projectId: string | null) => string | null;
 	onOpenTask: (task: TaskDTO) => void;
 	onCreate: () => void;
 	onEdit: (loop: LoopDTO) => void;
 	onChanged: (loops: LoopDTO[]) => void;
 	/** The floating top bar's height: the list scrolls under it and starts below it. */
 	topInset?: number;
+	/** The floating bottom dock's height: the list scrolls under it and clears it at the end. */
+	bottomInset?: number;
 }) {
 	const [busy, setBusy] = useState<string | null>(null);
 	const [now, setNow] = useState(Date.now());
@@ -100,8 +108,11 @@ export function LoopsScreen({
 	return (
 		<ScrollView
 			style={styles.root}
-			contentContainerStyle={[styles.content, { paddingTop: topInset + 12 }]}
-			scrollIndicatorInsets={{ top: topInset }}
+			contentContainerStyle={[
+				styles.content,
+				{ paddingTop: topInset + 12, paddingBottom: bottomInset + 24 },
+			]}
+			scrollIndicatorInsets={{ top: topInset, bottom: bottomInset }}
 		>
 			<View style={styles.column}>
 				<View style={styles.head}>
@@ -133,6 +144,7 @@ export function LoopsScreen({
 									</Text>
 								) : null}
 								<Text style={styles.meta} numberOfLines={2}>
+									{projectName?.(l.projectId) ? `${projectName(l.projectId)} · ` : ""}
 									{l.lastStatus === "error" ? (
 										<Text style={styles.err}>{l.lastError ?? "error"}</Text>
 									) : (
@@ -204,6 +216,7 @@ export function LoopForm({
 	api,
 	agents,
 	projectId,
+	projectPicker,
 	boxProtocol,
 	editing,
 	draft,
@@ -213,6 +226,12 @@ export function LoopForm({
 	api: AteamApi;
 	agents: AgentDTO[];
 	projectId: string | null;
+	/** Target project choice while browsing All projects (new manual loop only). */
+	projectPicker?: {
+		options: ProjectRow[];
+		value: string | null;
+		onChange: (key: string) => void;
+	};
 	/** The box's protocol version, which gates Auto mode (a v9 box would store
 	 *  the flag and still launch permission-prompted, wedging an unattended run). */
 	boxProtocol: number;
@@ -250,9 +269,14 @@ export function LoopForm({
 	const autoSupported = boxSupports("loopAutoMode", boxProtocol);
 	const effortSupported = boxSupports("agentEffort", boxProtocol);
 	const [pickerOpen, setPickerOpen] = useState(false);
+	const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const current = pickable.find((a) => a.id === agentId) ?? pickable[0];
+	const showProjectPicker = !editing && !from && projectPicker && projectPicker.options.length > 1;
+	const currentProject = showProjectPicker
+		? (projectPicker.options.find((p) => p.key === projectPicker.value) ?? projectPicker.options[0])
+		: null;
 	// A calendar ("daily 09:00") is set on the desktop: shown read-only here, and
 	// a save sends no interval, which would silently turn it into one.
 	const onCalendar = !!editing?.cron;
@@ -318,6 +342,52 @@ export function LoopForm({
 				</View>
 				<ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
 					<View style={styles.column}>
+						{showProjectPicker && currentProject && (
+							<>
+								<Text style={styles.label}>PROJECT</Text>
+								<Pressable
+									style={styles.agentPill}
+									onPress={() => setProjectPickerOpen(true)}
+									accessibilityRole="button"
+									accessibilityLabel={`Project, ${currentProject.name}`}
+								>
+									<ProjectMark owner={currentProject.githubOwner} size={15} />
+									<Text style={styles.agentText} numberOfLines={1}>
+										{currentProject.name}
+									</Text>
+									<Text style={styles.caret}>▾</Text>
+								</Pressable>
+								<Modal
+									visible={projectPickerOpen}
+									transparent
+									animationType="fade"
+									onRequestClose={() => setProjectPickerOpen(false)}
+								>
+									<Pressable style={styles.backdrop} onPress={() => setProjectPickerOpen(false)}>
+										<View style={styles.popover}>
+											{projectPicker.options.map((p) => (
+												<Pressable
+													key={p.key}
+													style={styles.popRow}
+													onPress={() => {
+														projectPicker.onChange(p.key);
+														setProjectPickerOpen(false);
+													}}
+												>
+													<ProjectMark owner={p.githubOwner} size={16} />
+													<Text style={styles.popText} numberOfLines={1}>
+														{p.name}
+													</Text>
+													{p.key === currentProject.key ? (
+														<Text style={styles.popCheck}>✓</Text>
+													) : null}
+												</Pressable>
+											))}
+										</View>
+									</Pressable>
+								</Modal>
+							</>
+						)}
 						<Text style={styles.label}>NAME</Text>
 						<TextInput
 							style={styles.input}

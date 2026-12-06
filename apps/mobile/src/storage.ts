@@ -11,6 +11,7 @@ import { type GithubSeen, NO_GITHUB_SEEN, parseGithubSeen } from "./github-seen"
 const KEY = "ateam.connection";
 const BOXES_KEY = "ateam.boxes";
 const PROJECT_KEY = "ateam.selectedProject";
+const ALL_PROJECTS_KEY = "ateam.allProjects";
 const SIDEBAR_COLLAPSED_KEY = "ateam.sidebarCollapsed";
 const COMPOSER_TARGET_KEY = "ateam.composerTarget";
 const PREVIEW_PORT_KEY = "ateam.previewPort";
@@ -56,6 +57,9 @@ export async function saveConnLog(raw: string): Promise<void> {
 export interface SavedConnection {
 	host: string;
 	port: string;
+	/** Optional friendly name carried from Mac pairing (e.g. "ateam-probe") so a box
+	 *  reached by raw Tailscale IP still has a readable name. */
+	label?: string;
 	/** Absent for existing WebSocket/tailnet boxes. Private credentials live only
 	 * in the native device Keychain; hostKey is the explicitly trusted public key. */
 	ssh?: { user: string; identity: string; auth: "key" | "password"; hostKey?: string };
@@ -213,6 +217,22 @@ export async function saveSelectedProject(id: string): Promise<void> {
 		await AsyncStorage.setItem(PROJECT_KEY, id);
 	} catch {
 		/* best-effort — a failed persist just falls back to the first project */
+	}
+}
+
+export async function loadAllProjects(): Promise<boolean> {
+	try {
+		return (await AsyncStorage.getItem(ALL_PROJECTS_KEY)) === "1";
+	} catch {
+		return false;
+	}
+}
+
+export async function saveAllProjects(on: boolean): Promise<void> {
+	try {
+		await AsyncStorage.setItem(ALL_PROJECTS_KEY, on ? "1" : "0");
+	} catch {
+		/* best-effort */
 	}
 }
 

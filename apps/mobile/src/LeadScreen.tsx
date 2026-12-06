@@ -15,20 +15,21 @@ import {
 	type LeadBlock,
 	type LeadClient,
 	type LeadItem,
-	leadSubmission,
-	mergeLeadTail,
 	type LeadPermissionAnswer,
 	type LeadSnapshot,
 	type LeadTaskRef,
 	type LeadToolItem,
+	leadSubmission,
 	leadToolResult,
 	leadToolStep,
 	leadToolTask,
+	mergeLeadTail,
 	summarizeLeadTools,
 	type TaskDTO,
 	toLeadBlocks,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
+import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
@@ -50,12 +51,13 @@ import {
 	type PickedFile,
 	previews,
 } from "./attach";
-import { CallBar, CallButton } from "./CallBar";
+import { CallBar, CallButton, useCallsAvailable } from "./CallBar";
+import { GLASS, GlassPill } from "./GlassPill";
 import { LeadMarkdown } from "./LeadMarkdown";
-import { randomUUID } from "expo-crypto";
 import type { mainChatClient } from "./main-chat";
 import { type QuestionAnswer, QuestionCard } from "./QuestionCard";
 import { C, CONTENT_MAX } from "./theme";
+import { useKeyboardVisible } from "./useKeyboardVisible";
 
 const INK_ON_WHITE = "#15151a";
 
@@ -621,6 +623,7 @@ export function LeadScreen({
 
 	// Role discovery already verifies the main revision. Refresh only when
 	// it changes, including after reconnecting, while retaining paged history.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reload and historyVersion intentionally trigger a refresh
 	useEffect(() => {
 		if (!mainChat || !supported) return;
 		let live = true;
@@ -695,6 +698,10 @@ export function LeadScreen({
 		[tasks],
 	);
 
+	const kbVisible = useKeyboardVisible();
+	const callsOk = useCallsAvailable();
+	// Dissolve the capsule glass if a multiline draft grows tall so .capsule() never clips lines.
+	const [pillTall, setPillTall] = useState(false);
 	const controlButton = control && (
 		<Pressable
 			style={styles.secondary}
@@ -751,15 +758,11 @@ export function LeadScreen({
 	if (!lead) return null;
 
 	const busy = snap?.busy ?? false;
+	const hasContent = text.trim().length > 0 || files.length > 0;
 	const last = blocks[blocks.length - 1];
 	const toolRunning = last?.kind === "tools" && last.tools.some((t) => t.result === undefined);
 	const canSend =
-		(text.trim().length > 0 || files.length > 0) &&
-		!attaching &&
-		!sending &&
-		!readOnly &&
-		snap !== null &&
-		!(mainChat && busy);
+		hasContent && !attaching && !sending && !readOnly && snap !== null && !(mainChat && busy);
 
 	const send = async (body = text, attach = files) => {
 		if (admitting.current || readOnly || (!body.trim() && !attach.length)) return;
@@ -790,10 +793,16 @@ export function LeadScreen({
 	};
 
 	const attach = async () => {
+		if (attaching) return;
 		setNote(null);
-		const picked = await chooseAttachments();
-		if (picked.files.length) setFiles([...draft.files, ...picked.files]);
-		setNote(picked.note);
+		setAttaching(true);
+		try {
+			const picked = await chooseAttachments();
+			if (picked.files.length) setFiles([...draft.files, ...picked.files]);
+			setNote(picked.note);
+		} finally {
+			setAttaching(false);
+		}
 	};
 
 	const newConversation = () =>
@@ -810,13 +819,6 @@ export function LeadScreen({
 				</Text>
 				{!mainChat && !readOnly && (
 					<View style={styles.headActions}>
-						<CallButton
-							boxLabel={boxLabel}
-							boxVersion={boxVersion}
-							onUpdateBox={onUpdateBox}
-							keyMissing={callKeyMissing}
-							onAddKey={onAddCallKey}
-						/>
 						<Pressable
 							onPress={newConversation}
 							disabled={!snap?.items.length}
@@ -911,46 +913,35 @@ export function LeadScreen({
 			)}
 
 			{!readOnly && (
-				<View style={styles.composer}>
+				<View style={[styles.composer, !kbVisible && styles.composerResting]}>
 					{!mainChat && <CallBar />}
 					{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
 					<AttachmentStrip
 						files={files}
 						onRemove={(f) => setFiles(draft.files.filter((x) => x !== f))}
 					/>
-					<View style={styles.box}>
+					<View
+						style={[styles.box, GLASS && !pillTall && styles.boxGlass]}
+						onLayout={(e) => setPillTall(e.nativeEvent.layout.height > 66)}
+					>
+						{GLASS && (
+							<GlassPill pointerEvents="none" style={StyleSheet.absoluteFill} hidden={pillTall} />
+						)}
 						{!mainChat && (
-							<>
-								<Pressable
-									onPress={() => void attach()}
-									disabled={attaching}
-									hitSlop={8}
-									style={styles.boxIcon}
-									accessibilityRole="button"
-									accessibilityLabel="Attach photos or files"
-								>
-									{attaching ? (
-										<ActivityIndicator size="small" color={C.muted} />
-									) : (
-										<Feather name="paperclip" size={18} color={C.muted} />
-									)}
-								</Pressable>
-								{/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
-					    once, mid-turn included, and stays on for the next conversation. */}
-								<Pressable
-									onPress={() =>
-										snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
-									}
-									disabled={!snap}
-									hitSlop={8}
-									style={styles.boxIcon}
-									accessibilityRole="switch"
-									accessibilityLabel="Auto mode"
-									accessibilityState={{ checked: snap?.auto === true }}
-								>
-									<Feather name="zap" size={17} color={snap?.auto ? C.amber : C.muted} />
-								</Pressable>
-							</>
+							<Pressable
+								onPress={() => void attach()}
+								disabled={attaching}
+								hitSlop={6}
+								style={styles.circleBtn}
+								accessibilityRole="button"
+								accessibilityLabel="Attach photos or files"
+							>
+								{attaching ? (
+									<ActivityIndicator size="small" color={C.muted} />
+								) : (
+									<Feather name="plus" size={20} color={C.ink} />
+								)}
+							</Pressable>
 						)}
 						<TextInput
 							style={styles.input}
@@ -961,6 +952,23 @@ export function LeadScreen({
 							multiline
 							accessibilityLabel="Message the Lead"
 						/>
+						{!mainChat && (
+							/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
+							   once, mid-turn included, and stays on for the next conversation. */
+							<Pressable
+								onPress={() =>
+									snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
+								}
+								disabled={!snap}
+								hitSlop={6}
+								style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
+								accessibilityRole="switch"
+								accessibilityLabel="Auto mode"
+								accessibilityState={{ checked: snap?.auto === true }}
+							>
+								<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
+							</Pressable>
+						)}
 						{busy && !mainChat ? (
 							<Pressable
 								style={styles.sendBtn}
@@ -970,6 +978,15 @@ export function LeadScreen({
 							>
 								<Feather name="square" size={13} color={INK_ON_WHITE} />
 							</Pressable>
+						) : !hasContent && !mainChat && callsOk ? (
+							<CallButton
+								variant="pill"
+								boxLabel={boxLabel}
+								boxVersion={boxVersion}
+								onUpdateBox={onUpdateBox}
+								keyMissing={callKeyMissing}
+								onAddKey={onAddCallKey}
+							/>
 						) : (
 							<Pressable
 								style={[styles.sendBtn, !canSend && styles.off]}
@@ -978,7 +995,7 @@ export function LeadScreen({
 								accessibilityRole="button"
 								accessibilityLabel="Send"
 							>
-								<Feather name="arrow-up" size={17} color={INK_ON_WHITE} />
+								<Feather name="arrow-up" size={18} color={INK_ON_WHITE} />
 							</Pressable>
 						)}
 					</View>
@@ -1150,39 +1167,61 @@ const styles = StyleSheet.create({
 	waitingLine: { flex: 1, color: C.muted, fontSize: 13 },
 	waitingList: { maxHeight: 380, marginTop: 8 },
 	composer: {
-		paddingHorizontal: 12,
+		paddingHorizontal: 14,
 		paddingTop: 6,
 		paddingBottom: 10,
 		width: "100%",
 		maxWidth: CONTENT_MAX,
 		alignSelf: "center",
-		gap: 6,
+		gap: 8,
 	},
+	composerResting: { paddingBottom: 34 },
 	note: { paddingHorizontal: 4 },
 	box: {
 		flexDirection: "row",
 		alignItems: "flex-end",
-		gap: 6,
+		gap: 8,
+		minHeight: 54,
 		backgroundColor: C.surface,
 		borderColor: C.line,
 		borderWidth: StyleSheet.hairlineWidth,
-		borderRadius: 20,
-		paddingHorizontal: 6,
-		paddingVertical: 5,
+		borderRadius: 27,
+		paddingHorizontal: 8,
+		paddingVertical: 7,
+		shadowColor: "#000",
+		shadowOpacity: 0.35,
+		shadowRadius: 14,
+		shadowOffset: { width: 0, height: 4 },
 	},
-	boxIcon: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+	boxGlass: {
+		backgroundColor: "transparent",
+		borderWidth: 0,
+		shadowOpacity: 0,
+	},
+	circleBtn: {
+		width: 38,
+		height: 38,
+		borderRadius: 19,
+		backgroundColor: GLASS ? "rgba(255,255,255,0.10)" : C.sunken,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	circleBtnAuto: { backgroundColor: "rgba(251,191,36,0.16)" },
 	input: {
 		flex: 1,
 		color: C.ink,
 		fontSize: 16,
+		lineHeight: 20,
+		minHeight: 38,
 		maxHeight: 130,
-		paddingTop: 7,
-		paddingBottom: 7,
+		paddingHorizontal: 6,
+		paddingTop: 9,
+		paddingBottom: 9,
 	},
 	sendBtn: {
-		width: 32,
-		height: 32,
-		borderRadius: 16,
+		width: 38,
+		height: 38,
+		borderRadius: 19,
 		backgroundColor: C.ink,
 		alignItems: "center",
 		justifyContent: "center",

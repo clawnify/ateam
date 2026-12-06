@@ -19,16 +19,20 @@ export function BoxAccess({
 	alias,
 	title,
 	confirm,
+	onPairPhone,
 }: {
 	alias: string;
 	title: string;
 	confirm: (title: string, body: string) => Promise<boolean>;
+	/** Route to the unified Pair a phone page pre-selected to this box. */
+	onPairPhone?: () => void;
 }) {
 	const [status, setStatus] = useState<PairingStatusDTO | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [invite, setInvite] = useState<(PairingInviteDTO & { link: string | null }) | null>(null);
 	const [qr, setQr] = useState<string | null>(null);
+	const [copied, setCopied] = useState(false);
 
 	const load = useCallback(async () => {
 		try {
@@ -123,9 +127,16 @@ export function BoxAccess({
 					<span className="gh-access-muted">
 						Make it private to the devices you pair. SSH isn't affected.
 					</span>
-					<Button size="xs" variant="outline" disabled={busy} onClick={() => void lock()}>
-						Make private
-					</Button>
+					<span className="box-list-actions">
+						{onPairPhone ? (
+							<Button size="xs" variant="outline" onClick={onPairPhone}>
+								Pair a phone
+							</Button>
+						) : null}
+						<Button size="xs" variant="outline" disabled={busy} onClick={() => void lock()}>
+							Make private
+						</Button>
+					</span>
 				</div>
 				{error && <div className="gh-access-problem">{error}</div>}
 			</>
@@ -175,22 +186,44 @@ export function BoxAccess({
 			{invite ? (
 				<div className="box-pair">
 					{qr && <img src={qr} alt="Pairing code" width={180} height={180} />}
-					<div>
+					<div className="box-pair-side">
 						<div className="box-pair-code">{shownCode(invite.code)}</div>
+						<div className="box-pair-actions">
+							{invite.link ? (
+								<Button
+									size="xs"
+									variant="outline"
+									onClick={() => {
+										if (!invite.link) return;
+										void navigator.clipboard.writeText(invite.link).then(() => {
+											setCopied(true);
+											setTimeout(() => setCopied(false), 2000);
+										});
+									}}
+								>
+									{copied ? "Link copied" : "Copy pairing link"}
+								</Button>
+							) : null}
+							<Button size="xs" variant="ghost" onClick={() => setInvite(null)}>
+								Done
+							</Button>
+						</div>
 						<div className="gh-access-muted">
 							{qr
-								? "Scan it with the iPhone's Camera to open Ateam Go, or type the code on this box's card there."
+								? "Scan it in Ateam Go or paste the copied link there. You can also type the code on this box's card."
 								: "Type it on this box's card in Ateam Go."}{" "}
 							It works once, for 10 minutes.
 						</div>
-						<Button size="xs" variant="ghost" onClick={() => setInvite(null)}>
-							Done
-						</Button>
 					</div>
 				</div>
 			) : (
 				<div>
-					<Button size="xs" variant="outline" disabled={busy} onClick={() => void pairPhone()}>
+					<Button
+						size="xs"
+						variant="outline"
+						disabled={busy}
+						onClick={() => (onPairPhone ? onPairPhone() : void pairPhone())}
+					>
 						Pair a phone
 					</Button>
 				</div>
