@@ -55,7 +55,10 @@ export interface PhoneBox extends Pick<CrossBoxBox, "alias" | "wsAddr"> {
 export function friendlyBoxName(alias: string): string | undefined {
 	const trimmed = alias.trim();
 	const bare = trimmed.replace(/:\d+$/, "");
-	if (!bare || /^(\[[0-9A-Fa-f:.]+\]|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f:]+)$/.test(bare)) {
+	if (
+		!bare ||
+		/^(\[[0-9A-Fa-f:.]+\]|\d{1,3}(\.\d{1,3}){3}|(?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+)$/.test(bare)
+	) {
 		return undefined;
 	}
 	return bare;

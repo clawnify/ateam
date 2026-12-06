@@ -92,7 +92,11 @@ describe("the QR that puts every box on a phone", () => {
 			"ateamgo://pair?b=100.64.0.10%2C8787%2CFC8HQGMZ&b=100.64.0.11%2C8787%2C&n=&n=sprite-box",
 		);
 		expect(friendlyBoxName("ateam-c5s2:8787")).toBe("ateam-c5s2");
+		expect(friendlyBoxName("db")).toBe("db");
+		expect(friendlyBoxName("cafe:8787")).toBe("cafe");
 		expect(friendlyBoxName("100.115.71.94:8787")).toBeUndefined();
+		expect(friendlyBoxName("::1")).toBeUndefined();
+		expect(friendlyBoxName("fd7a:115c:a1e0::1")).toBeUndefined();
 	});
 });
 

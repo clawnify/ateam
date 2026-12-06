@@ -2998,16 +2998,22 @@ export default function App() {
 
 	// Pairing (protocol v29). A box locked to its paired devices refuses this phone
 	// until it trades a one-time code for a token of its own, kept in the Keychain
-	// and sent with every connect from then on.
+	// and sent with every connect from then on. Track redeemed codes so retrying a
+	// failed post-redemption connect uses the saved token instead of reusing a spent code.
+	const redeemedCodes = useRef(new Set<string>());
 	const pairBox = useCallback(
 		async (box: SavedConnection, code: string, save = false) => {
 			const key = boxKey(box);
-			const token = await redeemPairing(
-				`ws://${box.host}:${box.port || "8787"}`,
-				code,
-				PHONE_LABEL,
-			);
-			await saveBoxToken(key, token);
+			const redeemKey = `${key}:${code}`;
+			if (!redeemedCodes.current.has(redeemKey)) {
+				const token = await redeemPairing(
+					`ws://${box.host}:${box.port || "8787"}`,
+					code,
+					PHONE_LABEL,
+				);
+				await saveBoxToken(key, token);
+				redeemedCodes.current.add(redeemKey);
+			}
 			if (!(await link.connect(box, { wake: true, save }))) {
 				throw new Error(link.get(key).error ?? "Couldn't connect to the box.");
 			}
@@ -3033,6 +3039,7 @@ export default function App() {
 	const offerPairLink = useCallback((url: string | null): void => {
 		const entries = url ? parsePairLinks(url) : null;
 		if (!entries?.length) return;
+		redeemedCodes.current.clear();
 		setError(null);
 		setPendingPair(entries);
 	}, []);
@@ -3101,30 +3108,29 @@ export default function App() {
 			onConnectEntry={connectPairEntry}
 			onDone={() => {
 				const paired = (pendingPair ?? []).map((e) => boxKey(e.box));
+				redeemedCodes.current.clear();
 				setPendingPair(null);
 				setInlinePairBox(null);
 				setEditingKey(null);
 				setConnectScreen("list");
 				landOnBoxes(paired, { offerFinish: true });
 			}}
-			onClose={() => setPendingPair(null)}
+			onClose={() => {
+				redeemedCodes.current.clear();
+				setPendingPair(null);
+			}}
 		/>
 	);
 	const Scanner = scanning ? scannerRef.current : null;
-	const scanner = (
-		<>
-			{Scanner ? (
-				<Scanner
-					onClose={() => setScanning(false)}
-					onScanned={(url) => {
-						setScanning(false);
-						offerPairLink(url);
-					}}
-				/>
-			) : null}
-			{pairSheet}
-		</>
-	);
+	const scanner = Scanner ? (
+		<Scanner
+			onClose={() => setScanning(false)}
+			onScanned={(url) => {
+				setScanning(false);
+				offerPairLink(url);
+			}}
+		/>
+	) : null;
 
 	// The projects, one card per repo across boxes (@ateam/protocol unifyProjects).
 	const cards = useMemo(
@@ -3533,679 +3539,694 @@ export default function App() {
 	const health = fleetHealth(Object.values(links));
 	const linkOf = (key: string | null): BoxLink => (key ? links[key] : undefined) ?? NEW_LINK;
 
-	const dotfilesConn = dotfilesKey ? link.conn(dotfilesKey) : undefined;
-	if (dotfilesKey && dotfilesConn) {
-		return (
-			<DotfilesScreen
-				key={dotfilesKey}
-				rpc={dotfilesConn.rpc}
-				api={dotfilesConn.api}
-				boxLabel={labelOf(dotfilesKey)}
-				supported={boxSupports("dotfiles", dotfilesConn.info.protocolVersion)}
-				onClose={() => setDotfilesKey(null)}
-				onUpdateBox={() => void updateBox(dotfilesKey)}
-				updating={updatingKey === dotfilesKey}
-			/>
-		);
-	}
-
-	const githubConn = githubKey ? link.conn(githubKey) : undefined;
-	if (githubKey && githubConn) {
-		return (
-			<GithubAccessScreen
-				api={githubConn.api}
-				boxLabel={labelOf(githubKey)}
-				supported={boxSupports("githubAccess", githubConn.info.protocolVersion)}
-				onClose={() => setGithubKey(null)}
-				onUpdateBox={() => void updateBox(githubKey)}
-				updating={updatingKey === githubKey}
-			/>
-		);
-	}
-
-	const aiKeysConn = aiKeysKey ? link.conn(aiKeysKey) : undefined;
-	if (aiKeysKey && aiKeysConn) {
-		return (
-			<AiKeysScreen
-				api={aiKeysConn.api}
-				boxLabel={labelOf(aiKeysKey)}
-				onClose={() => setAiKeysKey(null)}
-				onUpdateBox={() => void updateBox(aiKeysKey)}
-				updating={updatingKey === aiKeysKey}
-			/>
-		);
-	}
-
-	const settingsBox = boxSettingsKey ? boxByKey(boxSettingsKey) : null;
-	if (boxSettingsKey && settingsBox) {
-		const conn = link.conn(boxSettingsKey);
-		return (
-			<BoxSettingsScreen
-				key={boxSettingsKey}
-				box={settingsBox}
-				connected={!!conn}
-				security={lockedHere.has(boxSettingsKey) ? "paired" : (conn?.pairing?.state ?? "unknown")}
-				onClose={() => {
-					setBoxSettingsKey(null);
-					setDotfilesKey(null);
-					setGithubKey(null);
-					setAiKeysKey(null);
-				}}
-				onGithub={() => setGithubKey(boxSettingsKey)}
-				onAiKeys={() => openAiKeys(boxSettingsKey)}
-				onDotfiles={() => setDotfilesKey(boxSettingsKey)}
-				onLock={() => lockBox(settingsBox)}
-				onConnection={() => {
-					setBoxSettingsKey(null);
-					void editBox(settingsBox);
-				}}
-			/>
-		);
-	}
-
-	// The project browser is a full-screen view-swap (NOT a nested modal: presenting
-	// a modal while the dropdown modal dismisses deadlocks iOS and freezes the app).
-	const browserConn = browserKey ? link.conn(browserKey) : undefined;
-	if (browserKey && browserConn) {
-		const extendable = cards
-			.filter(
-				(c): c is typeof c & { githubOwner: string; githubName: string } =>
-					Boolean(c.githubOwner && c.githubName) && !c.members.some((m) => m.alias === browserKey),
-			)
-			.map((c) => {
-				const fullName = `${c.githubOwner}/${c.githubName}`;
-				return {
-					name: c.name,
-					fullName,
-					cloneUrl: `https://github.com/${fullName}.git`,
-					onBoxes: c.members.map((m) => (m.alias ? labelOf(m.alias) : "Local")).join(" · "),
-				};
-			});
-		return (
-			<ProjectBrowser
-				conn={browserConn}
-				boxName={multi ? labelOf(browserKey) : undefined}
-				extendable={extendable}
-				onClose={() => setBrowserKey(null)}
-				onRegistered={(project) => {
-					setBrowserKey(null);
-					const card = unifyProjects([project], { [project.id]: browserKey })[0];
-					if (card) selectProject(card.key);
-					void refresh();
-				}}
-				onOpenTerminal={() => {
-					setBrowserKey(null);
-					setOpenTask(null);
-					setBoxTerminalKey(browserKey);
-				}}
-				onOpenGithub={() => setGithubKey(browserKey)}
-			/>
-		);
-	}
-
-	if (consentOpen) {
-		return <ConsentScreen onAgree={onAgreeConsent} onDemo={onDeclineConsent} />;
-	}
-
-	// Comes back after each step it opens: their screens draw over it, and the box
-	// terminal is the board's, so it steps aside while that is open.
-	if (finishKey && !boxTerminalKey) {
-		const reported = link.conn(finishKey)?.info.agents ?? [];
-		return (
-			<FinishSetupScreen
-				name={labelOf(finishKey)}
-				agents={reported.filter((a): a is InstallableAgent => Object.hasOwn(AGENT_INSTALLS, a))}
-				onSignIn={(command) => {
-					setBoxTerminalRun(command);
-					setView("board");
-					setBoxTerminalKey(finishKey);
-				}}
-				onTerminal={() => {
-					setView("board");
-					setBoxTerminalKey(finishKey);
-				}}
-				onDotfiles={() => setDotfilesKey(finishKey)}
-				onGithub={() => setGithubKey(finishKey)}
-				onAiKeys={() => openAiKeys(finishKey)}
-				onAddProject={() => setBrowserKey(finishKey)}
-				onDone={() => {
-					setFinishKey(null);
-					setView("board");
-				}}
-			/>
-		);
-	}
-
-	// A board to go back to: the saved boxes' (live, or as last seen), or the demo's.
-	const onBoard = demo.current || boxes.length > 0;
-	if (view === "connect") {
-		const leading =
-			onBoard && !landOnBoard.current ? (
-				<Pressable onPress={leaveConnect} hitSlop={8}>
-					<Text style={styles.backText}>‹ Board</Text>
-				</Pressable>
-			) : (
-				<LogoMark />
-			);
-		const making = boxCreation.creation;
-		if (connectScreen === "create") {
+	// Render the active screen into a single root so root-level modals (PairSheet,
+	// Scanner, AttachmentSheetHost) never unmount mid-flow when boxes/views transition.
+	const screen = (() => {
+		const dotfilesConn = dotfilesKey ? link.conn(dotfilesKey) : undefined;
+		if (dotfilesKey && dotfilesConn) {
 			return (
-				<CreateBoxScreen
-					onVerify={() => void boxCreation.verify()}
-					creation={making}
-					onCreate={startCreation}
-					onReachAt={(host) => void boxCreation.reachAt(host)}
-					onDelete={() => void boxCreation.deleteServer()}
-					onStartOver={boxCreation.dismiss}
-					onBack={() => setConnectScreen(boxes.length > 0 && !making ? "choose" : "list")}
-					onConnectOver={(setup) => void addBoxOver(setup)}
-					onAddTailnet={(wake) => void addBoxTailnet(wake)}
-					onScan={openScanner}
-					scanner={scanner}
+				<DotfilesScreen
+					key={dotfilesKey}
+					rpc={dotfilesConn.rpc}
+					api={dotfilesConn.api}
+					boxLabel={labelOf(dotfilesKey)}
+					supported={boxSupports("dotfiles", dotfilesConn.info.protocolVersion)}
+					onClose={() => setDotfilesKey(null)}
+					onUpdateBox={() => void updateBox(dotfilesKey)}
+					updating={updatingKey === dotfilesKey}
 				/>
 			);
 		}
-		if (connectScreen === "choose") {
+
+		const githubConn = githubKey ? link.conn(githubKey) : undefined;
+		if (githubKey && githubConn) {
 			return (
-				<GetStartedScreen
-					leading={
-						<Pressable
-							onPress={() => {
-								setError(null);
-								setConnectScreen("list");
-							}}
-							hitSlop={8}
-						>
-							<Text style={styles.backText}>‹ Boxes</Text>
-						</Pressable>
-					}
-					title="Add a box"
-					intro="Is this box already working in Ateam for Mac, or are you setting up a new one?"
-					onScan={openScanner}
-					onPasteLink={offerPairLink}
-					onPasteError={setError}
-					onCreate={() => setConnectScreen("create")}
-					creating={making && making.step !== "done" ? making.name : null}
-					onHaveBox={() => addBox("choose")}
-					onDemo={null}
-					error={error}
-					scanner={scanner}
+				<GithubAccessScreen
+					api={githubConn.api}
+					boxLabel={labelOf(githubKey)}
+					supported={boxSupports("githubAccess", githubConn.info.protocolVersion)}
+					onClose={() => setGithubKey(null)}
+					onUpdateBox={() => void updateBox(githubKey)}
+					updating={updatingKey === githubKey}
 				/>
 			);
 		}
-		if (connectScreen === "list" && boxes.length === 0) {
+
+		const aiKeysConn = aiKeysKey ? link.conn(aiKeysKey) : undefined;
+		if (aiKeysKey && aiKeysConn) {
 			return (
-				<GetStartedScreen
-					leading={leading}
-					onScan={openScanner}
-					onPasteLink={offerPairLink}
-					onPasteError={setError}
-					onCreate={() => setConnectScreen("create")}
-					creating={making && making.step !== "done" ? making.name : null}
-					onHaveBox={() => addBox("list")}
+				<AiKeysScreen
+					api={aiKeysConn.api}
+					boxLabel={labelOf(aiKeysKey)}
+					onClose={() => setAiKeysKey(null)}
+					onUpdateBox={() => void updateBox(aiKeysKey)}
+					updating={updatingKey === aiKeysKey}
+				/>
+			);
+		}
+
+		const settingsBox = boxSettingsKey ? boxByKey(boxSettingsKey) : null;
+		if (boxSettingsKey && settingsBox) {
+			const conn = link.conn(boxSettingsKey);
+			return (
+				<BoxSettingsScreen
+					key={boxSettingsKey}
+					box={settingsBox}
+					connected={!!conn}
+					security={lockedHere.has(boxSettingsKey) ? "paired" : (conn?.pairing?.state ?? "unknown")}
+					onClose={() => {
+						setBoxSettingsKey(null);
+						setDotfilesKey(null);
+						setGithubKey(null);
+						setAiKeysKey(null);
+					}}
+					onGithub={() => setGithubKey(boxSettingsKey)}
+					onAiKeys={() => openAiKeys(boxSettingsKey)}
+					onDotfiles={() => setDotfilesKey(boxSettingsKey)}
+					onLock={() => lockBox(settingsBox)}
+					onConnection={() => {
+						setBoxSettingsKey(null);
+						void editBox(settingsBox);
+					}}
+				/>
+			);
+		}
+
+		// The project browser is a full-screen view-swap (NOT a nested modal: presenting
+		// a modal while the dropdown modal dismisses deadlocks iOS and freezes the app).
+		const browserConn = browserKey ? link.conn(browserKey) : undefined;
+		if (browserKey && browserConn) {
+			const extendable = cards
+				.filter(
+					(c): c is typeof c & { githubOwner: string; githubName: string } =>
+						Boolean(c.githubOwner && c.githubName) &&
+						!c.members.some((m) => m.alias === browserKey),
+				)
+				.map((c) => {
+					const fullName = `${c.githubOwner}/${c.githubName}`;
+					return {
+						name: c.name,
+						fullName,
+						cloneUrl: `https://github.com/${fullName}.git`,
+						onBoxes: c.members.map((m) => (m.alias ? labelOf(m.alias) : "Local")).join(" · "),
+					};
+				});
+			return (
+				<ProjectBrowser
+					conn={browserConn}
+					boxName={multi ? labelOf(browserKey) : undefined}
+					extendable={extendable}
+					onClose={() => setBrowserKey(null)}
+					onRegistered={(project) => {
+						setBrowserKey(null);
+						const card = unifyProjects([project], { [project.id]: browserKey })[0];
+						if (card) selectProject(card.key);
+						void refresh();
+					}}
+					onOpenTerminal={() => {
+						setBrowserKey(null);
+						setOpenTask(null);
+						setBoxTerminalKey(browserKey);
+					}}
+					onOpenGithub={() => setGithubKey(browserKey)}
+				/>
+			);
+		}
+
+		if (consentOpen) {
+			return <ConsentScreen onAgree={onAgreeConsent} onDemo={onDeclineConsent} />;
+		}
+
+		// Comes back after each step it opens: their screens draw over it, and the box
+		// terminal is the board's, so it steps aside while that is open.
+		if (finishKey && !boxTerminalKey) {
+			const reported = link.conn(finishKey)?.info.agents ?? [];
+			return (
+				<FinishSetupScreen
+					name={labelOf(finishKey)}
+					agents={reported.filter((a): a is InstallableAgent => Object.hasOwn(AGENT_INSTALLS, a))}
+					onSignIn={(command) => {
+						setBoxTerminalRun(command);
+						setView("board");
+						setBoxTerminalKey(finishKey);
+					}}
+					onTerminal={() => {
+						setView("board");
+						setBoxTerminalKey(finishKey);
+					}}
+					onDotfiles={() => setDotfilesKey(finishKey)}
+					onGithub={() => setGithubKey(finishKey)}
+					onAiKeys={() => openAiKeys(finishKey)}
+					onAddProject={() => setBrowserKey(finishKey)}
+					onDone={() => {
+						setFinishKey(null);
+						setView("board");
+					}}
+				/>
+			);
+		}
+
+		// A board to go back to: the saved boxes' (live, or as last seen), or the demo's.
+		const onBoard = demo.current || boxes.length > 0;
+		if (view === "connect") {
+			const leading =
+				onBoard && !landOnBoard.current ? (
+					<Pressable onPress={leaveConnect} hitSlop={8}>
+						<Text style={styles.backText}>‹ Board</Text>
+					</Pressable>
+				) : (
+					<LogoMark />
+				);
+			const making = boxCreation.creation;
+			if (connectScreen === "create") {
+				return (
+					<CreateBoxScreen
+						onVerify={() => void boxCreation.verify()}
+						creation={making}
+						onCreate={startCreation}
+						onReachAt={(host) => void boxCreation.reachAt(host)}
+						onDelete={() => void boxCreation.deleteServer()}
+						onStartOver={boxCreation.dismiss}
+						onBack={() => setConnectScreen(boxes.length > 0 && !making ? "choose" : "list")}
+						onConnectOver={(setup) => void addBoxOver(setup)}
+						onAddTailnet={(wake) => void addBoxTailnet(wake)}
+						onScan={openScanner}
+						scanner={null}
+					/>
+				);
+			}
+			if (connectScreen === "choose") {
+				return (
+					<GetStartedScreen
+						leading={
+							<Pressable
+								onPress={() => {
+									setError(null);
+									setConnectScreen("list");
+								}}
+								hitSlop={8}
+							>
+								<Text style={styles.backText}>‹ Boxes</Text>
+							</Pressable>
+						}
+						title="Add a box"
+						intro="Is this box already working in Ateam for Mac, or are you setting up a new one?"
+						onScan={openScanner}
+						onPasteLink={offerPairLink}
+						onPasteError={setError}
+						onCreate={() => setConnectScreen("create")}
+						creating={making && making.step !== "done" ? making.name : null}
+						onHaveBox={() => addBox("choose")}
+						onDemo={null}
+						error={error}
+						scanner={null}
+					/>
+				);
+			}
+			if (connectScreen === "list" && boxes.length === 0) {
+				return (
+					<GetStartedScreen
+						leading={leading}
+						onScan={openScanner}
+						onPasteLink={offerPairLink}
+						onPasteError={setError}
+						onCreate={() => setConnectScreen("create")}
+						creating={making && making.step !== "done" ? making.name : null}
+						onHaveBox={() => addBox("list")}
+						onDemo={() => void startDemo()}
+						error={error}
+						scanner={null}
+					/>
+				);
+			}
+			if (connectScreen === "list") {
+				return (
+					<BoxesScreen
+						leading={leading}
+						settingUp={
+							making?.serverId && making.step !== "done"
+								? { key: boxKey(making.box), onOpen: () => setConnectScreen("create") }
+								: null
+						}
+						boxes={boxes}
+						links={links}
+						leadKey={leadKey}
+						onCancel={(box) => link.cancel(boxKey(box))}
+						error={error}
+						connected={anyLive}
+						openKey={swipeOpenKey}
+						onSwipeOpen={setSwipeOpenKey}
+						onConnect={(box) => void openBox(box)}
+						onEdit={(box) => void editBox(box)}
+						onSetProvider={(box) =>
+							void editBox(box, "Pick the provider this box runs on and enter its name there.")
+						}
+						onRemove={onRemoveBox}
+						onLeadBox={shared ? undefined : onLeadBox}
+						onAdd={() => {
+							setError(null);
+							setConnectScreen("choose");
+						}}
+						onDemo={() => void startDemo()}
+						onPreview={(box) => {
+							setPreviewKey(boxKey(box));
+							setPreviewOpen(true);
+							setView("board");
+						}}
+						onBoxTerminal={(box) => {
+							setView("board");
+							setOpenTask(null);
+							setBoxTerminalKey(boxKey(box));
+						}}
+						onSettings={(box) => {
+							setSwipeOpenKey(null);
+							setBoxSettingsKey(boxKey(box));
+						}}
+						onPair={(box, code) => pairBox(box, code)}
+						onScan={openScanner}
+						scanner={null}
+					/>
+				);
+			}
+			return (
+				<ConnectionScreen
+					sshForm={sshForm}
+					sshSetup={formSetup}
+					onSSHChange={(value) => {
+						if (value.enabled !== sshForm.enabled) setPort(value.enabled ? "22" : "8787");
+						setSSHForm(value);
+					}}
+					host={host}
+					port={port}
+					setHost={(h) => {
+						setInlinePairBox(null);
+						setHost(h);
+					}}
+					setPort={setPort}
+					onConnect={() => void onConnect()}
+					onBackToList={() => {
+						setInlinePairBox(null);
+						setEditingKey(null);
+						setError(null);
+						setConnectScreen(formReturnTo);
+					}}
+					backLabel={formReturnTo === "list" && boxes.length > 0 ? "‹ Boxes" : "‹ Back"}
+					canDisconnect={anyLive && boxes.length === 0}
+					editing={editingKey !== null}
+					onDisconnect={onLeaveDemo}
 					onDemo={() => void startDemo()}
+					connecting={formBusy}
+					connected={anyLive}
 					error={error}
-					scanner={scanner}
-				/>
-			);
-		}
-		if (connectScreen === "list") {
-			return (
-				<BoxesScreen
-					leading={leading}
-					settingUp={
-						making?.serverId && making.step !== "done"
-							? { key: boxKey(making.box), onOpen: () => setConnectScreen("create") }
+					providerId={providerId}
+					onPickProvider={(id) => void onPickProvider(id)}
+					boxValues={boxValues}
+					setBoxValue={setBoxValue}
+					accountSaved={accountSaved}
+					onSaveAccount={onSaveAccount}
+					onRemoveAccount={(def) => void onRemoveAccount(def)}
+					waking={waking}
+					notice={formNotice}
+					alwaysOn={formAlwaysOn}
+					onAlwaysOn={(on) => {
+						setFormAlwaysOn(on);
+						setFormAlwaysOnPicked(true);
+					}}
+					onScan={editingKey === null ? openScanner : null}
+					pairingBox={inlinePairBox}
+					onPairInline={
+						inlinePairBox
+							? async (code) => {
+									const key = boxKey(inlinePairBox);
+									await pairBox(inlinePairBox, code, true);
+									setInlinePairBox(null);
+									setEditingKey(null);
+									setConnectScreen("list");
+									landOnBoxes([key], { offerFinish: true });
+								}
 							: null
 					}
-					boxes={boxes}
-					links={links}
-					leadKey={leadKey}
-					onCancel={(box) => link.cancel(boxKey(box))}
-					error={error}
-					connected={anyLive}
-					openKey={swipeOpenKey}
-					onSwipeOpen={setSwipeOpenKey}
-					onConnect={(box) => void openBox(box)}
-					onEdit={(box) => void editBox(box)}
-					onSetProvider={(box) =>
-						void editBox(box, "Pick the provider this box runs on and enter its name there.")
-					}
-					onRemove={onRemoveBox}
-					onLeadBox={shared ? undefined : onLeadBox}
-					onAdd={() => {
-						setError(null);
-						setConnectScreen("choose");
-					}}
-					onDemo={() => void startDemo()}
-					onPreview={(box) => {
-						setPreviewKey(boxKey(box));
-						setPreviewOpen(true);
-						setView("board");
-					}}
-					onBoxTerminal={(box) => {
-						setView("board");
-						setOpenTask(null);
-						setBoxTerminalKey(boxKey(box));
-					}}
-					onSettings={(box) => {
-						setSwipeOpenKey(null);
-						setBoxSettingsKey(boxKey(box));
-					}}
-					onPair={(box, code) => pairBox(box, code)}
-					onScan={openScanner}
-					scanner={scanner}
+					scanner={null}
 				/>
 			);
 		}
-		return (
-			<ConnectionScreen
-				sshForm={sshForm}
-				sshSetup={formSetup}
-				onSSHChange={(value) => {
-					if (value.enabled !== sshForm.enabled) setPort(value.enabled ? "22" : "8787");
-					setSSHForm(value);
-				}}
-				host={host}
-				port={port}
-				setHost={(h) => {
-					setInlinePairBox(null);
-					setHost(h);
-				}}
-				setPort={setPort}
-				onConnect={() => void onConnect()}
-				onBackToList={() => {
-					setInlinePairBox(null);
-					setEditingKey(null);
-					setError(null);
-					setConnectScreen(formReturnTo);
-				}}
-				backLabel={formReturnTo === "list" && boxes.length > 0 ? "‹ Boxes" : "‹ Back"}
-				canDisconnect={anyLive && boxes.length === 0}
-				editing={editingKey !== null}
-				onDisconnect={onLeaveDemo}
-				onDemo={() => void startDemo()}
-				connecting={formBusy}
-				connected={anyLive}
-				error={error}
-				providerId={providerId}
-				onPickProvider={(id) => void onPickProvider(id)}
-				boxValues={boxValues}
-				setBoxValue={setBoxValue}
-				accountSaved={accountSaved}
-				onSaveAccount={onSaveAccount}
-				onRemoveAccount={(def) => void onRemoveAccount(def)}
-				waking={waking}
-				notice={formNotice}
-				alwaysOn={formAlwaysOn}
-				onAlwaysOn={(on) => {
-					setFormAlwaysOn(on);
-					setFormAlwaysOnPicked(true);
-				}}
-				onScan={editingKey === null ? openScanner : null}
-				pairingBox={inlinePairBox}
-				onPairInline={
-					inlinePairBox
-						? async (code) => {
-								const key = boxKey(inlinePairBox);
-								await pairBox(inlinePairBox, code, true);
-								setInlinePairBox(null);
-								setEditingKey(null);
-								setConnectScreen("list");
-								landOnBoxes([key], { offerFinish: true });
-							}
-						: null
-				}
-				scanner={scanner}
-			/>
-		);
-	}
 
-	// The first live box on another Ateam than this app, whose banner isn't dismissed.
-	// An older box always says so (Update box fixes it). A newer one only when it can't
-	// serve this app (below its MIN_CLIENT_PROTOCOL floor): above the floor the app
-	// works on without the newer features, so an ordinary engine release never asks for
-	// an Ateam Go that isn't on the App Store yet.
-	const skewKey =
-		[...boxes.map(boxKey), ...(demo.current ? [DEMO] : [])].find((k) => {
-			const l = links[k];
-			if (l?.state !== "live" || l.version === null || skewDismissed[k] === l.version) {
-				return false;
-			}
-			if (l.version < PROTOCOL_VERSION) return true;
-			return clientBelowFloor(PROTOCOL_VERSION, {
-				protocolVersion: l.version,
-				...(l.minClient !== null ? { minClient: l.minClient } : {}),
-			});
-		}) ?? null;
-	const skewVersion = skewKey ? links[skewKey]?.version : null;
-	const notice =
-		skewKey && skewVersion != null
-			? {
-					label: multi ? labelOf(skewKey) : null,
-					version: skewVersion,
-					atLatest: atLatest[skewKey] ?? false,
-					updating: updatingKey === skewKey,
-					error: updateError?.key === skewKey ? updateError.message : null,
-					onUpdate: () => void updateBox(skewKey),
-					onDismiss: () => {
-						setSkewDismissed((cur) => ({ ...cur, [skewKey]: skewVersion }));
-						void saveDismissedSkew(boxByKey(skewKey)?.host ?? "", skewVersion);
-					},
+		// The first live box on another Ateam than this app, whose banner isn't dismissed.
+		// An older box always says so (Update box fixes it). A newer one only when it can't
+		// serve this app (below its MIN_CLIENT_PROTOCOL floor): above the floor the app
+		// works on without the newer features, so an ordinary engine release never asks for
+		// an Ateam Go that isn't on the App Store yet.
+		const skewKey =
+			[...boxes.map(boxKey), ...(demo.current ? [DEMO] : [])].find((k) => {
+				const l = links[k];
+				if (l?.state !== "live" || l.version === null || skewDismissed[k] === l.version) {
+					return false;
 				}
-			: null;
-
-	const openLink = linkOf(openOwner);
-	const termLink = linkOf(boxTerminalKey);
-	const leadLink = linkOf(leadKey);
-	return (
-		<>
-			<Shell
-				taskPreferences={taskPreferences}
-				sidebarCollapsed={sidebarCollapsed === true}
-				onToggleSidebar={() => {
-					const next = !sidebarCollapsed;
-					setSidebarCollapsed(next);
-					void saveSidebarCollapsed(next);
-				}}
-				connColor={
-					demo.current
-						? C.amber
-						: health === "up"
-							? C.green
-							: health === "partial"
-								? C.amber
-								: C.faint
-				}
-				connLabel={demo.current ? "Demo" : health === "down" ? "Offline" : null}
-				projects={projectRows}
-				selectedKey={selectedKey}
-				allProjects={scopeAll}
-				onSelectProject={selectProject}
-				onSelectAllProjects={selectAllProjects}
-				onTargetProject={targetProject}
-				agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
-				effortProjectId={
-					runOnMember && boxSupports("agentEffort", linkOf(runOnKey).version ?? 0)
-						? runOnMember.projectId
-						: undefined
-				}
-				tasks={tasks}
-				shown={shown}
-				placeOf={placeOf}
-				loading={loading}
-				creating={creating}
-				onNewTask={() => setNewTaskSeq((n) => n + 1)}
-				newTaskSeq={newTaskSeq}
-				onTaskGone={dropTask}
-				launchEffortNotice={
-					startedTask?.fallback && startedTask.task.id === openTask?.id
-						? `Effort: ${startedTask.fallback}`
-						: undefined
-				}
-				snack={
-					startedTask
-						? `Started ${startedTask.task.name}${startedTask.fallback ? ` · Effort: ${startedTask.fallback}` : ""}`
-						: leadSent
-							? "Sent to the Lead"
-							: asked
-				}
-				onOpenSnack={() => {
-					// The list copy has the launch's newer status, if it has arrived.
-					if (startedTask)
-						setOpenTask(tasks.find((t) => t.id === startedTask.task.id) ?? startedTask.task);
-					else if (leadSent || asked) setLeadOpen(true);
-					setStartedTask(null);
-					setLeadSent(false);
-					setAsked(null);
-				}}
-				onDismissSnack={() => {
-					setStartedTask(null);
-					setLeadSent(false);
-					setAsked(null);
-				}}
-				composerLead={shared?.readOnly ? undefined : (leadClient ?? undefined)}
-				onLeadSent={(open) => {
-					if (!open) return setLeadSent(true);
-					// The chat streams the answer; it covers the tabs, so close what covers it.
-					setOpenTask(null);
-					setBoxTerminalKey(null);
-					setLeadOpen(true);
-				}}
-				runOn={runOn}
-				onOpenConnection={() => {
-					setView("connect");
-					setConnectScreen("list");
-				}}
-				onOpenTask={setOpenTask}
-				onCreate={onCreate}
-				onAddProject={onAddProject}
-				notice={notice}
-				api={board}
-				apiForTask={(taskId) => {
-					const owner = fleet.ownerOf(taskId);
-					return owner ? (link.conn(owner)?.api ?? null) : null;
-				}}
-				tab={tab}
-				onTab={setTab}
-				loops={loops.filter((l) => l.projectId !== null && memberIds.has(l.projectId))}
-				onNewLoop={() => setLoopForm({ editing: null })}
-				onEditLoop={(l) => setLoopForm({ editing: l })}
-				onLoopsChanged={() => void refreshLoops()}
-				openTask={openTask}
-				openTaskView={{
-					// A task no read has placed yet goes through the board, which routes it.
-					api: openOwner ? (link.conn(openOwner)?.api ?? null) : board,
-					gen: openLink.gen,
-					status: activeLabel(openLink.steps),
-					wakeError: openLink.wakeError,
-					// Every box is named here, the Lead's too: an open task has no
-					// neighbours to tell it apart from.
-					box: multi && openOwner ? labelOf(openOwner) : null,
-				}}
-				openTaskFocus={openTaskFocus}
-				onCloseTask={() => {
-					setOpenTask(null);
-					setOpenTaskFocus(false);
-				}}
-				onExpandTask={(t) => {
-					setOpenTaskFocus(true);
-					setOpenTask(t);
-				}}
-				boxTerminal={
-					boxTerminalKey
-						? {
-								title: multi ? `${labelOf(boxTerminalKey)} terminal` : "Box terminal",
-								api: link.conn(boxTerminalKey)?.api ?? null,
-								gen: termLink.gen,
-								status: activeLabel(termLink.steps),
-								wakeError: termLink.wakeError,
-								onUpdateBox: () => void updateBox(boxTerminalKey),
-								updating: updatingKey === boxTerminalKey,
-								updateError: updateError?.key === boxTerminalKey ? updateError.message : null,
-								boxAtLatest: atLatest[boxTerminalKey] ?? false,
-								run: boxTerminalRun,
-								onRan: () => setBoxTerminalRun(null),
-							}
-						: null
-				}
-				onCloseBoxTerminal={() => setBoxTerminalKey(null)}
-				lead={leadClient}
-				leadLabel={shared?.label ?? (multi && leadKey ? labelOf(leadKey) : null)}
-				leadNotice={shared?.notice}
-				mainChat={mainChat}
-				leadReadOnly={shared?.readOnly}
-				historyVersion={shared?.historyVersion}
-				leadHistoryToggle={
-					viewingHistory || history
-						? {
-								label: viewingHistory ? "Back to fallback chat" : "View main conversation",
-								run: () => setViewHistory(viewingHistory ? null : history!.pairId),
-							}
-						: undefined
-				}
-				leadControl={
-					control && {
-						label: control.label,
-						run: async () => {
-							const conn = link.conn(control.key);
-							if (!conn) throw new Error("Reconnect the fallback to switch the Lead.");
-							await withTimeout(
-								conn.rpc.call(LEAD_ROLE.control, [control.pairId, control.target]),
-								5_000,
-								"the fallback",
-							);
+				if (l.version < PROTOCOL_VERSION) return true;
+				return clientBelowFloor(PROTOCOL_VERSION, {
+					protocolVersion: l.version,
+					...(l.minClient !== null ? { minClient: l.minClient } : {}),
+				});
+			}) ?? null;
+		const skewVersion = skewKey ? links[skewKey]?.version : null;
+		const notice =
+			skewKey && skewVersion != null
+				? {
+						label: multi ? labelOf(skewKey) : null,
+						version: skewVersion,
+						atLatest: atLatest[skewKey] ?? false,
+						updating: updatingKey === skewKey,
+						error: updateError?.key === skewKey ? updateError.message : null,
+						onUpdate: () => void updateBox(skewKey),
+						onDismiss: () => {
+							setSkewDismissed((cur) => ({ ...cur, [skewKey]: skewVersion }));
+							void saveDismissedSkew(boxByKey(skewKey)?.host ?? "", skewVersion);
 						},
 					}
-				}
-				leadChatKey={chatKey}
-				leadView={
-					leadOpen && leadKey && !leadConn
-						? {
-								title: multi ? `Lead on ${labelOf(leadKey)}` : "Lead",
-								api: null,
-								gen: leadLink.gen,
-								status: activeLabel(leadLink.steps),
-								wakeError: leadLink.wakeError,
-							}
-						: null
-				}
-				boxVersion={leadVersion}
-				leadOpen={leadOpen}
-				onLead={setLeadOpen}
-				leadBadge={leadBadge}
-				onUpdateLeadBox={() => {
-					if (leadKey) void updateBox(leadKey);
-				}}
-				updatingLeadBox={leadKey !== null && updatingKey === leadKey}
-				// The call's session is opened with the Lead box's own key (lead:callStart).
-				// A box too old to say (no `openAi` status) is left to the call to explain.
-				callKeyMissing={
-					leadConn && !demo.current
-						? async () => {
-								const keys = await leadConn.api.credentials.get();
-								return keys.openAi !== undefined && !keys.openAi.set;
-							}
-						: undefined
-				}
-				onAddCallKey={leadKey && !demo.current ? () => openAiKeys(leadKey) : undefined}
-				onStartProposal={(item) => {
-					if (!leadKey) return;
-					if (item.proposal.kind === "task") return setProposalSheet({ ...item, source: leadKey });
-					const p = item.proposal;
-					setLoopForm({
-						editing: null,
-						proposal: {
-							id: item.id,
-							source: leadKey,
-							projectId: item.projectId,
-							draft: {
-								name: p.name,
-								prompt: p.prompt,
-								agentId: p.agentId,
-								followUp: p.followUp,
-								everyMinutes: p.everyMinutes,
-								dailyAt: p.dailyAt,
-								yolo: p.yolo,
-							},
-						},
-					});
-				}}
-			/>
-			{proposalSheet && (
-				<ProposalSheet
-					preferences={taskPreferences}
-					item={proposalSheet}
-					api={board}
-					agents={agentsByBox[proposalSheet.source] ?? []}
-					onClose={() => setProposalSheet(null)}
-					onStart={async (input) => {
-						const c = link.conn(proposalSheet.source);
-						if (!c) throw new Error("Reconnect the box that proposed this task.");
-						const agentId = agentsByBox[proposalSheet.source]?.length
-							? input.agentId
-							: taskAgentOnBox(input.agentId, c.info.agents);
-						// The proposal is the Lead box's, and so is its project: the board routes there.
-						const task = await board.tasks.create({
-							projectId: input.projectId,
-							name: input.name,
-							agentId,
-						});
-						const started = await board.pty.spawnAgent({
-							taskId: task.id,
-							agentId,
-							effort: input.effort,
-							yolo: input.yolo,
-							prompt: input.prompt,
-							...(input.files.length ? { files: input.files } : {}),
-						});
-						if (input.effort && input.effort !== started.effort) {
-							setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
-						}
-						void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
-						setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
-						setProposalSheet(null);
-						const card = cards.find((k) => k.members.some((m) => m.projectId === input.projectId));
-						if (card) selectProject(card.key);
-						// The task's terminal covers the chat; closing it comes back to the Lead.
-						setOpenTask(task);
+				: null;
+
+		const openLink = linkOf(openOwner);
+		const termLink = linkOf(boxTerminalKey);
+		const leadLink = linkOf(leadKey);
+		return (
+			<>
+				<Shell
+					taskPreferences={taskPreferences}
+					sidebarCollapsed={sidebarCollapsed === true}
+					onToggleSidebar={() => {
+						const next = !sidebarCollapsed;
+						setSidebarCollapsed(next);
+						void saveSidebarCollapsed(next);
 					}}
-				/>
-			)}
-			{loopForm && (
-				<LoopForm
-					api={board}
+					connColor={
+						demo.current
+							? C.amber
+							: health === "up"
+								? C.green
+								: health === "partial"
+									? C.amber
+									: C.faint
+					}
+					connLabel={demo.current ? "Demo" : health === "down" ? "Offline" : null}
+					projects={projectRows}
+					selectedKey={selectedKey}
+					allProjects={scopeAll}
+					onSelectProject={selectProject}
+					onSelectAllProjects={selectAllProjects}
+					onTargetProject={targetProject}
 					agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
-					projectId={loopForm.proposal?.projectId ?? runOnMember?.projectId ?? null}
-					projectPicker={
-						scopeAll && projectRows.length > 1
-							? { options: projectRows, value: selectedKey, onChange: targetProject }
+					effortProjectId={
+						runOnMember && boxSupports("agentEffort", linkOf(runOnKey).version ?? 0)
+							? runOnMember.projectId
 							: undefined
 					}
-					boxProtocol={
-						linkOf(
-							loopForm.proposal
-								? loopForm.proposal.source
-								: loopForm.editing
-									? fleet.ownerOf(loopForm.editing.id)
-									: runOnKey,
-						).version ?? PROTOCOL_VERSION
+					tasks={tasks}
+					shown={shown}
+					placeOf={placeOf}
+					loading={loading}
+					creating={creating}
+					onNewTask={() => setNewTaskSeq((n) => n + 1)}
+					newTaskSeq={newTaskSeq}
+					onTaskGone={dropTask}
+					launchEffortNotice={
+						startedTask?.fallback && startedTask.task.id === openTask?.id
+							? `Effort: ${startedTask.fallback}`
+							: undefined
 					}
-					editing={loopForm.editing}
-					draft={loopForm.proposal?.draft}
-					onClose={() => setLoopForm(null)}
-					onSaved={() => {
-						const from = loopForm.proposal;
-						if (from)
-							void link
-								.conn(from.source)
-								?.lead.proposalCreated(from.id)
-								.catch(() => {});
-						setLoopForm(null);
-						void refreshLoops();
+					snack={
+						startedTask
+							? `Started ${startedTask.task.name}${startedTask.fallback ? ` · Effort: ${startedTask.fallback}` : ""}`
+							: leadSent
+								? "Sent to the Lead"
+								: asked
+					}
+					onOpenSnack={() => {
+						// The list copy has the launch's newer status, if it has arrived.
+						if (startedTask)
+							setOpenTask(tasks.find((t) => t.id === startedTask.task.id) ?? startedTask.task);
+						else if (leadSent || asked) setLeadOpen(true);
+						setStartedTask(null);
+						setLeadSent(false);
+						setAsked(null);
+					}}
+					onDismissSnack={() => {
+						setStartedTask(null);
+						setLeadSent(false);
+						setAsked(null);
+					}}
+					composerLead={shared?.readOnly ? undefined : (leadClient ?? undefined)}
+					onLeadSent={(open) => {
+						if (!open) return setLeadSent(true);
+						// The chat streams the answer; it covers the tabs, so close what covers it.
+						setOpenTask(null);
+						setBoxTerminalKey(null);
+						setLeadOpen(true);
+					}}
+					runOn={runOn}
+					onOpenConnection={() => {
+						setView("connect");
+						setConnectScreen("list");
+					}}
+					onOpenTask={setOpenTask}
+					onCreate={onCreate}
+					onAddProject={onAddProject}
+					notice={notice}
+					api={board}
+					apiForTask={(taskId) => {
+						const owner = fleet.ownerOf(taskId);
+						return owner ? (link.conn(owner)?.api ?? null) : null;
+					}}
+					tab={tab}
+					onTab={setTab}
+					loops={loops.filter((l) => l.projectId !== null && memberIds.has(l.projectId))}
+					onNewLoop={() => setLoopForm({ editing: null })}
+					onEditLoop={(l) => setLoopForm({ editing: l })}
+					onLoopsChanged={() => void refreshLoops()}
+					openTask={openTask}
+					openTaskView={{
+						// A task no read has placed yet goes through the board, which routes it.
+						api: openOwner ? (link.conn(openOwner)?.api ?? null) : board,
+						gen: openLink.gen,
+						status: activeLabel(openLink.steps),
+						wakeError: openLink.wakeError,
+						// Every box is named here, the Lead's too: an open task has no
+						// neighbours to tell it apart from.
+						box: multi && openOwner ? labelOf(openOwner) : null,
+					}}
+					openTaskFocus={openTaskFocus}
+					onCloseTask={() => {
+						setOpenTask(null);
+						setOpenTaskFocus(false);
+					}}
+					onExpandTask={(t) => {
+						setOpenTaskFocus(true);
+						setOpenTask(t);
+					}}
+					boxTerminal={
+						boxTerminalKey
+							? {
+									title: multi ? `${labelOf(boxTerminalKey)} terminal` : "Box terminal",
+									api: link.conn(boxTerminalKey)?.api ?? null,
+									gen: termLink.gen,
+									status: activeLabel(termLink.steps),
+									wakeError: termLink.wakeError,
+									onUpdateBox: () => void updateBox(boxTerminalKey),
+									updating: updatingKey === boxTerminalKey,
+									updateError: updateError?.key === boxTerminalKey ? updateError.message : null,
+									boxAtLatest: atLatest[boxTerminalKey] ?? false,
+									run: boxTerminalRun,
+									onRan: () => setBoxTerminalRun(null),
+								}
+							: null
+					}
+					onCloseBoxTerminal={() => setBoxTerminalKey(null)}
+					lead={leadClient}
+					leadLabel={shared?.label ?? (multi && leadKey ? labelOf(leadKey) : null)}
+					leadNotice={shared?.notice}
+					mainChat={mainChat}
+					leadReadOnly={shared?.readOnly}
+					historyVersion={shared?.historyVersion}
+					leadHistoryToggle={
+						viewingHistory || history
+							? {
+									label: viewingHistory ? "Back to fallback chat" : "View main conversation",
+									run: () => setViewHistory(viewingHistory ? null : history!.pairId),
+								}
+							: undefined
+					}
+					leadControl={
+						control && {
+							label: control.label,
+							run: async () => {
+								const conn = link.conn(control.key);
+								if (!conn) throw new Error("Reconnect the fallback to switch the Lead.");
+								await withTimeout(
+									conn.rpc.call(LEAD_ROLE.control, [control.pairId, control.target]),
+									5_000,
+									"the fallback",
+								);
+							},
+						}
+					}
+					leadChatKey={chatKey}
+					leadView={
+						leadOpen && leadKey && !leadConn
+							? {
+									title: multi ? `Lead on ${labelOf(leadKey)}` : "Lead",
+									api: null,
+									gen: leadLink.gen,
+									status: activeLabel(leadLink.steps),
+									wakeError: leadLink.wakeError,
+								}
+							: null
+					}
+					boxVersion={leadVersion}
+					leadOpen={leadOpen}
+					onLead={setLeadOpen}
+					leadBadge={leadBadge}
+					onUpdateLeadBox={() => {
+						if (leadKey) void updateBox(leadKey);
+					}}
+					updatingLeadBox={leadKey !== null && updatingKey === leadKey}
+					// The call's session is opened with the Lead box's own key (lead:callStart).
+					// A box too old to say (no `openAi` status) is left to the call to explain.
+					callKeyMissing={
+						leadConn && !demo.current
+							? async () => {
+									const keys = await leadConn.api.credentials.get();
+									return keys.openAi !== undefined && !keys.openAi.set;
+								}
+							: undefined
+					}
+					onAddCallKey={leadKey && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onStartProposal={(item) => {
+						if (!leadKey) return;
+						if (item.proposal.kind === "task")
+							return setProposalSheet({ ...item, source: leadKey });
+						const p = item.proposal;
+						setLoopForm({
+							editing: null,
+							proposal: {
+								id: item.id,
+								source: leadKey,
+								projectId: item.projectId,
+								draft: {
+									name: p.name,
+									prompt: p.prompt,
+									agentId: p.agentId,
+									followUp: p.followUp,
+									everyMinutes: p.everyMinutes,
+									dailyAt: p.dailyAt,
+									yolo: p.yolo,
+								},
+							},
+						});
 					}}
 				/>
-			)}
-			{sshPreview && (
-				<SSHPreview
-					connection={link.conn(sshPreview.key)}
-					port={sshPreview.port}
-					onClose={() => setSSHPreview(null)}
+				{proposalSheet && (
+					<ProposalSheet
+						preferences={taskPreferences}
+						item={proposalSheet}
+						api={board}
+						agents={agentsByBox[proposalSheet.source] ?? []}
+						onClose={() => setProposalSheet(null)}
+						onStart={async (input) => {
+							const c = link.conn(proposalSheet.source);
+							if (!c) throw new Error("Reconnect the box that proposed this task.");
+							const agentId = agentsByBox[proposalSheet.source]?.length
+								? input.agentId
+								: taskAgentOnBox(input.agentId, c.info.agents);
+							// The proposal is the Lead box's, and so is its project: the board routes there.
+							const task = await board.tasks.create({
+								projectId: input.projectId,
+								name: input.name,
+								agentId,
+							});
+							const started = await board.pty.spawnAgent({
+								taskId: task.id,
+								agentId,
+								effort: input.effort,
+								yolo: input.yolo,
+								prompt: input.prompt,
+								...(input.files.length ? { files: input.files } : {}),
+							});
+							if (input.effort && input.effort !== started.effort) {
+								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
+							}
+							void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+							setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
+							setProposalSheet(null);
+							const card = cards.find((k) =>
+								k.members.some((m) => m.projectId === input.projectId),
+							);
+							if (card) selectProject(card.key);
+							// The task's terminal covers the chat; closing it comes back to the Lead.
+							setOpenTask(task);
+						}}
+					/>
+				)}
+				{loopForm && (
+					<LoopForm
+						api={board}
+						agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
+						projectId={loopForm.proposal?.projectId ?? runOnMember?.projectId ?? null}
+						projectPicker={
+							scopeAll && projectRows.length > 1
+								? { options: projectRows, value: selectedKey, onChange: targetProject }
+								: undefined
+						}
+						boxProtocol={
+							linkOf(
+								loopForm.proposal
+									? loopForm.proposal.source
+									: loopForm.editing
+										? fleet.ownerOf(loopForm.editing.id)
+										: runOnKey,
+							).version ?? PROTOCOL_VERSION
+						}
+						editing={loopForm.editing}
+						draft={loopForm.proposal?.draft}
+						onClose={() => setLoopForm(null)}
+						onSaved={() => {
+							const from = loopForm.proposal;
+							if (from)
+								void link
+									.conn(from.source)
+									?.lead.proposalCreated(from.id)
+									.catch(() => {});
+							setLoopForm(null);
+							void refreshLoops();
+						}}
+					/>
+				)}
+				{sshPreview && (
+					<SSHPreview
+						connection={link.conn(sshPreview.key)}
+						port={sshPreview.port}
+						onClose={() => setSSHPreview(null)}
+					/>
+				)}
+				<PreviewModal
+					ssh={Boolean(boxByKey(previewKey ?? runOnKey ?? link.liveKeys()[0] ?? "")?.ssh)}
+					visible={previewOpen}
+					host={(() => {
+						const key = previewKey ?? runOnKey ?? link.liveKeys()[0] ?? null;
+						return key ? (boxByKey(key)?.host ?? null) : null;
+					})()}
+					port={previewPort}
+					setPort={setPreviewPort}
+					onOpen={openPreview}
+					onClose={() => setPreviewOpen(false)}
 				/>
-			)}
-			<PreviewModal
-				ssh={Boolean(boxByKey(previewKey ?? runOnKey ?? link.liveKeys()[0] ?? "")?.ssh)}
-				visible={previewOpen}
-				host={(() => {
-					const key = previewKey ?? runOnKey ?? link.liveKeys()[0] ?? null;
-					return key ? (boxByKey(key)?.host ?? null) : null;
-				})()}
-				port={previewPort}
-				setPort={setPreviewPort}
-				onOpen={openPreview}
-				onClose={() => setPreviewOpen(false)}
-			/>
+			</>
+		);
+	})();
+
+	return (
+		<>
+			{screen}
 			{scanner}
+			{pairSheet}
 			<AttachmentSheetHost />
 		</>
 	);

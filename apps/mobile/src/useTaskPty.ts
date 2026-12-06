@@ -9,7 +9,10 @@ import { resolveTaskPty, resolveTaskShell } from "./resolve-task-pty";
 export type PtyStatus = "connecting" | "live" | "error" | "none";
 
 export interface TaskPty {
+	/** Active PTY id accepting input, or null while disconnected or switching sessions. */
 	terminalId: string | null;
+	/** True once a terminal has opened, so SwiftTermView stays mounted behind blur/switch. */
+	mounted: boolean;
 	status: PtyStatus;
 	/** Progress or error text for the status line. */
 	detail: string;
@@ -76,6 +79,7 @@ export function usePty({
 	resizePty: boolean;
 }): TaskPty {
 	const [terminalId, setTerminalId] = useState<string | null>(null);
+	const [mounted, setMounted] = useState(false);
 	const [status, setStatus] = useState<PtyStatus>("connecting");
 	const [detail, setDetail] = useState("resolving session…");
 
@@ -130,8 +134,9 @@ export function usePty({
 		applied.current = false;
 		lastSeq.current = -1;
 		snapped.current = false;
-		// While the box is away (`api === null`), keep `terminalId` so the native view stays
-		// mounted with its last rendered output behind the frosted blur overlay.
+		// Always clear the active I/O target while disconnected or switching sessions so
+		// input/resize can never go to a previous session; `mounted` keeps the last frame painted.
+		setTerminalId(null);
 		if (!api) {
 			setStatus("connecting");
 			setDetail("reconnecting to box…");
@@ -163,6 +168,7 @@ export function usePty({
 				if (cancelled) return;
 				if (!id) {
 					setTerminalId(null);
+					setMounted(false);
 					setStatus("none");
 					setDetail("no saved session");
 					return;
@@ -182,6 +188,7 @@ export function usePty({
 				offExit = api.pty.onExit((e) => {
 					if (e.terminalId === id) setDetail(`session exited (code ${e.exitCode})`);
 				});
+				setMounted(true);
 				setTerminalId(id);
 				setStatus("live");
 				// If the view is already mounted & sized (reconnecting after a drop or toggling
@@ -223,5 +230,5 @@ export function usePty({
 		[api, terminalId],
 	);
 
-	return { terminalId, status, detail, lastSize, onSizeChange, write };
+	return { terminalId, mounted, status, detail, lastSize, onSizeChange, write };
 }

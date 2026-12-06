@@ -195,7 +195,9 @@ export function NativeTerminal({
 
 	const feed = useCallback((data: string) => termRef.current?.feed(data), []);
 	const pty = usePty({ api, open, feed, resizePty: true });
-	const { terminalId, status, lastSize, onSizeChange } = pty;
+	const { terminalId, mounted, status, lastSize, onSizeChange } = pty;
+	const showTerminal = mounted && (disconnected || status !== "error");
+	const ioDisabled = disconnected || !terminalId;
 	const [detail, setDetail] = useState<string | null>(null);
 	const shownDetail = detail ?? pty.detail;
 
@@ -284,7 +286,7 @@ export function NativeTerminal({
 					onExpanded={setBrowserOpen}
 				/>
 			)}
-			{terminalId ? (
+			{showTerminal ? (
 				<>
 					<View style={styles.termWrap}>
 						<SwiftTermView
@@ -312,6 +314,7 @@ export function NativeTerminal({
 					</View>
 					<KeyBar
 						keyboardUp={keyboardUp}
+						disabled={ioDisabled}
 						onKey={send}
 						leading={
 							<>
@@ -325,9 +328,9 @@ export function NativeTerminal({
 									{backIcon ?? <Feather name="home" size={16} color={C.ink} />}
 								</Pressable>
 								<Pressable
-									style={[keyStyles.key, disconnected && keyStyles.keyDisabled]}
+									style={[keyStyles.key, ioDisabled && keyStyles.keyDisabled]}
 									onPress={attachFiles}
-									disabled={attaching || disconnected}
+									disabled={attaching || ioDisabled}
 									hitSlop={4}
 									accessibilityRole="button"
 									accessibilityLabel="Attach photos or files"

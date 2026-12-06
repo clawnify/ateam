@@ -59,6 +59,7 @@ export function PhonePairingPage({
 	const [busy, setBusy] = useState(false);
 	const [copied, setCopied] = useState<"link" | "code" | null>(null);
 	const [paired, setPaired] = useState(false);
+	const [pairedCount, setPairedCount] = useState(0);
 	const [now, setNow] = useState(Date.now());
 	// Baseline paired device counts per locked box in the current invite, to detect redemption.
 	const baseline = useRef<Map<string, number>>(new Map());
@@ -68,6 +69,13 @@ export function PhonePairingPage({
 
 	const make = useCallback(async (aliases: string[]) => {
 		const seq = ++requestSeq.current;
+		// Invalidate the previous invite immediately so an excluded box's QR/link cannot
+		// stay visible while the new invite loads or if the request fails.
+		setPairing(null);
+		setQr(null);
+		setPaired(false);
+		setPairedCount(0);
+		baseline.current = new Map();
 		if (aliases.length === 0) {
 			setPairing({ link: null, expiresAt: null, boxes: [] });
 			setError(null);
@@ -76,7 +84,6 @@ export function PhonePairingPage({
 		}
 		setBusy(true);
 		setError(null);
-		setPaired(false);
 		try {
 			const next = await window.ateamHost.phonePairing(aliases);
 			if (seq !== requestSeq.current) return;
@@ -148,7 +155,10 @@ export function PhonePairingPage({
 					}
 				}),
 			).then((hits) => {
-				if (!cancelled && hits.some(Boolean)) setPaired(true);
+				if (cancelled) return;
+				const done = hits.filter(Boolean).length;
+				setPairedCount(done);
+				if (done === locked.length) setPaired(true);
 			});
 		}, 2500);
 		return () => {
@@ -218,9 +228,11 @@ export function PhonePairingPage({
 							) : null}
 						</div>
 						<div className="gh-access-muted">
-							{pairing.expiresAt
-								? "One-time codes inside this link work for 10 minutes."
-								: "Open boxes only, so this link does not expire."}
+							{pairedCount > 0 && pairing.boxes.filter((b) => b.state === "locked").length > 1
+								? `${pairedCount} of ${pairing.boxes.filter((b) => b.state === "locked").length} paired…`
+								: pairing.expiresAt
+									? "One-time codes inside this link work for 10 minutes."
+									: "Open boxes only, so this link does not expire."}
 						</div>
 					</div>
 				</div>

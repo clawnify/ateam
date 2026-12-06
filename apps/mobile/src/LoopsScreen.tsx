@@ -272,7 +272,15 @@ export function LoopForm({
 	const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const current = pickable.find((a) => a.id === agentId) ?? pickable[0];
+	const current =
+		pickable.find((a) => a.id === agentId && a.available) ??
+		pickable.find((a) => a.available) ??
+		pickable[0];
+	// Revalidate the chosen agent when switching the target project onto another box.
+	useEffect(() => {
+		if (editing) return;
+		if (current && current.id !== agentId) setAgentId(current.id);
+	}, [editing, current, agentId]);
 	const showProjectPicker = !editing && !from && projectPicker && projectPicker.options.length > 1;
 	const currentProject = showProjectPicker
 		? (projectPicker.options.find((p) => p.key === projectPicker.value) ?? projectPicker.options[0])
@@ -294,7 +302,7 @@ export function LoopForm({
 		try {
 			const config = {
 				prompt: prompt.trim(),
-				agentId,
+				agentId: current?.id ?? agentId,
 				followUp: followUp.trim(),
 				...(autoSupported ? { yolo } : {}),
 				...(effortSupported && (editing || effort) ? { effort } : {}),
