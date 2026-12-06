@@ -117,12 +117,12 @@ const preloadScript = `(() => {
       markRead: async () => {},
       onOpenTask: subscribe,
     }),
-    loops: fallbackProxy({ list: async (id) => loops.filter((l) => l.projectId === id), onUpdated: subscribe }),
+    loops: fallbackProxy({ list: async (id) => (id ? loops.filter((l) => l.projectId === id) : loops), onUpdated: subscribe }),
     agents: fallbackProxy({ list: async () => [{ id: "claude", name: "Claude Code", installed: true }], effort: async () => null }),
     pty: fallbackProxy({ listForTask: empty, listRestorable: empty, onExit: subscribe, onData: subscribe, write: noop, resize: noop }),
     events: fallbackProxy({ onTaskUpdated: subscribe, onTaskRemoved: subscribe, onProjectUpdated: subscribe }),
     git: fallbackProxy({ diff: async () => ({ files: [], additions: 0, deletions: 0 }), status: async () => ({}) }),
-    settings: fallbackProxy({ get: async () => ({ settings: { client: { pinnedSkills: [] } } }) }),
+    settings: fallbackProxy({ get: async () => ({ settings: { client: { pinnedSkills: [] }, engine: { loopsPaused: false } } }) }),
     skills: fallbackProxy({ list: empty }),
     browser: fallbackProxy({ view: async () => ({ url: "about:blank" }) }),
     utils: fallbackProxy({}),
@@ -180,17 +180,23 @@ async function readDevToolsUrl(stream: ReadableStream<Uint8Array>): Promise<stri
 	const decoder = new TextDecoder();
 	let buf = "";
 	const deadline = Date.now() + 10_000;
-	while (Date.now() < deadline) {
-		const { value, done } = await reader.read();
-		if (done) break;
-		buf += decoder.decode(value, { stream: true });
-		const match = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-		if (match) {
-			reader.releaseLock();
-			return match[1];
+	try {
+		while (Date.now() < deadline) {
+			const remaining = deadline - Date.now();
+			const result = await Promise.race([
+				reader.read(),
+				new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), remaining)),
+			]);
+			if (result === "timeout") break;
+			if (result.done) break;
+			buf += decoder.decode(result.value, { stream: true });
+			const match = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+			if (match) return match[1];
 		}
+		throw new Error(`Chrome did not print DevTools URL within 10s. Stderr:\n${buf}`);
+	} finally {
+		reader.releaseLock();
 	}
-	throw new Error(`Chrome did not print DevTools URL. Stderr:\n${buf}`);
 }
 
 class CdpClient {
@@ -271,15 +277,30 @@ try {
 		}
 		if (!ready) throw new Error("Timed out waiting for renderer to mount");
 
+		const viewSelector = view === "loops" ? ".loops" : view === "lead" ? ".lead-head" : ".board";
 		if (view !== "lead") {
 			const tabLabel = view === "loops" ? "Loops" : "Board";
 			await cdp.send("Runtime.evaluate", {
 				expression: `(() => { const el = [...document.querySelectorAll(".tab")].find((t) => t.textContent?.trim() === ${JSON.stringify(tabLabel)}); el?.click(); })()`,
 			});
-			await Bun.sleep(250);
-		} else {
-			await Bun.sleep(250);
 		}
+
+		// Verify the requested view actually rendered before saving the PNG.
+		const viewDeadline = Date.now() + 5_000;
+		let viewReady = false;
+		while (Date.now() < viewDeadline) {
+			const res = await cdp.send<{ result?: { value?: boolean } }>("Runtime.evaluate", {
+				expression: `Boolean(document.querySelector(${JSON.stringify(viewSelector)}))`,
+				returnByValue: true,
+			});
+			if (res.result?.value) {
+				viewReady = true;
+				break;
+			}
+			await Bun.sleep(100);
+		}
+		if (!viewReady) throw new Error(`Timed out waiting for view "${view}" (${viewSelector}) to render`);
+		await Bun.sleep(150);
 
 		const shot = await cdp.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
 		await writeFile(outPath, Buffer.from(shot.data, "base64"));
