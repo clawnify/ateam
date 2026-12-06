@@ -1226,13 +1226,18 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		const asked = await Promise.all(
 			targets.map(async ([alias, l]) => {
 				try {
-					const locked =
-						boxSupports("pairing", l.version) &&
-						((await withTimeout(l.rpc.call(CH.pairingStatus), 10_000)) as PairingStatusDTO).locked;
-					const invite = locked
+					const status = boxSupports("pairing", l.version)
+						? ((await withTimeout(l.rpc.call(CH.pairingStatus), 10_000)) as PairingStatusDTO)
+						: null;
+					const invite = status?.locked
 						? ((await withTimeout(l.rpc.call(CH.pairingInvite), 10_000)) as PairingInviteDTO)
 						: null;
-					return { alias, wsAddr: l.wsAddr, invite };
+					return {
+						alias,
+						wsAddr: l.wsAddr,
+						invite,
+						devices: status?.devices.length,
+					};
 				} catch (err) {
 					return { alias, error: err instanceof Error ? err.message : String(err) };
 				}
@@ -1257,7 +1262,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 				if ("error" in a) return { alias: a.alias, state: "failed", error: a.error };
 				if (unreachable.includes(a.alias)) return { alias: a.alias, state: "noPort" };
 				return a.invite
-					? { alias: a.alias, state: "locked", code: a.invite.code }
+					? { alias: a.alias, state: "locked", code: a.invite.code, devices: a.devices }
 					: { alias: a.alias, state: "open" };
 			}),
 		};

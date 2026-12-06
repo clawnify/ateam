@@ -226,6 +226,8 @@ export interface PhonePairingBox {
 	state: "locked" | "open" | "noPort" | "failed";
 	/** The one-time pairing code issued for this box when `state === "locked"`. */
 	code?: string;
+	/** Paired device count sampled right before issuing the code, when `state === "locked"`. */
+	devices?: number;
 	error?: string;
 }
 

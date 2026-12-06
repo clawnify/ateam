@@ -61,8 +61,6 @@ export function PhonePairingPage({
 	const [paired, setPaired] = useState(false);
 	const [pairedCount, setPairedCount] = useState(0);
 	const [now, setNow] = useState(Date.now());
-	// Baseline paired device counts per locked box in the current invite, to detect redemption.
-	const baseline = useRef<Map<string, number>>(new Map());
 	const requestSeq = useRef(0);
 
 	const selectedKey = useMemo(() => [...selected].sort().join("\0"), [selected]);
@@ -75,7 +73,6 @@ export function PhonePairingPage({
 		setQr(null);
 		setPaired(false);
 		setPairedCount(0);
-		baseline.current = new Map();
 		if (aliases.length === 0) {
 			setPairing({ link: null, expiresAt: null, boxes: [] });
 			setError(null);
@@ -87,22 +84,6 @@ export function PhonePairingPage({
 		try {
 			const next = await window.ateamHost.phonePairing(aliases);
 			if (seq !== requestSeq.current) return;
-			const lockedBoxes = next.boxes.filter((b) => b.state === "locked").map((b) => b.alias);
-			const counts = new Map<string, number>();
-			// Capture initial device counts BEFORE exposing the QR/link so a quick scan
-			// cannot redeem before its baseline is sampled.
-			await Promise.all(
-				lockedBoxes.map(async (alias) => {
-					try {
-						const st = await window.ateamHost.pairingStatus(alias);
-						counts.set(alias, st.devices.length);
-					} catch {
-						/* skip boxes whose status can't be polled */
-					}
-				}),
-			);
-			if (seq !== requestSeq.current) return;
-			baseline.current = counts;
 			setPairing(next);
 			setNow(Date.now());
 		} catch (e) {
@@ -140,21 +121,20 @@ export function PhonePairingPage({
 	}, [pairing]);
 	const expired = pairing?.expiresAt != null && now >= pairing.expiresAt;
 
-	// Watch locked boxes in the active link so the Mac confirms once every tracked box pairs.
+	// Watch every included locked box using the pre-invite device count returned by
+	// phonePairing, confirming only once all included locked boxes have paired.
 	useEffect(() => {
 		if (!pairing?.link || expired || paired) return;
-		const tracked = pairing.boxes
-			.filter((b) => b.state === "locked" && baseline.current.has(b.alias))
-			.map((b) => b.alias);
-		if (tracked.length === 0) return;
+		const locked = pairing.boxes.filter((b) => b.state === "locked");
+		if (locked.length === 0) return;
 		let cancelled = false;
 		const timer = setInterval(() => {
 			void Promise.all(
-				tracked.map(async (alias) => {
+				locked.map(async (b) => {
+					if (b.devices === undefined) return false;
 					try {
-						const st = await window.ateamHost.pairingStatus(alias);
-						const before = baseline.current.get(alias);
-						return before !== undefined && st.devices.length > before;
+						const st = await window.ateamHost.pairingStatus(b.alias);
+						return st.devices.length > b.devices;
 					} catch {
 						return false;
 					}
@@ -163,7 +143,7 @@ export function PhonePairingPage({
 				if (cancelled) return;
 				const done = hits.filter(Boolean).length;
 				setPairedCount(done);
-				if (done === tracked.length) setPaired(true);
+				if (done === locked.length) setPaired(true);
 			});
 		}, 2500);
 		return () => {
@@ -188,8 +168,7 @@ export function PhonePairingPage({
 	const byAlias = new Map(pairing?.boxes.map((b) => [b.alias, b]));
 	const selectedSet = new Set(selected);
 	const includedBoxes = pairing?.boxes.filter((b) => b.state === "locked" || b.state === "open");
-	const trackedLockedCount =
-		pairing?.boxes.filter((b) => b.state === "locked" && baseline.current.has(b.alias)).length ?? 0;
+	const lockedCount = pairing?.boxes.filter((b) => b.state === "locked").length ?? 0;
 	const singleCode =
 		includedBoxes?.length === 1 && includedBoxes[0]?.state === "locked"
 			? includedBoxes[0].code
@@ -235,8 +214,8 @@ export function PhonePairingPage({
 							) : null}
 						</div>
 						<div className="gh-access-muted">
-							{pairedCount > 0 && trackedLockedCount > 1
-								? `${pairedCount} of ${trackedLockedCount} paired…`
+							{pairedCount > 0 && lockedCount > 1
+								? `${pairedCount} of ${lockedCount} paired…`
 								: pairing.expiresAt
 									? "One-time codes inside this link work for 10 minutes."
 									: "Open boxes only, so this link does not expire."}
