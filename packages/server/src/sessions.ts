@@ -311,7 +311,7 @@ export function adoptReportedConversation(
 	if (!reportedId) return;
 	if (eventType === "Start" && !runsAgent(session)) {
 		if (reportedId !== session.agentSessionId)
-			repo.updateSession(db, session.id, { agentSessionId: reportedId });
+			repo.updateSession(db, session.id, { agentSessionId: reportedId, peerRouteId: randomUUID() });
 		return;
 	}
 	if (session.agentSessionId) return;

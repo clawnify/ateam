@@ -227,28 +227,31 @@ export const AteamInbox = async ({ client }) => {
 	// Subagent sessions report too; only the conversation the TUI shows counts.
 	const children = new Set();
 	let sessionID = null;
-	let busy = false;
-	const held = [];
+	const busy = new Set();
+	const held = new Map();
 
-	const flush = async () => {
-		if (busy || !sessionID || held.length === 0) return;
-		const text = held.splice(0).join("\\n\\n---\\n\\n");
-		busy = true;
+	const flush = async (id) => {
+		const messages = held.get(id);
+		if (busy.has(id) || !messages?.length) return;
+		held.delete(id);
+		const text = messages.join("\\n\\n---\\n\\n");
+		busy.add(id);
 		const res = await client.session
-			.promptAsync({ path: { id: sessionID }, body: { parts: [{ type: "text", text }] } })
+			.promptAsync({ path: { id }, body: { parts: [{ type: "text", text }] } })
 			.catch((e) => ({ error: e }));
 		if (res?.error) {
-			busy = false;
-			held.unshift(text);
+			busy.delete(id);
+			held.set(id, [text, ...(held.get(id) ?? [])]);
 		}
 	};
 
-	(async () => {
+	let generation = 0;
+	const listen = async (id, version) => {
 		let misses = 0;
-		for (;;) {
+		while (generation === version) {
 			let res;
 			try {
-				res = await fetch(\`http://127.0.0.1:\${port}/inbox/wait?terminalId=\${encodeURIComponent(terminalId)}\`, {
+				res = await fetch(\`http://127.0.0.1:\${port}/inbox/wait?terminalId=\${encodeURIComponent(terminalId)}&conversationId=\${encodeURIComponent(id)}\`, {
 					headers: { "x-ateam-terminal-token": token },
 				});
 			} catch {
@@ -259,10 +262,17 @@ export const AteamInbox = async ({ client }) => {
 			misses = 0;
 			if (res.status === 204) continue;
 			if (res.status !== 200) return;
-			held.push(await res.text());
-			await flush();
+			const text = await res.text();
+			held.set(id, [...(held.get(id) ?? []), text]);
+			await flush(id);
 		}
-	})();
+	};
+
+	const select = (id) => {
+		if (!id || id === sessionID) return;
+		sessionID = id;
+		void listen(id, ++generation);
+	};
 
 	return {
 		"tool.execute.before": async (input) => {
@@ -275,15 +285,16 @@ export const AteamInbox = async ({ client }) => {
 			const p = event.properties ?? {};
 			if (event.type === "session.created" || event.type === "session.updated") {
 				if (p.info?.parentID) children.add(p.info.id);
-				else if (p.info) sessionID = p.info.id;
+				else if (p.info && (!sessionID || event.type === "session.created")) select(p.info.id);
 				return;
 			}
-			if (p.sessionID && children.has(p.sessionID)) return;
-			if (event.type === "session.status") busy = p.status?.type !== "idle";
-			if (event.type === "session.idle") busy = false;
-			if (!busy) {
-				sessionID = p.sessionID ?? sessionID;
-				await flush();
+			const id = p.sessionID;
+			if (!id || children.has(id)) return;
+			if (!sessionID) select(id);
+			if (event.type === "session.status" && p.status?.type !== "idle") busy.add(id);
+			if (event.type === "session.idle" || (event.type === "session.status" && p.status?.type === "idle")) {
+				busy.delete(id);
+				await flush(id);
 			}
 		},
 	};
@@ -763,6 +774,7 @@ function boardConfig(opts: BoardMcpOptions) {
 export const BOARD_MCP_TOOLS = [
 	"mcp__ateam_board__get_board",
 	"mcp__ateam_board__create_session",
+	"mcp__ateam_board__list_sessions",
 	"mcp__ateam_board__set_status",
 	"mcp__ateam_board__set_waiting",
 	"mcp__ateam_board__list_peers",

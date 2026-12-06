@@ -106,7 +106,10 @@ export type TurnNoteResolver = (terminalId: string) => string | undefined;
  */
 export interface PeerInboxHandlers {
 	verify(terminalId: string, token: string): boolean;
-	wait(terminalId: string): {
+	wait(
+		terminalId: string,
+		conversationId?: string,
+	): {
 		result: Promise<
 			| { kind: "message"; text: string }
 			| { kind: "timeout" }
@@ -406,7 +409,10 @@ export class HookServer extends EventEmitter {
 						res.end();
 						return;
 					}
-					const { result, cancel } = this.inbox.wait(terminalId);
+					const { result, cancel } = this.inbox.wait(
+						terminalId,
+						url.searchParams.get("conversationId") ?? undefined,
+					);
 					res.on("close", cancel);
 					result.then((o) => {
 						if (res.writableEnded || res.destroyed) return;

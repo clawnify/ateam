@@ -33,6 +33,8 @@ import {
 } from "../src/peer-messages";
 import { answerQuestion, applyAskUser } from "../src/questions";
 
+import { adoptReportedConversation } from "../src/sessions";
+
 const NOW = 1_000_000_000;
 
 function facts(over: Partial<DeliveryFacts> = {}): DeliveryFacts {
@@ -402,6 +404,180 @@ describe("answers follow the asking conversation", () => {
 		expect(await answered(other.result)).toBe(false);
 		expect(launched).toEqual([]);
 		other.cancel();
+	});
+});
+
+describe("messages between sibling tabs", () => {
+	it("invalidates old addresses when a new conversation takes over the same terminal", async () => {
+		const task = addTask("reuse");
+		const tab = addSession(task, "codex", "reused", "stopped");
+		addSession(task, "claude", "sender");
+		repo.updateSession(db, tab.id, { agentSessionId: "old" });
+		adoptReportedConversation(db, { ...tab, agentSessionId: "old" }, "replacement", "Start");
+		repo.updateSession(db, tab.id, { status: "running" });
+		const old = `tab:${task.id}:reused`;
+		const to = messenger.listSessions("sender").find((t) => t.agent === "codex")!.address;
+		expect(to).not.toBe(old);
+		const inbox = messenger.wait("reused");
+		expect(messenger.send({ fromTerminalId: "sender", to: old, body: "old thread" }).ok).toBe(
+			false,
+		);
+		expect(messenger.send({ fromTerminalId: "sender", to, body: "new thread" }).ok).toBe(true);
+		expect(await inbox.result).toMatchObject({ text: expect.stringContaining("new thread") });
+	});
+
+	it("invalidates the previous OpenCode root before serving the new root's poll", async () => {
+		const task = addTask("roots");
+		addSession(task, "opencode", "pane");
+		addSession(task, "claude", "other");
+		const first = messenger.wait("pane", "ses_first");
+		const before = messenger.listSessions("pane").find((t) => t.you)!.address;
+		const second = messenger.wait("pane", "ses_second");
+		expect(await first.result).toEqual({ kind: "superseded" });
+		expect(messenger.send({ fromTerminalId: "other", to: before, body: "old" }).ok).toBe(false);
+		const after = messenger.listSessions("pane").find((t) => t.you)!.address;
+		expect(messenger.send({ fromTerminalId: "other", to: after, body: "new" }).ok).toBe(true);
+		expect(await second.result).toMatchObject({ text: expect.stringContaining("new") });
+	});
+
+	it("honors a close while the old process is stopping for a restart", async () => {
+		const task = addTask("close-race");
+		addSession(task, "claude", "sender");
+		const target = addSession(task, "codex", "target");
+		repo.updateSession(db, target.id, { agentSessionId: "known" });
+		const notice = messenger.wait("sender");
+		expect(
+			messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:target`, body: "review" }).ok,
+		).toBe(true);
+		expect(stopped).toEqual(["target"]);
+		repo.updateSession(db, target.id, { exitReason: "closed", exitedAt: now });
+		expect(await notice.result).toMatchObject({ text: expect.stringContaining("closed") });
+		expect(launched).toEqual([]);
+	});
+
+	it("lists and addresses two agents of the same kind independently, including replies", async () => {
+		const task = addTask("review");
+		const first = addSession(task, "claude", "primary");
+		const second = addSession(task, "claude", "reviewer");
+		repo.updateSession(db, first.id, { startedAt: now - 200 });
+		repo.updateSession(db, second.id, { startedAt: now - 100 });
+		addSession(task, "opencode", "writer");
+		addSession(task, "shell", "shell");
+		addSession(task, "codex", "quit", "stopped");
+		addSession(addTask("elsewhere"), "codex", "unrelated");
+		const tabs = messenger.listSessions("writer");
+		expect(tabs.map((s) => s.label)).toEqual(["Claude Code", "Claude Code 2", "OpenCode"]);
+		const origin = tabs.find((s) => s.you);
+		const to = tabs[1]?.address;
+		if (!origin || !to) throw new Error("missing agent tabs");
+		const other = messenger.wait("primary");
+		const inbox = messenger.wait("reviewer");
+		expect(messenger.send({ fromTerminalId: "writer", to, body: "Review the change" }).ok).toBe(
+			true,
+		);
+		const received = await inbox.result;
+		expect(received).toMatchObject({ kind: "message" });
+		if (received.kind !== "message") throw new Error("missing request");
+		expect(received.text).toContain('tab "OpenCode"');
+		const replyTo = received.text.match(/send_message tool with to="([^"]+)"/)?.[1];
+		expect(replyTo).toBe(origin.address);
+		if (!replyTo) throw new Error("missing reply address");
+		const reply = messenger.wait("writer");
+		expect(messenger.send({ fromTerminalId: "reviewer", to: replyTo, body: "Looks good" }).ok).toBe(
+			true,
+		);
+		expect(await reply.result).toMatchObject({
+			kind: "message",
+			text: expect.stringContaining("Looks good"),
+		});
+		expect(await answered(other.result)).toBe(false);
+		other.cancel();
+	});
+
+	it("rejects self, shell, closed, malformed and foreign addresses locally", () => {
+		const task = addTask("current");
+		const other = addTask("foreign");
+		addSession(task, "claude", "me");
+		addSession(task, "shell", "shell");
+		addSession(other, "claude", "foreign");
+		const gone = addSession(task, "codex", "closed");
+		repo.updateSession(db, gone.id, { exitReason: "closed" });
+		for (const to of [
+			`tab:${task.id}:me`,
+			`tab:${task.id}:shell`,
+			`tab:${task.id}:closed`,
+			`tab:${task.id}:foreign`,
+			`tab:${task.id}:`,
+			"tab:unknown",
+		]) {
+			expect(messenger.send({ fromTerminalId: "me", to, body: "private" }).ok).toBe(false);
+		}
+		expect(repo.listTasksWithPendingPeerMessages(db)).toEqual([]);
+		expect(launched).toEqual([]);
+	});
+
+	it("reports a closed recipient to each sending tab and leaves other listeners alone", async () => {
+		const task = addTask("close");
+		addSession(task, "claude", "requester");
+		addSession(task, "opencode", "another");
+		addSession(task, "opencode", "observer");
+		const busy = addSession(task, "codex", "busy", "running");
+		const observer = messenger.wait("observer");
+		const requests = ["requester", "another"].map((sender) => {
+			const inbox = messenger.wait(sender);
+			expect(
+				messenger.send({
+					fromTerminalId: sender,
+					to: `tab:${task.id}:busy`,
+					body: sender,
+				}).ok,
+			).toBe(true);
+			return inbox;
+		});
+		live.delete("busy");
+		// Closing the selected agent leaves the other listeners alone.
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(2);
+		repo.updateSession(db, busy.id, { exitedAt: now, exitReason: "closed" });
+		messenger.sweep();
+		for (const inbox of requests)
+			expect(await inbox.result).toMatchObject({
+				kind: "message",
+				text: expect.stringContaining("addressed agent tab is closed"),
+			});
+		expect(await answered(observer.result)).toBe(false);
+		observer.cancel();
+		expect(launched).toEqual([]);
+	});
+
+	it("recognizes a restored sender and limits hops per pair of conversations", () => {
+		const task = addTask("hop");
+		const original = addSession(task, "codex", "original", "running");
+		repo.updateSession(db, original.id, { agentSessionId: "thread" });
+		addSession(task, "opencode", "b", "running");
+		const send = (from: string, to: string) =>
+			messenger.send({
+				fromTerminalId: from,
+				to: `tab:${task.id}:${to}`,
+				body: "ping",
+			});
+		expect(send("original", "b").ok).toBe(true);
+		live.delete("original");
+		const resumed = addSession(task, "codex", "new", "running");
+		repo.updateSession(db, resumed.id, { agentSessionId: "thread" });
+		for (let i = 2; i <= MAX_HOPS; i++) {
+			now++;
+			expect((i % 2 === 0 ? send("b", "original") : send("new", "b")).ok).toBe(true);
+		}
+		expect(send("new", "b").ok).toBe(false);
+		expect(send("new", "original").ok).toBe(false);
+		addSession(task, "opencode", "c", "running");
+		expect(send("new", "c").ok).toBe(true);
+		const outside = addTask("outside");
+		addSession(outside, "codex", "external", "running");
+		expect(messenger.send({ fromTerminalId: "external", to: task.id, body: "hello" }).ok).toBe(
+			true,
+		);
+		expect(repo.listPeerMessagesBetween(db, outside.id, task.id, 0)).toHaveLength(1);
 	});
 });
 

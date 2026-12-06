@@ -356,6 +356,43 @@ test("an existing browser-only hook is upgraded in place", async () => {
 	expect(browser[0].matcher).toBe("mcp__(taskwindow|desktop)__.*");
 });
 
+test("OpenCode keeps a buffered message with its root across a conversation switch", async () => {
+	const source = await readFile(join(dir, "hooks", "opencode-inbox.js"), "utf8");
+	const probe = join(dir, "opencode-root-probe.mjs");
+	await writeFile(
+		probe,
+		source +
+			`
+		const responses = new Map();
+		const delivered = [];
+		globalThis.fetch = async (url) => new Promise(resolve => responses.set(new URL(url).searchParams.get("conversationId"), resolve));
+		const hooks = await AteamInbox({ client: { session: { promptAsync: async ({ path, body }) => delivered.push([path.id, body.parts[0].text]) } } });
+		const event = (type, properties) => hooks.event({ event: { type, properties } });
+		await event("session.created", { info: { id: "first" } });
+		await event("session.status", { sessionID: "first", status: { type: "busy" } });
+		await event("session.created", { info: { id: "second" } });
+		responses.get("first")(new Response("first only"));
+		await new Promise(resolve => setTimeout(resolve, 0));
+		await event("session.idle", { sessionID: "second" });
+		if (delivered.length) throw Error("released on the wrong idle event");
+		await event("session.idle", { sessionID: "first" });
+		console.log(JSON.stringify(delivered));
+	`,
+	);
+	const child = Bun.spawn([process.execPath, probe], {
+		env: {
+			...process.env,
+			ATEAM_HOOK_PORT: "1",
+			ATEAM_TERMINAL_ID: "pane",
+			ATEAM_TERMINAL_TOKEN: "test",
+		},
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	expect(await child.exited).toBe(0);
+	expect(JSON.parse(await new Response(child.stdout).text())).toEqual([["first", "first only"]]);
+});
+
 test("OpenCode desktop and browser calls send BrowserUse through the shipped plugin", async () => {
 	const file = join(dir, "hooks", "opencode-inbox.js");
 	const source = await readFile(file, "utf8");
