@@ -339,6 +339,22 @@ beforeEach(() => {
 });
 
 describe("answers follow the asking conversation", () => {
+	it("keeps a board answer on the question until its OpenCode root is selected again", async () => {
+		const task = addTask("answer-root");
+		addSession(task, "opencode", "pane");
+		messenger.wait("pane", "first").cancel();
+		messenger.wait("pane", "second").cancel();
+		expect(applyAskUser(db, { taskId: task.id, callerTerminalId: "pane", conversationId: "second", text: "Proceed?" }, () => {}).ok).toBe(true);
+		const questionId = repo.getTask(db, task.id)!.question!.id;
+		const answer = () => answerQuestion(db, (who, req) => messenger.sendFrom(who, req), { taskId: task.id, questionId, answer: "Yes" }, () => {});
+		messenger.wait("pane", "first").cancel();
+		expect(answer).toThrow();
+		expect(repo.getTask(db, task.id)!.question!.id).toBe(questionId);
+		const selected = messenger.wait("pane", "second");
+		answer();
+		expect(await selected.result).toMatchObject({ text: expect.stringContaining("Yes") });
+	});
+
 	it("resumes the asking tab by ID even when its sibling is live and listening", async () => {
 		const task = addTask("tabs", "antigravity");
 		const a = addSession(task, "antigravity", "tab-a");

@@ -923,7 +923,7 @@ export class PeerMessenger {
 			};
 		}
 		if (req.toTerminalId) {
-			const origin = repo.getSessionByTerminal(db, req.toTerminalId);
+			const origin = repo.getSessionByPeerRoute(db, req.toTerminalId);
 			if (
 				!origin ||
 				origin.taskId !== target.id ||
@@ -1117,8 +1117,8 @@ export class PeerMessenger {
 		}
 		let result: ReturnType<PeerMessenger["deliverParts"]> = none;
 		for (const [terminalId, batch] of groups) {
-			const origin = terminalId
-				? (repo.getSessionByTerminal(db, terminalId) ?? repo.getSessionByPeerRoute(db, terminalId))
+			let origin = terminalId
+				? repo.getSessionByPeerRoute(db, terminalId)
 				: undefined;
 			if (terminalId && origin?.taskId !== taskId) {
 				this.fail(task, batch, "the asking tab no longer exists");
@@ -1136,6 +1136,8 @@ export class PeerMessenger {
 					deliverable = batch.filter((m) => outsideSender(m));
 				} else if (target.exitReason && this.deps.isLive(target.terminalId)) {
 					continue;
+				} else {
+					origin = target;
 				}
 			}
 			if (!deliverable.length) continue;
@@ -1343,6 +1345,8 @@ export class PeerMessenger {
 				// batch its mod held went with it.
 				batch = pending();
 				if (batch.length === 0) return;
+				if (destination && !repo.getSessionByPeerRoute(this.deps.db, destination))
+					throw new Error("the addressed conversation changed during restart");
 				if (origin && batch.some((m) => !outsideSender(m))) {
 					const current = repo.getSessionByTerminal(this.deps.db, (live ?? origin).terminalId);
 					if (

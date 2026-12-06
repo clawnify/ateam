@@ -280,7 +280,7 @@ export const AteamInbox = async ({ client }) => {
 			if (!children.has(input.sessionID)) select(input.sessionID);
 		},
 		"tool.execute.before": async (input, output) => {
-			if (input.tool === "ateam_board_send_message") output.args.conversationId = input.sessionID;
+			if (input.tool === "ateam_board_send_message" || input.tool === "ateam_board_ask_user") output.args.conversationId = input.sessionID;
 			if (input.tool !== "desktop_computer" && input.tool !== "desktop_control" && !input.tool.startsWith("taskwindow_")) return;
 			await fetch(\`http://127.0.0.1:\${port}/hook/complete?terminalId=\${encodeURIComponent(terminalId)}&eventType=BrowserUse\`, {
 				signal: AbortSignal.timeout(2000),
@@ -290,12 +290,11 @@ export const AteamInbox = async ({ client }) => {
 			const p = event.properties ?? {};
 			if (event.type === "session.created" || event.type === "session.updated") {
 				if (p.info?.parentID) children.add(p.info.id);
-				else if (p.info && (!sessionID || event.type === "session.created")) select(p.info.id);
 				return;
 			}
 			const id = p.sessionID;
 			if (!id || children.has(id)) return;
-			if (!sessionID || event.type === "tui.session.select") select(id);
+			if (event.type === "tui.session.select") select(id);
 			if (event.type === "session.status" && p.status?.type !== "idle") busy.add(id);
 			if (event.type === "session.idle" || (event.type === "session.status" && p.status?.type === "idle")) {
 				busy.delete(id);

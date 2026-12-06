@@ -55,6 +55,7 @@ export interface BoardHandlers {
 	}): Promise<{ ok: boolean; reason: string }>;
 	/** File a question for the user on the caller's task (questions.ts). */
 	askUser(req: {
+		conversationId?: string;
 		callerTerminalId: string;
 		text: string;
 		/** Labels or option objects, as the model sent them (validated in questions.ts). */
@@ -247,6 +248,7 @@ const TOOLS = [
 		inputSchema: {
 			type: "object",
 			properties: {
+				conversationId: { type: "string", description: "OpenCode supplies its calling conversation automatically." },
 				question: {
 					type: "string",
 					description:
@@ -624,6 +626,7 @@ async function callBoardTool(
 		}
 		if (name === "ask_user") {
 			const res = await board.askUser({
+				...(typeof args.conversationId === "string" ? { conversationId: args.conversationId } : {}),
 				callerTerminalId: ctx.callerTerminalId,
 				text: String(args.question ?? ""),
 				options: Array.isArray(args.options) ? args.options : undefined,

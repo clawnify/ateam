@@ -369,8 +369,11 @@ test("OpenCode keeps a buffered message with its root across a conversation swit
 		const hooks = await AteamInbox({ client: { session: { promptAsync: async ({ path, body }) => delivered.push([path.id, body.parts[0].text]) } } });
 		const event = (type, properties) => hooks.event({ event: { type, properties } });
 		await event("session.created", { info: { id: "first" } });
+		await hooks["chat.message"]({sessionID:"first"});
 		await event("session.status", { sessionID: "first", status: { type: "busy" } });
 		await event("session.created", { info: { id: "second" } });
+		if (responses.has("second")) throw Error("background creation changed the selected tab");
+		await event("tui.session.select", {sessionID:"second"});
 		responses.get("first")(new Response("first only"));
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await event("session.idle", { sessionID: "second" });
