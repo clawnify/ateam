@@ -2134,6 +2134,7 @@ export function App() {
 					    detached window names its pinned project instead. */}
 					{!rail && (
 						<div className="side-project">
+							<div className="side-project-label">Projects</div>
 							{boundProjectId ? (
 								<ProjectTitle
 									name={boundProject?.name ?? "…"}

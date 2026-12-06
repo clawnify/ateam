@@ -125,7 +125,7 @@ export function ProjectSwitcher({
 			<Button
 				variant="outline"
 				size="sm"
-				className="h-8 w-full justify-start px-1.5 text-[13px] text-foreground has-[>svg]:px-1.5"
+				className="h-8 w-full justify-start px-2.5 text-[13px] text-foreground has-[>svg]:px-2.5"
 				onClick={onAdd}
 			>
 				<FolderPlus className="size-3.5" strokeWidth={1.75} />
@@ -141,11 +141,10 @@ export function ProjectSwitcher({
 		<DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
 			<DropdownMenuTrigger asChild>
 				<Button
-					variant="ghost"
+					variant="outline"
 					size="sm"
-					// The row's full width; 6px in, so the dot lines up with the task icons.
 					className={cn(
-						"project-switcher h-8 w-full min-w-0 justify-start px-1.5 text-[13px] font-medium text-foreground has-[>svg]:px-1.5",
+						"project-switcher h-8 w-full min-w-0 justify-start px-2.5 text-[13px] font-medium text-foreground has-[>svg]:px-2.5",
 						dropping && "file-drop",
 					)}
 					title={back ? `Switch project (double-click for ${back.name})` : "Switch project"}

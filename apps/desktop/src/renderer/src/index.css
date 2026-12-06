@@ -452,7 +452,14 @@ input {
 .side-project {
 	flex: none;
 	min-width: 0;
-	padding: 0 6px 4px;
+	padding: 0 12px 6px;
+}
+.side-project-label {
+	padding: 4px 0 6px;
+	font-size: 12px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--text-dim);
 }
 .project-title {
 	display: flex;
