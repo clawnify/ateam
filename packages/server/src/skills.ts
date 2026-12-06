@@ -27,7 +27,7 @@ import {
 	symlink,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkillDTO, SkillLinkResult, SkillScope } from "@ateam/protocol";
 
 /** Where to look. `cwd` is the session's directory, `root` its worktree root. */
@@ -86,6 +86,8 @@ export function parseFrontmatter(text: string): Frontmatter {
 					}
 				} else if (/^'.*'$/.test(value)) {
 					value = value.slice(1, -1).replace(/''/g, "'");
+				} else if (!value.startsWith('"') && !value.startsWith("'")) {
+					value = value.replace(/[ \t]+#.*$/, "");
 				}
 				fields[key] = value;
 			}
@@ -472,11 +474,17 @@ async function agyDeclaredDirs(
 ): Promise<DiscoveryDirs> {
 	const canonical = await realpath(file).catch(() => null);
 	if (!canonical) return { dirs: [], excluded: [] };
+	const boundary = workspace ? await realpath(workspace).catch(() => null) : null;
+	const within = (dir: string, parent: string) => {
+		const path = relative(parent, dir);
+		return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+	};
+	if (workspace && (!boundary || !within(canonical, boundary))) return { dirs: [], excluded: [] };
 	const cached = seen.get(canonical);
 	if (cached) return cached;
 	// Break inheritance cycles and evaluate a shared manifest only once per walk.
 	seen.set(canonical, { dirs: [], excluded: [] });
-	const manifest = (await readConfig<DiscoveryManifest>(file)) ?? {};
+	const manifest = (await readConfig<DiscoveryManifest>(canonical)) ?? {};
 	const excluded = Array.isArray(manifest.exclude) ? manifest.exclude : [];
 	const dirs: string[] = [];
 	const matches = (entry: DiscoveryEntry, dir: string, name: string) => {
@@ -488,15 +496,16 @@ async function agyDeclaredDirs(
 			)
 		);
 	};
-	const resolveEntry = (path: string) => {
+	const resolveEntry = async (path: string) => {
 		const local = resolve(base, path);
 		if (!workspace) return local;
 		const dir = existsSync(local) ? local : resolve(workspace, path);
-		return dir === workspace || dir.startsWith(workspace + sep) ? dir : null;
+		const target = await realpath(dir).catch(() => null);
+		return target && boundary && within(target, boundary) ? target : null;
 	};
 	for (const entry of Array.isArray(manifest.entries) ? manifest.entries : []) {
 		if (typeof entry?.path !== "string" || !entry.path) continue;
-		const path = resolveEntry(entry.path);
+		const path = await resolveEntry(entry.path);
 		if (!path) continue;
 		// A manifest may name one item or a collection of immediate children.
 		const dir = basename(path) === "SKILL.md" ? dirname(path) : path;
@@ -517,7 +526,7 @@ async function agyDeclaredDirs(
 	}
 	for (const entry of Array.isArray(manifest.inherits) ? manifest.inherits : []) {
 		if (typeof entry?.path !== "string" || !entry.path) continue;
-		const path = resolveEntry(entry.path);
+		const path = await resolveEntry(entry.path);
 		if (!path) continue;
 		const inherited = await agyDeclaredDirs(path, base, workspace, seen);
 		for (const dir of inherited.dirs) if (matches(entry, dir, basename(dir))) dirs.push(dir);

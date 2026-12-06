@@ -265,7 +265,7 @@ describe("listSkills: antigravity", () => {
 			join(repo, ".agents", "skills"),
 			"shadowed",
 			"Hidden override",
-			"disable-slash-command: true\n",
+			"disable-slash-command: true # available to the agent only\n",
 		);
 		skill(join(cli, "builtin", "skills"), "run-workflow");
 		skill(join(cli, "builtin", "skills"), "migrate-workflows");
@@ -339,6 +339,27 @@ describe("listSkills: antigravity", () => {
 		expect(
 			(await listSkills("antigravity", { cwd: repo, root: repo, home })).map((s) => s.command),
 		).toEqual(["/my-skill"]);
+	});
+
+	test("workspace manifest links resolve within the worktree, including when its root is a symlink", async () => {
+		const alias = join(home, "checkout");
+		symlinkSync(repo, alias, "dir");
+		const config = join(repo, ".agents");
+		write(
+			join(config, "skills.json"),
+			JSON.stringify({
+				inherits: [{ path: ".agents/team.json" }, { path: ".agents/personal.json" }],
+			}),
+		);
+		write(join(repo, "team.json"), JSON.stringify({ entries: [{ path: "team-skills" }] }));
+		write(join(home, "personal.json"), JSON.stringify({ entries: [{ path: "unused-skills" }] }));
+		symlinkSync(join(repo, "team.json"), join(config, "team.json"));
+		symlinkSync(join(home, "personal.json"), join(config, "personal.json"));
+		skill(join(repo, "team-skills"), "team");
+		skill(join(repo, "unused-skills"), "unused");
+		expect(names(await listSkills("antigravity", { cwd: alias, root: alias, home }))).toEqual([
+			"team",
+		]);
 	});
 });
 
