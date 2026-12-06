@@ -238,6 +238,11 @@ const OPENCODE_TUI_PLUGIN = `export default { id: "ateam.inbox", tui: async (api
 	const current = () => {
 		const route = api.route.current;
 		const id = route.name === "session" ? route.params.sessionID : "";
+		if (id) {
+			const session = api.state.session.get(id);
+			// Inspection and loading are not changes to the task agent's identity.
+			if (!session || session.parentID) return { id: "", state: "busy" };
+		}
 		const status = id && api.state.session.status(id);
 		return { id, state: !id ? "home" : status && status.type !== "idle" ? "busy" : "idle" };
 	};
@@ -836,7 +841,13 @@ export async function customOpenCodeTuiConfig(hooksDir: string, file: string): P
 		(token, path: string) =>
 			path.startsWith("~/") || isAbsolute(path) ? token : "{file:" + resolve(dir, path) + "}",
 	);
-	const config = JSON5.parse(source);
+	const { tui, ...top } = JSON5.parse(source);
+	const config = { ...tui, ...top };
+	if (config.attention?.sounds) {
+		config.attention.sounds = Object.fromEntries(Object.entries(config.attention.sounds).map(([key, value]) => [
+			key, typeof value === "string" && value && !value.startsWith("~/") ? resolve(dir, value) : value,
+		]));
+	}
 	const absolute = (spec: string) =>
 		spec.startsWith("./") || spec.startsWith("../") ? pathToFileURL(resolve(dir, spec)).href : spec;
 	const plugins = (config.plugin ?? []).map((spec: string | [string, unknown]) =>
@@ -935,7 +946,9 @@ export function buildAgentEnv(opts: {
 		...(opts.token ? { ATEAM_TERMINAL_TOKEN: opts.token } : {}),
 		...(opts.agentId === "opencode"
 			? {
-					OPENCODE_TUI_CONFIG: join(opts.hooksDir, "opencode-tui", "tui.json"),
+					...(process.env.OPENCODE_TUI_CONFIG && !process.env.OPENCODE_CONFIG_DIR
+						? { OPENCODE_CONFIG_DIR: join(opts.hooksDir, "opencode-tui") }
+						: { OPENCODE_TUI_CONFIG: join(opts.hooksDir, "opencode-tui", "tui.json") }),
 					OPENCODE_CONFIG_CONTENT: opencodeConfigContent({
 						desktop: opts.desktop,
 						taskwindow: opts.taskwindow,

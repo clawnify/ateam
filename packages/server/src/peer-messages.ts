@@ -1814,12 +1814,15 @@ export class PeerMessenger {
 
 	/** A terminal of this task with a listener attached, preferring `preferred`. */
 	private listenerFor(taskId: string, preferred: string, exact: boolean): string | null {
-		if (this.waiters.has(preferred)) return preferred;
-		if (exact) return null;
+		const first = this.waiters.get(preferred);
+		if (exact) return first ? preferred : null;
+		const ready = (w: Waiter<WaitOutcome>) => !w.openCode || w.openCode === "idle";
+		if (first && ready(first)) return preferred;
 		for (const [terminalId, w] of this.waiters) {
-			if (w.taskId === taskId && this.deps.isLive(terminalId)) return terminalId;
+			if (w.taskId === taskId && ready(w) && this.deps.isLive(terminalId)) return terminalId;
 		}
-		return null;
+		// If every listener is busy, leave the message pending.
+		return first ? preferred : null;
 	}
 
 	private dropWaiter(terminalId: string): void {

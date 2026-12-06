@@ -569,11 +569,14 @@ async function launchAgent(
 		hooksDir: services.hooksDir,
 		token,
 	});
-	if (agent.id === "opencode" && process.env.OPENCODE_TUI_CONFIG) {
-		env.OPENCODE_TUI_CONFIG = await customOpenCodeTuiConfig(
-			services.hooksDir,
-			resolve(task.worktreePath, process.env.OPENCODE_TUI_CONFIG),
-		);
+	if (agent.id === "opencode" && process.env.OPENCODE_TUI_CONFIG && process.env.OPENCODE_CONFIG_DIR) {
+		try {
+			env.OPENCODE_TUI_CONFIG = await customOpenCodeTuiConfig(
+				services.hooksDir, resolve(task.worktreePath, process.env.OPENCODE_TUI_CONFIG),
+			);
+		} catch (error) {
+			console.warn("[ateam] Could not load the explicit OpenCode TUI configuration", error instanceof Error ? error.name : "");
+		}
 	}
 	if (agent.id === "antigravity") {
 		env.ATEAM_WORKTREE = task.worktreePath;

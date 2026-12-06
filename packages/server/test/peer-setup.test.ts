@@ -361,10 +361,11 @@ test("the explicit OpenCode TUI config keeps relative plugins and file reference
 	const file = join(dir, "custom-tui.jsonc");
 	await writeFile(
 		file,
-		'{ // keep settings\n "theme": "{file:theme}", "plugin": [["./local.js", {"active":true}]], }',
+		'{ // keep settings\n "theme": "{file:theme}", "tui":{"plugin": [["./local.js", {"active":true}]],"attention":{"sounds":{"done":"sounds/done.wav"}}}, }',
 	);
 	const result = await customOpenCodeTuiConfig(join(dir, "hooks"), file);
 	const config = JSON.parse(await readFile(result, "utf8"));
+	expect(config.attention.sounds.done).toBe(join(dir, "sounds/done.wav"));
 	expect(config.theme).toBe("{file:" + join(dir, "theme") + "}");
 	expect(fileURLToPath(config.plugin[0][0])).toBe(join(dir, "local.js"));
 	expect(config.plugin[0][1].active).toBe(true);
@@ -389,16 +390,20 @@ test("the TUI checks the visible route before submitting a leased message", asyn
 			return new Promise(resolve => requests.push({url, resolve}));
 		};
 		const lifecycle = { signal: new AbortController().signal, onDispose: fn => { dispose = fn; } };
-		await plugin.tui({route, state:{session:{status:()=>({type:"idle"})}}, lifecycle,
+		await plugin.tui({route, state:{session:{get: id => id === "child" ? {parentID:"first"} : {id}, status:()=>({type:"idle"})}}, lifecycle,
 			client:{session:{message: async () => ({response:{status:404}}), promptAsync: async ({sessionID}) => { delivered.push(sessionID); return {}; }}}});
 		const reply = (id) => Response.json({deliveryId:id, messageId:"msg_abc", text:"test"});
 		if (requests[0].url.searchParams.get("conversationId") !== "first") throw Error("missing initial selection");
 		route.current.params.sessionID = "second";
 		requests[0].resolve(reply("stale"));
 		await new Promise(resolve => setTimeout(resolve, 0));
+		route.current.params.sessionID = "child";
+		tick();
+		if (requests[1].url.searchParams.get("conversationId") || requests[1].url.searchParams.get("state") !== "busy") throw Error("inspected subagent adopted");
+		route.current.params.sessionID = "second";
 		const pending = tick();
-		if (requests[1].url.searchParams.get("conversationId") !== "second") throw Error("picker switch missed");
-		requests[1].resolve(reply("current"));
+		if (requests[2].url.searchParams.get("conversationId") !== "second") throw Error("picker switch missed");
+		requests[2].resolve(reply("current"));
 		await pending;
 		dispose();
 		console.log(JSON.stringify({delivered, receipts}));
