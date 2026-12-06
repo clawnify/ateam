@@ -125,6 +125,7 @@
         "@xterm/headless": "^5.5.0",
         "better-sqlite3": "^11.8.1",
         "croner": "^10.0.1",
+        "json5": "^2.2.3",
         "node-pty": "^1.0.0",
         "ws": "^8.21.0",
       },

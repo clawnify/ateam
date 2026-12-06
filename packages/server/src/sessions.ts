@@ -2,7 +2,7 @@
 // Every agent session uses the same launch path as the composer.
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
 import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
@@ -14,6 +14,7 @@ import {
 	claudeModDir,
 	codexBoardMcpArgs,
 	codexHookArgs,
+	customOpenCodeTuiConfig,
 	ensureBoardMcpConfig,
 	ensureClaudeHooks,
 	peerToken,
@@ -311,7 +312,7 @@ export function adoptReportedConversation(
 	if (!reportedId) return;
 	if (eventType === "Start" && !runsAgent(session)) {
 		if (reportedId !== session.agentSessionId)
-			repo.updateSession(db, session.id, { agentSessionId: reportedId });
+			repo.updateSession(db, session.id, { agentSessionId: reportedId, peerRouteId: randomUUID() });
 		return;
 	}
 	if (session.agentSessionId) return;
@@ -568,6 +569,15 @@ async function launchAgent(
 		hooksDir: services.hooksDir,
 		token,
 	});
+	if (agent.id === "opencode" && process.env.OPENCODE_TUI_CONFIG && process.env.OPENCODE_CONFIG_DIR) {
+		try {
+			env.OPENCODE_TUI_CONFIG = await customOpenCodeTuiConfig(
+				services.hooksDir, resolve(task.worktreePath, process.env.OPENCODE_TUI_CONFIG),
+			);
+		} catch (error) {
+			console.warn("[ateam] Could not load the explicit OpenCode TUI configuration", error instanceof Error ? error.name : "");
+		}
+	}
 	if (agent.id === "antigravity") {
 		env.ATEAM_WORKTREE = task.worktreePath;
 		// The home agy will read: the one in the env it is launched with.
