@@ -64,7 +64,7 @@ const preloadScript = `(() => {
     { id: "t4", projectId: "clawnify", name: "Dashboard layout audit", branch: "dashboard-layout-audit", column: "review", agentAlive: false, agentId: "claude", lastEventAt: now - 3_600_000, triage: { bucket: "active", done: false, reason: "Review" } },
   ];
   const loops = [
-    { id: "l1", projectId: "ateam", title: "Nightly CI triage", schedule: "0 7 * * *", enabled: true, taskId: null },
+    { id: "l1", projectId: "ateam", title: "Nightly CI triage", cron: "0 7 * * *", runs: 12, enabled: true, taskId: null },
   ];
   const fallbackProxy = (target) => new Proxy(target, {
     get(obj, prop) {
@@ -179,22 +179,21 @@ async function readDevToolsUrl(stream: ReadableStream<Uint8Array>): Promise<stri
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
 	let buf = "";
-	const deadline = Date.now() + 10_000;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), 10_000);
+	});
 	try {
-		while (Date.now() < deadline) {
-			const remaining = deadline - Date.now();
-			const result = await Promise.race([
-				reader.read(),
-				new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), remaining)),
-			]);
-			if (result === "timeout") break;
-			if (result.done) break;
+		for (;;) {
+			const result = await Promise.race([reader.read(), timeout]);
+			if (result === "timeout" || result.done) break;
 			buf += decoder.decode(result.value, { stream: true });
 			const match = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
 			if (match) return match[1];
 		}
 		throw new Error(`Chrome did not print DevTools URL within 10s. Stderr:\n${buf}`);
 	} finally {
+		if (timer) clearTimeout(timer);
 		reader.releaseLock();
 	}
 }
