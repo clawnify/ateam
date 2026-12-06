@@ -324,13 +324,6 @@ interface ComposeInput {
 }
 
 export function App() {
-	const [fullScreen, setFullScreen] = useState(() => window.ateamWindow.isFullScreen());
-	useEffect(() => {
-		const off = window.ateamWindow.onFullScreen(setFullScreen);
-		// A transition may have finished between the first render and subscribing.
-		setFullScreen(window.ateamWindow.isFullScreen());
-		return off;
-	}, []);
 	// Non-null in a detached window: this window is pinned to one project and
 	// hides the project switcher; null in the main multi-project dashboard.
 	const boundProjectId = useMemo(() => window.ateam.window.boundProjectId(), []);
@@ -2120,7 +2113,7 @@ export function App() {
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
 			<aside className={`sidebar ${rail ? "rail" : ""}`}>
-				<div className={`side-header${fullScreen && !rail ? " fullscreen" : ""}`}>
+				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
 					<div className="side-top">
@@ -2136,11 +2129,12 @@ export function App() {
 						)}
 						{!rail && <IconButton icon={PanelLeft} label="Collapse sidebar" onClick={toggleRail} />}
 					</div>
-					{/* The selector shares Settings' row in native full screen, and
-					    gets the full width below the traffic lights otherwise. A
+					{/* The selector always sits below the top strip (in native full screen
+					    too) so moving up to click it never triggers the macOS menu bar. A
 					    detached window names its pinned project instead. */}
 					{!rail && (
 						<div className="side-project">
+							<div className="side-project-label">Projects</div>
 							{boundProjectId ? (
 								<ProjectTitle
 									name={boundProject?.name ?? "…"}

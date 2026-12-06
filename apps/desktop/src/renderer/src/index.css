@@ -6,6 +6,8 @@
 	/* Side-panel width, and so the board's right-hand no-go zone: the panel is
 	   sticky over it, so the selected card reserves it as scroll-margin. */
 	--panel-w: 480px;
+	/* Shared header band height across sidebar, main topbar, and docked Lead. */
+	--header-h: 44px;
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -72,7 +74,7 @@
 	--border-hover: #14141433;
 	--border-focus: #1414144d;
 	--text: #141414;
-	--text-dim: #6d6d6d;
+	--text-dim: #666666;
 	--text-faint: #8a8a8a;
 	--dot: #b4b4b4;
 	--primary: #141414;
@@ -317,29 +319,16 @@ input {
 	background: var(--scroll-thumb-hover);
 	background-clip: padding-box;
 }
-/* Slim header row sharing the traffic-light strip: the collapse toggle lives
-   here (like Arc/Linear), and the accordions start right below — no dead gap. */
+/* Header row sharing the traffic-light strip: aligned with .topbar and
+   .lead-side-head via --header-h so panes meet on one line. */
 .side-header {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	flex: none;
 	width: 100%;
 }
-/* Full screen frees the traffic-light strip for the project and settings.
-   Keep one mounted selector so its menu and focus survive the transition. */
-.side-header.fullscreen {
-	grid-template-columns: minmax(0, 1fr) auto;
-}
-.side-header.fullscreen .side-top {
-	grid-area: 1 / 2;
-}
-.side-header.fullscreen .side-project {
-	grid-area: 1 / 1;
-	align-self: center;
-	padding: 0 0 0 6px;
-}
 .side-top {
-	height: 38px;
+	height: var(--header-h);
 	flex: none;
 	display: flex;
 	align-items: center;
@@ -463,7 +452,14 @@ input {
 .side-project {
 	flex: none;
 	min-width: 0;
-	padding: 0 6px 4px;
+	padding: 0 12px 6px;
+}
+.side-project-label {
+	padding: 4px 0 6px;
+	font-size: 12px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--text-dim);
 }
 .project-title {
 	display: flex;
@@ -523,7 +519,7 @@ input {
 	grid-template-columns: subgrid;
 	align-items: center;
 	width: 100%;
-	padding: 5px 6px 5px 10px;
+	padding: 5px 8px 5px 10px;
 	cursor: pointer;
 	font-size: 13px;
 	text-align: left;
@@ -585,7 +581,7 @@ input {
 .tasknode-row:is(:hover, :has(> .tasknode:focus-visible, > .row-menu :focus, [data-state="open"]))
 	> .row-menu {
 	width: auto;
-	margin: 0 6px 0 5px;
+	margin: 0 8px 0 5px;
 	overflow: visible;
 }
 /* The whole row stays lit while the pointer is on its menu. */
@@ -679,8 +675,8 @@ input {
 	align-items: center;
 	gap: 4px;
 	width: 100%;
-	padding: 6px 8px 3px 6px;
-	font-size: 11px;
+	padding: 6px 8px 3px 12px;
+	font-size: 12px;
 	text-align: left;
 	color: var(--text-dim);
 	background: transparent;
@@ -710,7 +706,7 @@ input {
 	   results hang out of it, and what decides whether they are visible is this
 	   layer. */
 	z-index: 25;
-	height: 44px;
+	height: var(--header-h);
 	/* Tabs | search | actions. The equal side columns keep the search centered
 	   while both sides fit; when they don't, the search column gives way
 	   instead of sliding under the buttons. */
@@ -737,7 +733,7 @@ input {
 	padding: 0 8px;
 	height: 28px;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: 6px;
 	background: var(--bg-elev);
 	color: var(--text-dim);
 }
@@ -879,8 +875,11 @@ input {
 	gap: 4px;
 }
 .tab {
-	padding: 5px 12px;
-	border-radius: 7px;
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 6px;
 	font-size: 13px;
 	cursor: pointer;
 	color: var(--text-dim);
@@ -1965,9 +1964,9 @@ input {
 }
 /* square icon-only variant of the flat navbar button */
 .navbtn.icon {
-	padding: 5px;
-	width: 26px;
-	height: 26px;
+	padding: 0;
+	width: 28px;
+	height: 28px;
 	justify-content: center;
 }
 .navbtn.icon.active {
@@ -1976,7 +1975,7 @@ input {
 }
 /* text variant: the Tasks / Loops switch */
 .navbtn.mcmode {
-	height: 26px;
+	height: 28px;
 	padding: 0 9px;
 }
 .navbtn.mcmode.active {
@@ -2398,10 +2397,11 @@ input {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
+	height: 28px;
 	background: transparent;
 	border: none;
 	border-radius: 6px;
-	padding: 5px 9px;
+	padding: 0 9px;
 	font-size: 13px;
 	color: var(--text-dim);
 	cursor: pointer;
@@ -2542,7 +2542,7 @@ input {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 6px 8px 4px 2px;
+	padding: 6px 8px 4px 8px;
 }
 .section-toggle {
 	display: flex;
@@ -2551,7 +2551,7 @@ input {
 	background: transparent;
 	border: none;
 	padding: 2px 4px;
-	font-size: 11px;
+	font-size: 12px;
 	letter-spacing: 0.08em;
 	text-transform: uppercase;
 	color: var(--text-dim);
@@ -4458,7 +4458,7 @@ input {
 /* Its slim top strip: as tall as the top bar beside it, with the same bottom
    border, so the two read as one header line; draggable like it. */
 .lead-side-head {
-	height: 44px;
+	height: var(--header-h);
 	flex: none;
 	display: flex;
 	align-items: center;
