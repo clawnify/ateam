@@ -408,6 +408,7 @@ export function BoxPage({
 	canUpdateSsh,
 	actions,
 	confirm,
+	onPairPhone,
 	onBack,
 }: {
 	row: BoxRow;
@@ -416,6 +417,8 @@ export function BoxPage({
 	canUpdateSsh: boolean;
 	actions: BoxActions;
 	confirm: Confirm;
+	/** Open the unified Pair a phone page pre-selected to this box. */
+	onPairPhone?: () => void;
 	/** Back to the list, once the box is forgotten; none in the dialog. */
 	onBack?: () => void;
 }) {
@@ -639,7 +642,12 @@ export function BoxPage({
 						port can use it.
 					</div>
 				) : (
-					<BoxAccess alias={row.alias} title={row.title} confirm={confirm} />
+					<BoxAccess
+						alias={row.alias}
+						title={row.title}
+						confirm={confirm}
+						onPairPhone={onPairPhone}
+					/>
 				)}
 			</div>
 			<div className="box-card-section">

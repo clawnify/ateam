@@ -4120,6 +4120,35 @@ input {
 	border-radius: 6px;
 	background: #fff;
 }
+.box-pair-side {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.box-pair-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.box-pair-done {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--green) 12%, transparent);
+	color: var(--text);
+	font-size: 13px;
+}
+.box-pair-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
+}
 .box-pair-code {
 	font-family: var(--mono, ui-monospace, monospace);
 	font-size: 18px;
