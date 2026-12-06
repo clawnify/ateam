@@ -1301,7 +1301,9 @@ export class PeerMessenger {
 				const w = listenerTerminal ? this.waiters.get(listenerTerminal) : undefined;
 				if (!w || !listenerTerminal) return "wait";
 				if (w.openCode) {
-					if (w.openCode !== "idle") return "wait";
+					if (w.openCode !== "idle") {
+						return canQueue && live ? this.enqueue(task, live, batch) : "wait";
+					}
 					const message = batch[0]!;
 					const deliveryId = randomUUID();
 					// A retry uses the same OpenCode message ID even if the acknowledgement was lost.
