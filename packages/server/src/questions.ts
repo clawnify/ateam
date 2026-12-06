@@ -142,7 +142,9 @@ export function applyAskUser(
 	const page =
 		req.page == null ? null : validatePage({ html: req.page }, titleFrom(verdict.question.text));
 	if (page && !page.ok) return page;
-	const caller = req.callerTerminalId ? repo.getSessionByTerminal(db, req.callerTerminalId) : undefined;
+	const caller = req.callerTerminalId
+		? repo.getSessionByTerminal(db, req.callerTerminalId)
+		: undefined;
 	if (req.conversationId && caller?.agentSessionId !== req.conversationId)
 		return { ok: false, reason: "Select the asking conversation in this tab and retry." };
 	const questionId = randomUUID();
@@ -151,7 +153,9 @@ export function applyAskUser(
 		return repo.enqueueTaskQuestion(tx, task.id, {
 			id: questionId,
 			askedAt: now,
-			...(req.callerTerminalId ? { askingTerminalId: caller?.peerRouteId ?? req.callerTerminalId } : {}),
+			...(req.callerTerminalId
+				? { askingTerminalId: caller?.peerRouteId ?? req.callerTerminalId }
+				: {}),
 			...verdict.question,
 			...(pageId ? { pageId } : {}),
 		});

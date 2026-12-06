@@ -344,9 +344,21 @@ describe("answers follow the asking conversation", () => {
 		addSession(task, "opencode", "pane");
 		messenger.wait("pane", "first").cancel();
 		messenger.wait("pane", "second").cancel();
-		expect(applyAskUser(db, { taskId: task.id, callerTerminalId: "pane", conversationId: "second", text: "Proceed?" }, () => {}).ok).toBe(true);
+		expect(
+			applyAskUser(
+				db,
+				{ taskId: task.id, callerTerminalId: "pane", conversationId: "second", text: "Proceed?" },
+				() => {},
+			).ok,
+		).toBe(true);
 		const questionId = repo.getTask(db, task.id)!.question!.id;
-		const answer = () => answerQuestion(db, (who, req) => messenger.sendFrom(who, req), { taskId: task.id, questionId, answer: "Yes" }, () => {});
+		const answer = () =>
+			answerQuestion(
+				db,
+				(who, req) => messenger.sendFrom(who, req),
+				{ taskId: task.id, questionId, answer: "Yes" },
+				() => {},
+			);
 		messenger.wait("pane", "first").cancel();
 		expect(answer).toThrow();
 		expect(repo.getTask(db, task.id)!.question!.id).toBe(questionId);
@@ -456,7 +468,12 @@ describe("messages between sibling tabs", () => {
 		const after = messenger.listSessions("pane").find((t) => t.you)!.address;
 		expect(messenger.send({ fromTerminalId: "other", to: after, body: "new" }).ok).toBe(true);
 		expect(await second.result).toMatchObject({ text: expect.stringContaining("new") });
-		const args = { fromTerminalId: "pane", conversationId: "ses_first", to: `tab:${task.id}:other`, body: "reply" };
+		const args = {
+			fromTerminalId: "pane",
+			conversationId: "ses_first",
+			to: `tab:${task.id}:other`,
+			body: "reply",
+		};
 		expect(messenger.send(args).ok).toBe(false);
 		expect(messenger.outgoing(args).ok).toBe(false);
 		const restored = messenger.wait("pane", "ses_first", 3);
@@ -468,15 +485,46 @@ describe("messages between sibling tabs", () => {
 		restored.cancel();
 	});
 
+	it("retains OpenCode messages until submission and reports an unacknowledged close", async () => {
+		const task = addTask("lease");
+		const pane = addSession(task, "opencode", "pane");
+		addSession(task, "claude", "sender");
+		const to = `tab:${task.id}:pane`;
+		const poll = () => messenger.wait("pane", "ses_a", 1, "idle");
+		const first = poll();
+		expect(messenger.send({ fromTerminalId: "sender", to, body: "one" }).ok).toBe(true);
+		const leased = await first.result;
+		if (leased.kind !== "message" || !leased.deliveryId) throw Error("missing lease");
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
+		expect(messenger.ackUser("other", leased.deliveryId, true)).toBe(false);
+		expect(messenger.ackUser("pane", leased.deliveryId, false)).toBe(true);
+		const retried = await poll().result;
+		if (retried.kind !== "message" || !retried.deliveryId) throw Error("missing retry");
+		expect(messenger.ackUser("pane", retried.deliveryId, true)).toBe(true);
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(0);
+		const last = poll();
+		const notice = messenger.wait("sender");
+		expect(messenger.send({ fromTerminalId: "sender", to, body: "two" }).ok).toBe(true);
+		expect((await last.result).kind).toBe("message");
+		live.delete("pane");
+		repo.updateSession(db, pane.id, { exitedAt: now, exitReason: "closed" });
+		messenger.sweep();
+		expect(await notice.result).toMatchObject({ text: expect.stringContaining("closed") });
+	});
+
 	it("holds a fresh OpenCode pane's message until its first conversation polls", async () => {
 		const task = addTask("fresh");
 		addSession(task, "opencode", "pane");
 		addSession(task, "claude", "sender");
-		expect(messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok).toBe(true);
+		expect(
+			messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok,
+		).toBe(true);
 		now += LISTENER_GRACE_MS + 1;
 		messenger.sweep();
 		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
-		expect(await messenger.wait("pane", "ses_first").result).toMatchObject({ text: expect.stringContaining("first") });
+		expect(await messenger.wait("pane", "ses_first").result).toMatchObject({
+			text: expect.stringContaining("first"),
+		});
 	});
 
 	it("reports a missing OpenCode startup poll to the sending tab", async () => {
@@ -484,7 +532,9 @@ describe("messages between sibling tabs", () => {
 		addSession(task, "opencode", "pane");
 		addSession(task, "claude", "sender");
 		const notice = messenger.wait("sender");
-		expect(messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok).toBe(true);
+		expect(
+			messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok,
+		).toBe(true);
 		now += WAIT_WINDOW_MS + 1;
 		messenger.sweep();
 		expect(await notice.result).toMatchObject({ text: expect.stringContaining("conversation ID") });

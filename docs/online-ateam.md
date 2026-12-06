@@ -686,6 +686,8 @@ Every box in **Leads** or **Workers** is linked to every other one:
   `send_message` reaches the same conversation even if its tab number changes.
   An older engine can provide a task-wide reply address. Within one task, an agent can
   use `list_sessions` to find its sibling tabs and pass a tab’s address to `send_message`.
+  In OpenCode, that address follows the conversation selected in the session picker.
+  Messages wait while it is busy and count as delivered once OpenCode accepts them.
 - **A Lead that runs on a box sees them all:** its board covers every linked box, and it
   can message their tasks. There its message is weighed as a colleague's request, not
   as your own words, and it can't answer an agent's question for you: answer those from

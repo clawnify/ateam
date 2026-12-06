@@ -434,7 +434,7 @@ export interface SendResult {
 
 /** What the long-poll answers: a batch to deliver, or why there is none. */
 export type WaitOutcome =
-	| { kind: "message"; text: string }
+	| { kind: "message"; text: string; deliveryId?: string; messageId?: string }
 	| { kind: "timeout" }
 	| { kind: "superseded" }
 	| { kind: "gone" };
@@ -478,7 +478,10 @@ export interface PeerMessengerDeps {
 	now?: () => number;
 }
 
+type OpenCodePoll = "idle" | "busy" | "home";
+
 interface Waiter<O> {
+	openCode?: OpenCodePoll;
 	taskId: string;
 	resolve: (o: O) => void;
 	timer: ReturnType<typeof setTimeout>;
@@ -486,6 +489,7 @@ interface Waiter<O> {
 
 /** A batch the Claude mod holds until it acks that the prompt went in. */
 interface Lease {
+	openCode?: boolean;
 	terminalId: string;
 	taskId: string;
 	ids: string[];
@@ -686,13 +690,21 @@ export class PeerMessenger {
 
 	/** Queue a message from the agent on `fromTerminalId` to the task `to`
 	 *  (an id, or a task's exact name or branch), then try to deliver it. */
-	send(req: { fromTerminalId: string; to: string; body: string; conversationId?: string }): SendResult {
+	send(req: {
+		fromTerminalId: string;
+		to: string;
+		body: string;
+		conversationId?: string;
+	}): SendResult {
 		const { db } = this.deps;
 		const now = this.now();
 		const sender = repo.getSessionByTerminal(db, req.fromTerminalId);
 		if (!sender) return { ok: false, reason: "only an agent working in a task can send messages" };
 		if (req.conversationId && sender.agentSessionId !== req.conversationId)
-			return { ok: false, reason: "Select the sending OpenCode conversation in this tab and retry." };
+			return {
+				ok: false,
+				reason: "Select the sending OpenCode conversation in this tab and retry.",
+			};
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -793,7 +805,10 @@ export class PeerMessenger {
 		if (!session || !task)
 			return { ok: false, reason: "only an agent working in a task can send messages" };
 		if (req.conversationId && session.agentSessionId !== req.conversationId)
-			return { ok: false, reason: "Select the sending OpenCode conversation in this tab and retry." };
+			return {
+				ok: false,
+				reason: "Select the sending OpenCode conversation in this tab and retry.",
+			};
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -960,17 +975,31 @@ export class PeerMessenger {
 		terminalId: string,
 		conversationId?: string,
 		generation?: number,
+		openCode?: OpenCodePoll,
 	): { result: Promise<WaitOutcome>; cancel: () => void } {
 		const { db } = this.deps;
 		const session = repo.getSessionByTerminal(db, terminalId);
 		if (!session || !this.deps.isLive(terminalId)) {
 			return { result: Promise.resolve({ kind: "gone" }), cancel: () => {} };
 		}
-		if (session.agentId === "opencode" && generation !== undefined && Number.isSafeInteger(generation)) {
+		if (
+			session.agentId === "opencode" &&
+			generation !== undefined &&
+			Number.isSafeInteger(generation)
+		) {
 			if (generation < (this.rootGeneration.get(terminalId) ?? 0)) {
 				return { result: Promise.resolve({ kind: "superseded" }), cancel: () => {} };
 			}
 			this.rootGeneration.set(terminalId, generation);
+		}
+		if (openCode && session.agentId !== "opencode")
+			return { result: Promise.resolve({ kind: "gone" }), cancel: () => {} };
+		if (openCode === "home" && session.agentSessionId) {
+			repo.updateSession(db, session.id, {
+				agentSessionId: null,
+				peerInitialConversation: session.peerInitialConversation ?? session.agentSessionId,
+				peerRouteId: randomUUID(),
+			});
 		}
 		if (
 			session.agentId === "opencode" &&
@@ -978,12 +1007,21 @@ export class PeerMessenger {
 			/^[\w-]{1,200}$/.test(conversationId) &&
 			conversationId !== session.agentSessionId
 		) {
-			const initial = session.peerInitialConversation ?? session.agentSessionId ?? (runsAgent(session) ? conversationId : "");
+			const initial =
+				session.peerInitialConversation ??
+				session.agentSessionId ??
+				(runsAgent(session) ? conversationId : "");
 			repo.updateSession(db, session.id, {
 				agentSessionId: conversationId,
 				peerInitialConversation: initial,
-				peerRouteId: initial === conversationId ? null :
-					createHash("sha256").update(terminalId).update("\0").update(conversationId).digest("hex"),
+				peerRouteId:
+					initial === conversationId
+						? null
+						: createHash("sha256")
+								.update(terminalId)
+								.update("\0")
+								.update(conversationId)
+								.digest("hex"),
 			});
 		}
 		// Its listener is up, so its agent is: the one sign OpenCode gives, which
@@ -997,7 +1035,7 @@ export class PeerMessenger {
 				this.dropWaiter(terminalId);
 				resolve({ kind: "timeout" });
 			}, WAIT_WINDOW_MS);
-			this.waiters.set(terminalId, { taskId: session.taskId, resolve, timer });
+			this.waiters.set(terminalId, { taskId: session.taskId, resolve, timer, openCode });
 			cancel = () => {
 				if (this.waiters.get(terminalId)?.resolve === resolve) this.dropWaiter(terminalId);
 			};
@@ -1048,6 +1086,11 @@ export class PeerMessenger {
 	ackUser(terminalId: string, deliveryId: string, entered: boolean, drop?: string): boolean {
 		const lease = this.leases.get(deliveryId);
 		if (!lease || lease.terminalId !== terminalId) return false;
+		if (lease.openCode) {
+			this.leases.delete(deliveryId);
+			if (entered) repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "listener", this.now());
+			return true;
+		}
 		this.leases.delete(deliveryId);
 		if (entered) {
 			repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "mod", this.now());
@@ -1071,7 +1114,8 @@ export class PeerMessenger {
 
 	/** Every task with something pending, leases past their time included. */
 	sweep(): void {
-		for (const id of this.rootGeneration.keys()) if (!this.isLive(id)) this.rootGeneration.delete(id);
+		for (const id of this.rootGeneration.keys())
+			if (!this.isLive(id)) this.rootGeneration.delete(id);
 		const now = this.now();
 		for (const [terminalId, s] of this.starting) {
 			if (now - s.at <= STARTING_WATCH_MS) continue;
@@ -1117,9 +1161,7 @@ export class PeerMessenger {
 		}
 		let result: ReturnType<PeerMessenger["deliverParts"]> = none;
 		for (const [terminalId, batch] of groups) {
-			let origin = terminalId
-				? repo.getSessionByPeerRoute(db, terminalId)
-				: undefined;
+			let origin = terminalId ? repo.getSessionByPeerRoute(db, terminalId) : undefined;
 			if (terminalId && origin?.taskId !== taskId) {
 				this.fail(task, batch, "the asking tab no longer exists");
 				continue;
@@ -1220,8 +1262,15 @@ export class PeerMessenger {
 			? this.listenerFor(task.id, live.terminalId, Boolean(origin))
 			: null;
 		// Allow one full poll window for a fresh OpenCode pane to report its root.
-		if (!listenerTerminal && live?.agentId === "opencode" && origin && !origin.agentSessionId) {
-			const expired = batch.filter((m) => !outsideSender(m) && this.now() - (m.createdAt ?? 0) >= WAIT_WINDOW_MS);
+		if (
+			(!listenerTerminal || this.waiters.get(listenerTerminal)?.openCode === "home") &&
+			live?.agentId === "opencode" &&
+			origin &&
+			!origin.agentSessionId
+		) {
+			const expired = batch.filter(
+				(m) => !outsideSender(m) && this.now() - (m.createdAt ?? 0) >= WAIT_WINDOW_MS,
+			);
 			if (expired.length) {
 				this.fail(task, expired, UNKNOWN_CONVERSATION);
 				batch = batch.filter((m) => !expired.includes(m));
@@ -1251,6 +1300,26 @@ export class PeerMessenger {
 			case "listener": {
 				const w = listenerTerminal ? this.waiters.get(listenerTerminal) : undefined;
 				if (!w || !listenerTerminal) return "wait";
+				if (w.openCode) {
+					if (w.openCode !== "idle") return "wait";
+					const message = batch[0]!;
+					const deliveryId = randomUUID();
+					// A retry uses the same OpenCode message ID even if the acknowledgement was lost.
+					const time = BigInt.asUintN(48, BigInt(message.createdAt ?? 0) << 12n)
+						.toString(16)
+						.padStart(12, "0");
+					const messageId = "msg_" + time + message.id.replaceAll("-", "");
+					this.leases.set(deliveryId, {
+						terminalId: listenerTerminal,
+						taskId: task.id,
+						ids: [message.id],
+						until: this.now() + WAIT_WINDOW_MS,
+						openCode: true,
+					});
+					this.dropWaiter(listenerTerminal);
+					w.resolve({ kind: "message", deliveryId, messageId, text: this.render([message]) });
+					return plan;
+				}
 				repo.markPeerMessagesDelivered(
 					this.deps.db,
 					batch.map((m) => m.id),

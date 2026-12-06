@@ -611,9 +611,9 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.
-		wait: (terminalId, conversationId, generation) => {
+		wait: (terminalId, conversationId, generation, openCode) => {
 			boardConnections.up(terminalId, false);
-			return peers.wait(terminalId, conversationId, generation);
+			return peers.wait(terminalId, conversationId, generation, openCode);
 		},
 		waitUser: (terminalId) => {
 			boardConnections.up(terminalId, false);
