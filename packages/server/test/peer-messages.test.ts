@@ -438,6 +438,26 @@ describe("messages between sibling tabs", () => {
 		const after = messenger.listSessions("pane").find((t) => t.you)!.address;
 		expect(messenger.send({ fromTerminalId: "other", to: after, body: "new" }).ok).toBe(true);
 		expect(await second.result).toMatchObject({ text: expect.stringContaining("new") });
+		const args = { fromTerminalId: "pane", conversationId: "ses_first", to: `tab:${task.id}:other`, body: "reply" };
+		expect(messenger.send(args).ok).toBe(false);
+		expect(messenger.outgoing(args).ok).toBe(false);
+		const restored = messenger.wait("pane", "ses_first");
+		const own = messenger.listSessions("pane").find((t) => t.you)!.address;
+		const receiver = messenger.wait("other");
+		expect(messenger.send(args).ok).toBe(true);
+		expect(await receiver.result).toMatchObject({ text: expect.stringContaining(own) });
+		restored.cancel();
+	});
+
+	it("holds a fresh OpenCode pane's message until its first conversation polls", async () => {
+		const task = addTask("fresh");
+		addSession(task, "opencode", "pane");
+		addSession(task, "claude", "sender");
+		expect(messenger.send({ fromTerminalId: "sender", to: `tab:${task.id}:pane`, body: "first" }).ok).toBe(true);
+		now += LISTENER_GRACE_MS + 1;
+		messenger.sweep();
+		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
+		expect(await messenger.wait("pane", "ses_first").result).toMatchObject({ text: expect.stringContaining("first") });
 	});
 
 	it("honors a close while the old process is stopping for a restart", async () => {

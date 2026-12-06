@@ -376,6 +376,11 @@ test("OpenCode keeps a buffered message with its root across a conversation swit
 		await event("session.idle", { sessionID: "second" });
 		if (delivered.length) throw Error("released on the wrong idle event");
 		await event("session.idle", { sessionID: "first" });
+		if (delivered.length) throw Error("released while another root was selected");
+		await event("tui.session.select", { sessionID: "first" });
+		const output = { args: {} };
+		await hooks["tool.execute.before"]({ tool: "ateam_board_send_message", sessionID: "first" }, output);
+		if (output.args.conversationId !== "first") throw Error("missing sender identity");
 		console.log(JSON.stringify(delivered));
 	`,
 	);

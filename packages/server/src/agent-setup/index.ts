@@ -232,7 +232,7 @@ export const AteamInbox = async ({ client }) => {
 
 	const flush = async (id) => {
 		const messages = held.get(id);
-		if (busy.has(id) || !messages?.length) return;
+		if (id !== sessionID || busy.has(id) || !messages?.length) return;
 		held.delete(id);
 		const text = messages.join("\\n\\n---\\n\\n");
 		busy.add(id);
@@ -272,10 +272,15 @@ export const AteamInbox = async ({ client }) => {
 		if (!id || id === sessionID) return;
 		sessionID = id;
 		void listen(id, ++generation);
+		void flush(id);
 	};
 
 	return {
-		"tool.execute.before": async (input) => {
+		"chat.message": async (input) => {
+			if (!children.has(input.sessionID)) select(input.sessionID);
+		},
+		"tool.execute.before": async (input, output) => {
+			if (input.tool === "ateam_board_send_message") output.args.conversationId = input.sessionID;
 			if (input.tool !== "desktop_computer" && input.tool !== "desktop_control" && !input.tool.startsWith("taskwindow_")) return;
 			await fetch(\`http://127.0.0.1:\${port}/hook/complete?terminalId=\${encodeURIComponent(terminalId)}&eventType=BrowserUse\`, {
 				signal: AbortSignal.timeout(2000),
@@ -290,7 +295,7 @@ export const AteamInbox = async ({ client }) => {
 			}
 			const id = p.sessionID;
 			if (!id || children.has(id)) return;
-			if (!sessionID) select(id);
+			if (!sessionID || event.type === "tui.session.select") select(id);
 			if (event.type === "session.status" && p.status?.type !== "idle") busy.add(id);
 			if (event.type === "session.idle" || (event.type === "session.status" && p.status?.type === "idle")) {
 				busy.delete(id);

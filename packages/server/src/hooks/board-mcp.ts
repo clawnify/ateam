@@ -48,6 +48,7 @@ export interface BoardHandlers {
 	listPeers(callerTerminalId?: string, search?: string): Promise<unknown>;
 	/** Queue a message to another task's agent and try to deliver it. */
 	sendMessage(req: {
+		conversationId?: string;
 		fromTerminalId: string;
 		to: string;
 		body: string;
@@ -232,6 +233,7 @@ const TOOLS = [
 					description:
 						"For a reply, copy the complete to address from the incoming message to reach the sending tab. For a sibling, use its address from list_sessions. For another task, use the task id from list_peers (or its exact name or branch). A merged or archived task can be messaged too.",
 				},
+				conversationId: { type: "string", description: "OpenCode supplies its calling conversation automatically." },
 				message: { type: "string", description: "What to tell them, at most 8000 characters." },
 			},
 			required: ["to", "message"],
@@ -643,7 +645,7 @@ async function callBoardTool(
 		const to = String(args.to ?? "");
 		const body = String(args.message ?? "");
 		if (!to || !body) return { text: "to and message are required", isError: true };
-		const res = await board.sendMessage({ fromTerminalId: ctx.callerTerminalId, to, body });
+		const res = await board.sendMessage({ fromTerminalId: ctx.callerTerminalId, to, body, ...(typeof args.conversationId === "string" ? { conversationId: args.conversationId } : {}) });
 		return { text: res.reason, isError: !res.ok };
 	}
 	return null;

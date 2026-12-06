@@ -455,9 +455,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			const found = await relay.find(address.task);
 			if (found.box === null) return { ok: false, reason: found.reason };
 			const out = peers.outgoing({
-				fromTerminalId: req.fromTerminalId,
+				...req,
 				to: found.taskId,
-				body: req.body,
 			});
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {

@@ -685,11 +685,13 @@ export class PeerMessenger {
 
 	/** Queue a message from the agent on `fromTerminalId` to the task `to`
 	 *  (an id, or a task's exact name or branch), then try to deliver it. */
-	send(req: { fromTerminalId: string; to: string; body: string }): SendResult {
+	send(req: { fromTerminalId: string; to: string; body: string; conversationId?: string }): SendResult {
 		const { db } = this.deps;
 		const now = this.now();
 		const sender = repo.getSessionByTerminal(db, req.fromTerminalId);
 		if (!sender) return { ok: false, reason: "only an agent working in a task can send messages" };
+		if (req.conversationId && sender.agentSessionId !== req.conversationId)
+			return { ok: false, reason: "Select the sending OpenCode conversation in this tab and retry." };
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -778,6 +780,7 @@ export class PeerMessenger {
 	 *  messages that task sent this one (they are kept here, the receiving end). */
 	outgoing(req: {
 		fromTerminalId: string;
+		conversationId?: string;
 		to: string;
 		body: string;
 	}):
@@ -788,6 +791,8 @@ export class PeerMessenger {
 		const task = session ? repo.getTask(db, session.taskId) : undefined;
 		if (!session || !task)
 			return { ok: false, reason: "only an agent working in a task can send messages" };
+		if (req.conversationId && session.agentSessionId !== req.conversationId)
+			return { ok: false, reason: "Select the sending OpenCode conversation in this tab and retry." };
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -967,7 +972,7 @@ export class PeerMessenger {
 		) {
 			repo.updateSession(db, session.id, {
 				agentSessionId: conversationId,
-				...(session.agentSessionId || session.status === "stopped"
+				...(session.agentSessionId || !runsAgent(session)
 					? { peerRouteId: randomUUID() }
 					: {}),
 			});
@@ -1240,6 +1245,7 @@ export class PeerMessenger {
 			case "restart":
 			case "launch":
 				if (origin && !origin.agentSessionId) {
+					if (live?.agentId === "opencode") return "wait";
 					const peers = batch.filter((m) => !outsideSender(m));
 					if (peers.length) {
 						this.fail(task, peers, UNKNOWN_CONVERSATION);
