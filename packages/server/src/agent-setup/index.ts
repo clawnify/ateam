@@ -845,7 +845,7 @@ export async function customOpenCodeTuiConfig(hooksDir: string, file: string): P
 	const config = { ...tui, ...top };
 	if (config.attention?.sounds) {
 		config.attention.sounds = Object.fromEntries(Object.entries(config.attention.sounds).map(([key, value]) => [
-			key, typeof value === "string" && value && !value.startsWith("~/") ? resolve(dir, value) : value,
+			key, typeof value === "string" && value && !value.startsWith("~/") && !value.startsWith("file:") ? resolve(dir, value) : value,
 		]));
 	}
 	const absolute = (spec: string) =>
@@ -860,9 +860,15 @@ export async function customOpenCodeTuiConfig(hooksDir: string, file: string): P
 	const hash = createHash("sha256").update(content).digest("hex");
 	const path = join(hooksDir, "opencode-tui", hash + ".json");
 	const tmp = path + "." + randomBytes(8).toString("hex");
-	await writeFile(tmp, content, { mode: 0o600 });
-	await rename(tmp, path);
-	return path;
+	try {
+		await writeFile(tmp, content, { mode: 0o600 });
+		await rename(tmp, path);
+		return path;
+	} catch {
+		await rm(tmp, { force: true }).catch(() => {});
+		console.warn("[ateam] Could not write the OpenCode inbox config; using the original TUI config");
+		return file;
+	}
 }
 
 /**

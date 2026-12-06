@@ -1263,7 +1263,7 @@ export class PeerMessenger {
 			: null;
 		// Allow one full poll window for a fresh OpenCode pane to report its root.
 		if (
-			(!listenerTerminal || this.waiters.get(listenerTerminal)?.openCode === "home") &&
+			(!listenerTerminal || this.waiters.get(listenerTerminal)?.openCode != null) &&
 			live?.agentId === "opencode" &&
 			origin &&
 			!origin.agentSessionId
@@ -1818,11 +1818,14 @@ export class PeerMessenger {
 		if (exact) return first ? preferred : null;
 		const ready = (w: Waiter<WaitOutcome>) => !w.openCode || w.openCode === "idle";
 		if (first && ready(first)) return preferred;
+		let fallback = first ? preferred : null;
 		for (const [terminalId, w] of this.waiters) {
-			if (w.taskId === taskId && ready(w) && this.deps.isLive(terminalId)) return terminalId;
+			if (w.taskId !== taskId || !this.deps.isLive(terminalId)) continue;
+			if (ready(w)) return terminalId;
+			fallback ??= terminalId;
 		}
 		// If every listener is busy, leave the message pending.
-		return first ? preferred : null;
+		return fallback;
 	}
 
 	private dropWaiter(terminalId: string): void {

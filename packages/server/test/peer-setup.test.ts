@@ -361,10 +361,12 @@ test("the explicit OpenCode TUI config keeps relative plugins and file reference
 	const file = join(dir, "custom-tui.jsonc");
 	await writeFile(
 		file,
-		'{ // keep settings\n "theme": "{file:theme}", "tui":{"plugin": [["./local.js", {"active":true}]],"attention":{"sounds":{"done":"sounds/done.wav"}}}, }',
+		'{ // keep settings\n "theme": "{file:theme}", "tui":{"plugin": [["./local.js", {"active":true}]],"attention":{"sounds":{"done":"sounds/done.wav","error":"file:///opt/sounds/error.wav"}}}, }',
 	);
 	const result = await customOpenCodeTuiConfig(join(dir, "hooks"), file);
 	const config = JSON.parse(await readFile(result, "utf8"));
+	expect(config.attention.sounds.error).toBe("file:///opt/sounds/error.wav");
+	expect(await customOpenCodeTuiConfig(join(dir, "unwritable-missing-parent"), file)).toBe(file);
 	expect(config.attention.sounds.done).toBe(join(dir, "sounds/done.wav"));
 	expect(config.theme).toBe("{file:" + join(dir, "theme") + "}");
 	expect(fileURLToPath(config.plugin[0][0])).toBe(join(dir, "local.js"));
