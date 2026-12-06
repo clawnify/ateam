@@ -125,7 +125,7 @@ export function ProjectSwitcher({
 			<Button
 				variant="outline"
 				size="sm"
-				className="h-8 w-full justify-start px-2 text-[13px] text-foreground has-[>svg]:px-2"
+				className="h-8 w-full justify-start px-1.5 text-[13px] text-foreground has-[>svg]:px-1.5"
 				onClick={onAdd}
 			>
 				<FolderPlus className="size-3.5" strokeWidth={1.75} />
