@@ -436,13 +436,31 @@ export const repo = {
 		return db.select().from(agentSessions).where(eq(agentSessions.terminalId, terminalId)).get();
 	},
 
-	// Latest-first: callers that want the most recent chat session (e.g. the
-	// cleanup preview) can take the first live one without re-sorting.
-	listSessionsByTask(db: AteamDb, taskId: string) {
+	getSessionByPeerRoute(db: AteamDb, route: string) {
 		return db
 			.select()
 			.from(agentSessions)
-			.where(eq(agentSessions.taskId, taskId))
+			.where(
+				or(
+					eq(agentSessions.peerRouteId, route),
+					and(isNull(agentSessions.peerRouteId), eq(agentSessions.terminalId, route)),
+				),
+			)
+			.get();
+	},
+
+	// Latest-first: callers that want the most recent chat session (e.g. the
+	// cleanup preview) can take the first live one without re-sorting.
+	listSessionsByTask(db: AteamDb, taskId: string, openOnly = false) {
+		return db
+			.select()
+			.from(agentSessions)
+			.where(
+				and(
+					eq(agentSessions.taskId, taskId),
+					openOnly ? isNull(agentSessions.exitedAt) : undefined,
+				),
+			)
 			.orderBy(desc(agentSessions.startedAt))
 			.all();
 	},
@@ -680,8 +698,10 @@ export const repo = {
 			.from(peerMessages)
 			.where(
 				and(
-					inArray(peerMessages.fromTaskId, [a, b]),
-					inArray(peerMessages.toTaskId, [a, b]),
+					or(
+						and(eq(peerMessages.fromTaskId, a), eq(peerMessages.toTaskId, b)),
+						and(eq(peerMessages.fromTaskId, b), eq(peerMessages.toTaskId, a)),
+					),
 					gte(peerMessages.createdAt, since),
 				),
 			)
