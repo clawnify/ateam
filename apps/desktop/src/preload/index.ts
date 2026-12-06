@@ -1,9 +1,11 @@
+import "./task-pins";
 import {
 	type AteamApi,
 	type AteamLead,
 	CH,
 	type KanbanColumn,
 	LEAD_CH,
+	LEAD_ROLE,
 	type LeadEvent,
 	type LeadHome,
 	type LoopDTO,
@@ -96,7 +98,9 @@ const api: AteamApi = {
 		install: (taskId) => ipcRenderer.invoke(CH.editorInstall, taskId),
 	},
 	browser: {
-		view: (taskId) => ipcRenderer.invoke(CH.browserViewUrl, taskId),
+		selectSession: (taskId, terminalId, target) =>
+			ipcRenderer.invoke(CH.browserSessionSelect, taskId, terminalId, target),
+		view: (taskId, terminalId) => ipcRenderer.invoke(CH.browserViewUrl, taskId, terminalId),
 		install: (taskId) => ipcRenderer.invoke(CH.browserInstall, taskId),
 	},
 	search: {
@@ -117,7 +121,8 @@ const api: AteamApi = {
 		templates: () => ipcRenderer.invoke(CH.loopsTemplates),
 		create: (input) => ipcRenderer.invoke(CH.loopsCreate, input),
 		update: (input) => ipcRenderer.invoke(CH.loopsUpdate, input),
-		remove: (id) => ipcRenderer.invoke(CH.loopsDelete, id),
+		remove: (id, opts) => ipcRenderer.invoke(CH.loopsDelete, id, opts),
+		state: (id) => ipcRenderer.invoke(CH.loopsState, id),
 		onUpdated: (cb: (loops: LoopDTO[]) => void) => {
 			const handler = (_: unknown, loops: LoopDTO[]) => cb(loops);
 			ipcRenderer.on(CH.evtLoopsUpdated, handler);
@@ -233,6 +238,7 @@ const host: AteamHost = {
 	},
 	macLinkStatus: () => ipcRenderer.invoke(HOST_CH.macLinkStatus),
 	macLinkSet: (on) => ipcRenderer.invoke(HOST_CH.macLinkSet, on),
+	linkedSet: (member, linked) => ipcRenderer.invoke(HOST_CH.linkedSet, member, linked),
 	provision: (alias, input) => ipcRenderer.invoke(HOST_CH.provision, alias, input),
 	install: (dest, opts) => ipcRenderer.invoke(HOST_CH.install, dest, opts),
 	createBox: (spec) => ipcRenderer.invoke(HOST_CH.createBox, spec),
@@ -293,7 +299,9 @@ const lead: AteamLead = {
 	updateSettings: (machine, patch) => ipcRenderer.invoke(LEAD_CH.updateSettings, machine, patch),
 	snapshot: (opts) => ipcRenderer.invoke(LEAD_CH.snapshot, opts),
 	older: (beforeId, limit) => ipcRenderer.invoke(LEAD_CH.older, beforeId, limit),
-	send: (text, files, expectedBox) => ipcRenderer.invoke(LEAD_CH.send, text, files, expectedBox),
+	mainHistory: (id, request) => ipcRenderer.invoke(LEAD_ROLE.mainChat, id, request),
+	send: (text, files, expectedBox, id) =>
+		ipcRenderer.invoke(LEAD_CH.send, text, files, expectedBox, id),
 	attach: (paths, expected) => ipcRenderer.invoke(LEAD_CH.attach, paths, expected),
 	attachBytes: (name, data, expected) =>
 		ipcRenderer.invoke(LEAD_CH.attachBytes, name, data, expected),
@@ -315,6 +323,7 @@ const lead: AteamLead = {
 	home: () => ipcRenderer.invoke(LEAD_CH.home),
 	setHome: (box) => ipcRenderer.invoke(LEAD_CH.setHome, box),
 	setFallback: (box) => ipcRenderer.invoke(LEAD_CH.setFallback, box),
+	control: (pairId, target) => ipcRenderer.invoke(LEAD_ROLE.control, pairId, target),
 	onHome: (cb: (home: LeadHome) => void) => {
 		const handler = (_: unknown, home: LeadHome) => cb(home);
 		ipcRenderer.on(LEAD_CH.evtHome, handler);

@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { SimpleGit } from "simple-git";
 import { GitCoreError } from "./errors";
-import { baseRef, gitFor, refExists, safeRaw } from "./git-client";
+import { baseRef, gitFor, refExists, safeRaw, worktreeGit } from "./git-client";
 import { detectDefaultBranch, ensureWorktreesIgnored } from "./project";
 import { slugify } from "./util";
 import { safeResolveWorktreePath } from "./worktree-paths";
@@ -345,7 +345,7 @@ export async function createTask(input: CreateTaskInput): Promise<TaskInfo> {
 	await git.raw(["worktree", "add", "--no-track", "-b", branch, worktreePath, startPoint]);
 
 	// Record the base branch so update/merge know what to diff/merge against.
-	await gitFor(worktreePath).raw(["config", `branch.${branch}.base`, baseBranch]);
+	await worktreeGit(worktreePath).raw(["config", `branch.${branch}.base`, baseBranch]);
 
 	return { slug, branch, baseBranch, worktreePath };
 }

@@ -72,7 +72,7 @@ import { GithubIssues } from "./github-issues";
 import { createIssueTask } from "./issue-tasks";
 import { refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
-import { LOOP_TEMPLATES } from "./loops/templates";
+import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
 import type { ClearProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
@@ -225,9 +225,11 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			};
 		}
 		const reason =
-			changed === null && !existsSync(task.worktreePath)
-				? "merged, worktree folder already gone"
-				: "merged, clean, no live session";
+			changed !== null
+				? "merged, clean, no live session"
+				: existsSync(task.worktreePath)
+					? "merged, folder is no longer a git worktree"
+					: "merged, worktree folder already gone";
 		return { recommended: true, reason, live, changed };
 	}
 
@@ -490,9 +492,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		[CH.peersSendFromLead]: async (req: { taskId: string; body: string }) =>
 			engine.messageFrom("lead", { to: req.taskId, body: req.body }),
 		// An agent on a linked box (cross-box): this box's tasks, and a message to one.
-		[CH.peersList]: async (req?: { search?: unknown }) =>
+		[CH.peersList]: async (req?: { search?: unknown; recipient?: unknown }) =>
 			engine.peersForBox(
 				typeof req?.search === "string" && req.search.trim() ? req.search.trim() : undefined,
+				typeof req?.recipient === "string" ? req.recipient.trim() : undefined,
 			),
 		// The user replying to a task's agent from the Lead chat, without opening it.
 		[CH.tasksMessage]: async (req: { taskId: string; body: string }) =>
@@ -858,9 +861,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		// The box's browser view (noVNC). Nothing to start: install-browser.sh runs
 		// it as services. taskId only routes the call to the task's engine.
+		[CH.browserSessionSelect]: (taskId: string, terminalId: string, target: unknown) => {
+			if (!services.sessionBrowsers) throw new Error("This session has no shared browser.");
+			return services.sessionBrowsers.select(taskId, terminalId, target);
+		},
 		[CH.sharedBrowserView]: async () => openBrowserView(services.userDataDir),
-		[CH.browserView]: async (taskId: string, resolveHost?: boolean) => {
+		[CH.browserView]: async (taskId: string, resolveHost?: boolean, terminalId?: string) => {
 			const task = requireTask(services, taskId);
+			const session = terminalId ? repo.getSessionByTerminal(db, terminalId) : undefined;
+			if (session?.taskId === taskId && (session.browserRoute === "own" || session.browserRoute === "own-new" || session.browserRoute === "own-unavailable"))
+				return openBrowserView(services.userDataDir);
 			if (task.browserHost?.startsWith("mac:"))
 				throw new Error("This task uses Chrome on its paired Mac. Open Chrome on that Mac to view its tabs.");
 			if (task.browserHost && resolveHost === true) return { host: task.browserHost };
@@ -964,8 +974,18 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			engine.sendLoopsUpdated();
 			return loops;
 		},
-		[CH.loopsDelete]: (id: string) => {
+		// A loop's notes, read by a move to another environment (readLoopNotes).
+		[CH.loopsState]: (id: string) => readLoopNotes(db, id),
+		// `archiveTask`: a move to another environment. The loop's task stays here
+		// with its worktree, archived, rather than turning into a plain task in
+		// the sidebar that starts its agent again when opened.
+		[CH.loopsDelete]: (id: string, opts?: { archiveTask?: boolean }) => {
+			const archive = opts?.archiveTask ? loopTaskId(db, id) : null;
 			const loops = loopRunner.deleteUserLoop(id);
+			if (archive) {
+				repo.updateTask(db, archive, { archivedAt: Date.now() });
+				engine.sendTaskUpdated(archive);
+			}
 			engine.sendLoopsUpdated();
 			return loops;
 		},

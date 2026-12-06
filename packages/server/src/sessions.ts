@@ -1,11 +1,12 @@
 // Task creation and terminal launch, shared by RPC, the board MCP and Loops.
 // Every agent session uses the same launch path as the composer.
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
 import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
-import { type Effort, isEffort, resolveEffort } from "@ateam/protocol";
+import { type AgentStatus, type Effort, isEffort, resolveEffort, runsAgent } from "@ateam/protocol";
 import { readAgentEffort } from "./agent-effort";
 import {
 	BOARD_MCP_TOOLS,
@@ -13,16 +14,18 @@ import {
 	claudeModDir,
 	codexBoardMcpArgs,
 	codexHookArgs,
+	customOpenCodeTuiConfig,
 	ensureBoardMcpConfig,
 	ensureClaudeHooks,
 	peerToken,
 	removeAteamCodexHooks,
 } from "./agent-setup";
-import { ensureAntigravityConfig } from "./agent-setup/antigravity";
+import { ensureAntigravityPlugin, removeWorktreePlugin } from "./agent-setup/antigravity";
 import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
 import { codexThreadIsConversation, latestCodexThreadInDir } from "./codex-threads";
 import { shell } from "./headless";
 import { refreshLoginPath } from "./login-env";
+import { liveAgent } from "./pty/agent-quit";
 import type { Services } from "./services";
 import { labelTask } from "./task-labels";
 import { askConfiguredTextModel } from "./text-model";
@@ -98,13 +101,7 @@ export async function createSessionInCallerTask(
 	input: { callerTerminalId: string; agent: string; prompt?: string },
 ): Promise<{ taskId: string; terminalId: string; agent: string }> {
 	const caller = repo.getSessionByTerminal(services.db, input.callerTerminalId);
-	if (
-		!caller ||
-		caller.agentId === "shell" ||
-		caller.status === "stopped" ||
-		caller.exitedAt != null ||
-		!services.pty.has(caller.terminalId)
-	) {
+	if (!caller || !liveAgent(caller, (id) => services.pty.has(id))) {
 		throw new Error("only a live agent working in a task can create a session");
 	}
 	const task = repo.getTask(services.db, caller.taskId);
@@ -271,13 +268,7 @@ export function liveTabOn(
 ): { terminalId: string } | undefined {
 	const open = repo
 		.listSessionsByTask(services.db, taskId)
-		.find(
-			(s) =>
-				s.agentSessionId === conversationId &&
-				s.exitedAt == null &&
-				s.status !== "stopped" &&
-				services.pty.has(s.terminalId),
-		);
+		.find((s) => s.agentSessionId === conversationId && liveAgent(s, (id) => services.pty.has(id)));
 	return open ? { terminalId: open.terminalId } : undefined;
 }
 
@@ -307,14 +298,24 @@ export function isCodexSideThreadEvent(
  * turn's end. With the id on the row, a restart or a restored tab resumes it by
  * id, and two of them at once meet in spawnAgentInTask instead of putting two
  * agents on it. Never over an id already there: Ateam minted it, or a resume
- * picked it.
+ * picked it. Except in a pane whose agent quit (`stopped`, pty/agent-quit.ts):
+ * a Start there is an agent the user ran by hand (engine.ts,
+ * sessionStatusAfter), and the conversation is the one it reports. Kept on
+ * the old id, a restart would kill it and reopen the one that quit.
  */
 export function adoptReportedConversation(
 	db: Services["db"],
-	session: { id: string; agentId: string; agentSessionId: string | null },
+	session: { id: string; agentId: string; agentSessionId: string | null; status: AgentStatus },
 	reportedId: string | undefined,
+	eventType?: string,
 ): void {
-	if (!reportedId || session.agentSessionId) return;
+	if (!reportedId) return;
+	if (eventType === "Start" && !runsAgent(session)) {
+		if (reportedId !== session.agentSessionId)
+			repo.updateSession(db, session.id, { agentSessionId: reportedId, peerRouteId: randomUUID() });
+		return;
+	}
+	if (session.agentSessionId) return;
 	if (getAgent(session.agentId)?.sessionIdFlag) return;
 	repo.updateSession(db, session.id, { agentSessionId: reportedId });
 }
@@ -519,13 +520,6 @@ async function launchAgent(
 			: undefined
 		: desktopMcpConfig(services.userDataDir);
 	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
-	if (agent.id === "antigravity") {
-		await ensureAntigravityConfig(task.worktreePath, [
-			"ateam_board",
-			...(desktop ? ["desktop"] : []),
-			...(taskwindow ? ["taskwindow"] : []),
-		]);
-	}
 	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
@@ -575,7 +569,21 @@ async function launchAgent(
 		hooksDir: services.hooksDir,
 		token,
 	});
-	if (agent.id === "antigravity") env.ATEAM_WORKTREE = task.worktreePath;
+	if (agent.id === "opencode" && process.env.OPENCODE_TUI_CONFIG && process.env.OPENCODE_CONFIG_DIR) {
+		try {
+			env.OPENCODE_TUI_CONFIG = await customOpenCodeTuiConfig(
+				services.hooksDir, resolve(task.worktreePath, process.env.OPENCODE_TUI_CONFIG),
+			);
+		} catch (error) {
+			console.warn("[ateam] Could not load the explicit OpenCode TUI configuration", error instanceof Error ? error.name : "");
+		}
+	}
+	if (agent.id === "antigravity") {
+		env.ATEAM_WORKTREE = task.worktreePath;
+		// The home agy will read: the one in the env it is launched with.
+		await ensureAntigravityPlugin(env.HOME || homedir());
+		await removeWorktreePlugin(task.worktreePath);
+	}
 	// Run the agent in a login shell, then drop to an interactive shell so
 	// the pane stays usable after the agent exits. Auto appends the agent's
 	// automatic-mode flag; resume relaunches its most recent conversation here.

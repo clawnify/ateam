@@ -1,4 +1,10 @@
-import { activeLead, isLeadRole, type LeadPair, type LeadRole } from "@ateam/protocol";
+import {
+	activeLead,
+	leadControlTarget,
+	isLeadRole,
+	type LeadPair,
+	type LeadRole,
+} from "@ateam/protocol";
 
 export interface Binding {
 	key: string;
@@ -8,6 +14,14 @@ export interface Target {
 	key: string | null;
 	label: string;
 	notice?: string;
+	control?: { key: string; pairId: string; target: "main" | "fallback"; label: string };
+	relay?: string;
+	readOnly?: true;
+	chatKey?: string;
+	historyVersion?: string;
+	mainHistory?: Pick<Target, "key" | "label" | "relay" | "historyVersion" | "chatKey"> & {
+		pairId: string;
+	};
 }
 export const checking: Target = {
 	key: null,
@@ -49,6 +63,30 @@ export function resolveLeadRole(
 		pair,
 	};
 	const name = activeLead(found.role);
+	if (!direct && !pair.mac && reports.every((r) => r.role.pair.id === pair.id)) {
+		const main = reports.find(
+			(r) => r.role.self === pair.main && r.role.control && (!r.role.active || r.role.offline),
+		);
+		if (main && !reports.some((r) => r.role.active && !r.role.offline)) {
+			return {
+				binding,
+				target: {
+					key: main.key,
+					chatKey: JSON.stringify([pair.id, "main"]),
+					label: "Main Lead on " + pair.main + " (offline)",
+					...(!main.role.offline && {
+						readOnly: true,
+						control: {
+							key: main.key,
+							pairId: pair.id,
+							target: "main",
+							label: "Take control on " + pair.main,
+						},
+					}),
+				},
+			};
+		}
+	}
 	if (
 		!name ||
 		reports.some(
@@ -65,19 +103,51 @@ export function resolveLeadRole(
 		};
 	}
 	const label = `${active === "main" ? "Main" : "Fallback"} Lead on ${name}`;
-	if (pair.mac && active === "main") {
-		return {
-			binding,
-			target: {
-				key: null,
-				label,
-				notice: `Open the chat on ${pair.main}. When ${pair.fallback} takes over, its chat opens here.`,
-			},
-		};
-	}
-	const key = reports.find((r) => r.role.self === name)?.key ?? null;
+	const keepFallback = leadControlTarget(direct?.role ?? found.role) === "fallback";
+	const control: Target["control"] = direct?.role.control
+		? {
+				key: direct.key,
+				pairId: pair.id,
+				target: keepFallback ? "fallback" : "main",
+				label: keepFallback
+					? (active === "main" ? "Take control on " : "Keep control on ") + pair.fallback
+					: "Return control to " + pair.main,
+			}
+		: undefined;
+	const owner = reports.find((r) => r.role.pair.id === pair.id && r.role.self === name);
+	const directKey = pair.mac && active === "main" ? null : owner?.key;
+	const relay = active === "main" && !directKey && direct?.role.relay === true;
+	const main =
+		!pair.mac && reports.find((r) => r.role.pair.id === pair.id && r.role.self === pair.main);
+	const mainKey = main && main.key;
+	const mainHistory =
+		active === "fallback" && (mainKey || direct?.role.relay)
+			? {
+					key: mainKey || direct!.key,
+					pairId: pair.id,
+					chatKey: JSON.stringify([pair.id, "main"]),
+					label: "Main Lead on " + pair.main,
+					...(!mainKey && { relay: pair.id, historyVersion: direct?.role.historyVersion }),
+				}
+			: undefined;
+	const key = directKey ?? (relay ? direct?.key : null) ?? null;
 	return {
 		binding,
-		target: { key, label, ...(!key ? { notice: `Connect ${name} to open its chat.` } : {}) },
+		target: {
+			key,
+			label,
+			chatKey: JSON.stringify([pair.id, active]),
+			...(relay && { relay: pair.id, readOnly: true, historyVersion: direct?.role.historyVersion }),
+			...(mainHistory && { mainHistory }),
+			...(control && { control }),
+			...(!key && {
+				notice:
+					pair.mac && active === "main"
+						? "Open the chat on " +
+							pair.main +
+							", or pair and update both machines to open it here."
+						: "Connect " + name + " to open its chat.",
+			}),
+		},
 	};
 }

@@ -20,6 +20,7 @@
 import {
 	type BoxSnapshot,
 	createAggregate,
+	LEARN_FROM,
 	type LoopDTO,
 	offlineHandle,
 	type ProjectDTO,
@@ -36,10 +37,6 @@ interface Member {
 	readonly live: boolean;
 	handle(method: string, args: unknown[]): unknown;
 }
-
-// Pushes that name a task or a loop no read has returned yet (an agent, a loop or
-// the Lead started it): learned, so opening it reaches the box that sent it.
-const LEARN_FROM = new Set(["taskUpdated", "loopsUpdated"]);
 
 export interface Fleet {
 	/** The merged board's RPC. Build the board's AteamApi over this. */

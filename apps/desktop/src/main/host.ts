@@ -37,6 +37,7 @@ import {
 	filled,
 	type GithubAccessDTO,
 	INSTALL_SH_URL,
+	LEARN_FROM,
 	NEEDS_PAIRING,
 	type PairingGrantDTO,
 	type PairingInviteDTO,
@@ -215,7 +216,7 @@ export interface Host {
 	editorUrl(taskId: string): Promise<{ url: string } | { needsInstall: true }>;
 	/** Resolve the URL THIS client loads for a box task's browser (noVNC, signed
 	 *  in), over the ssh forward or the tailnet endpoint. */
-	browserUrl(taskId: string): Promise<{ url: string }>;
+	browserUrl(taskId: string, terminalId?: string): Promise<{ url: string }>;
 	/** Connect the box if needed, then clone+register a repo ON it (from its remote URL). */
 	provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO>;
 	/** Install the ateam engine on a reachable SSH box (idempotent), streaming the
@@ -289,6 +290,7 @@ export interface BoxLink {
 	identity?: string;
 	rpc: RpcClient;
 	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
@@ -372,7 +374,13 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 
 	function bindEvents(backend: Backend): () => void {
 		const offs = FORWARDED.map(({ event, channel }) =>
-			backend.on(event, (payload) => broadcast(channel, payload)),
+			backend.on(event, (payload) => {
+				// A task made on a box after the board read its project (from the phone,
+				// a loop, the Lead) reaches the board only through this push. Learned
+				// first, so opening it reaches the box and not this Mac's engine.
+				if (LEARN_FROM.has(event)) agg.learn(backend, payload);
+				broadcast(channel, payload);
+			}),
 		);
 		return () => {
 			for (const off of offs) off();
@@ -707,6 +715,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		links.set(alias, {
 			rpc,
 			supportsLeadRole: info.supportsLeadRole,
+			supportsMainChat: info.supportsMainChat,
 			version: info.protocolVersion,
 			identity: info.installationId ?? info.pairing?.device,
 			supportsSharedBrowser: info.supportsSharedBrowser,
@@ -1716,13 +1725,13 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		return { url: `http://127.0.0.1:${editorLocalPort(alias)}` };
 	}
 
-	async function browserUrl(taskId: string): Promise<{ url: string }> {
+	async function browserUrl(taskId: string, terminalId?: string): Promise<{ url: string }> {
 		const backend = agg.ownerOf.get(taskId);
 		if (!backend || backend.kind === "local")
 			throw new Error(
 				"This task runs on this Mac, so its browser is your own Chrome: use the Chrome button.",
 			);
-		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true])) as
+		let view = (await agg.handleFor(taskId, CH.browserView, [taskId, true, terminalId])) as
 			| BrowserViewDTO
 			| { host: string };
 		let alias: string | null = null;

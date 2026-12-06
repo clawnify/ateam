@@ -1,6 +1,7 @@
 import type { SessionHitDTO, TaskDTO } from "@ateam/protocol";
 import { Search, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { findTasks } from "../task-search";
 
 /**
  * The topbar search box and its results popover.
@@ -9,8 +10,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *   `#tag …`  filters the board and sidebar (see matchesTagQuery in App).
  *   anything  searches, and answers in this popover — never by hiding cards.
  *
- * Typing matches the tasks ALREADY IN THIS WINDOW — name, branch, description —
- * and nothing else. It costs a pass over an array, so there is nothing to
+ * Typing matches the tasks ALREADY IN THIS WINDOW — name, branch, summary,
+ * description, ranked by findTasks — and nothing else. It costs a pass over an
+ * array, so there is nothing to
  * debounce and nothing to cancel. Transcripts are deliberately not in that
  * path: reading a board's session history is hundreds of MB off disk, and
  * paying it per keystroke made the box the most expensive control in the app.
@@ -98,24 +100,14 @@ export function TaskSearch({
 	const rows = useMemo<Row[]>(() => {
 		if (!open) return [];
 		if (aiHits) return aiHits.map((hit) => sessionRow(hit, onOpenSession));
-		const needle = trimmed.toLowerCase();
-		const out: Row[] = [];
-		for (const task of tasks) {
-			if (out.length >= MAX_TASK_ROWS) break;
-			const matched =
-				task.name.toLowerCase().includes(needle) ||
-				task.branch.toLowerCase().includes(needle) ||
-				(task.description?.toLowerCase().includes(needle) ?? false);
-			if (!matched) continue;
-			out.push({
-				kind: "result",
-				key: task.id,
-				name: task.name,
-				subtitle: "",
-				meta: describeTask(task),
-				open: () => onOpenTask(task),
-			});
-		}
+		const out: Row[] = findTasks(tasks, trimmed, MAX_TASK_ROWS).map((task) => ({
+			kind: "result",
+			key: task.id,
+			name: task.name,
+			subtitle: "",
+			meta: describeTask(task),
+			open: () => onOpenTask(task),
+		}));
 		out.push({ kind: "ai" });
 		return out;
 	}, [open, aiHits, trimmed, tasks, describeTask, onOpenTask, onOpenSession]);

@@ -345,7 +345,7 @@ describe("spawnAgentInTask and a task parked on an outside party", () => {
 		const mcp = command.indexOf("--mcp-config");
 		expect(mcp).toBeGreaterThan(command.indexOf("'hi there'"));
 		expect(command).toContain(
-			"--allowedTools 'mcp__ateam_board__get_board,mcp__ateam_board__create_session,mcp__ateam_board__set_status,mcp__ateam_board__set_waiting,mcp__ateam_board__list_peers,mcp__ateam_board__send_message,mcp__ateam_board__ask_user,mcp__ateam_board__show_page'",
+			"--allowedTools 'mcp__ateam_board__get_board,mcp__ateam_board__create_session,mcp__ateam_board__list_sessions,mcp__ateam_board__set_status,mcp__ateam_board__set_waiting,mcp__ateam_board__list_peers,mcp__ateam_board__send_message,mcp__ateam_board__ask_user,mcp__ateam_board__show_page'",
 		);
 		// The config file names this terminal, which is how set_waiting knows whose card it is.
 		const file = /--mcp-config '([^']+)'/.exec(command)?.[1] ?? "";
@@ -480,6 +480,43 @@ describe("adoptReportedConversation", () => {
 		const s = tab("codex", null);
 		adoptReportedConversation(db, s, undefined);
 		expect(idOf(s.id)).toBeNull();
+	});
+
+	// A pane whose agent quit is a shell (`stopped`, pty/agent-quit.ts). A Start
+	// there is an agent the user ran by hand, on a conversation of its choosing:
+	// kept on the old id, a restart would kill it and reopen the one that quit.
+	describe("in a pane whose agent quit", () => {
+		const quit = (agentId: string, agentSessionId: string | null) => {
+			const s = tab(agentId, agentSessionId);
+			repo.updateSession(db, s.id, { status: "stopped" });
+			return { ...s, status: "stopped" as const };
+		};
+
+		it("takes the conversation a hand-run agent's Start reports, over the old one", () => {
+			const s = quit("claude", "conv-quit");
+			adoptReportedConversation(db, s, "conv-by-hand", "Start");
+			expect(idOf(s.id)).toBe("conv-by-hand");
+		});
+
+		it("does the same for a harness that names its own", () => {
+			const s = quit("codex", "thread-quit");
+			adoptReportedConversation(db, s, "thread-by-hand", "Start");
+			expect(idOf(s.id)).toBe("thread-by-hand");
+		});
+
+		it("leaves the id alone for any other event, and without a reported id", () => {
+			const s = quit("claude", "conv-quit");
+			adoptReportedConversation(db, s, "conv-other", "Stop");
+			adoptReportedConversation(db, s, undefined, "Start");
+			expect(idOf(s.id)).toBe("conv-quit");
+		});
+
+		// A Start in a live agent's pane is a resume or a compaction, not a new agent.
+		it("never applies to a pane whose agent is still there", () => {
+			const s = tab("claude", "conv-live");
+			adoptReportedConversation(db, s, "conv-other", "Start");
+			expect(idOf(s.id)).toBe("conv-live");
+		});
 	});
 });
 

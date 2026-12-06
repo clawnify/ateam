@@ -3,7 +3,8 @@
 // with `client.macLink` on, the Mac offers itself on each connection it holds
 // (links:offer) and serves the box back down it (duplex.ts), narrowed to what a
 // link may do whatever the box says of itself: read the board and send messages,
-// never a terminal, git, or an answer in the user's name. The other way, this
+// never a terminal, git, or an answer in the user's name. A configured Lead
+// fallback can also read the main chat and relay text to it. The other way, this
 // Mac's own engine gets the boxes it holds as links (BoxLinks.attach), so agents
 // here list and message their tasks.
 //
@@ -14,6 +15,7 @@ import {
 	CH,
 	boxSupports,
 	linksClient,
+	runsAgent,
 	withTimeout,
 	type SessionDTO,
 	type TaskDTO,
@@ -46,6 +48,8 @@ export interface MacLink {
 	selectBrowser(alias: string, on: boolean): Promise<MacLinkStatusDTO>;
 	/** Turn it on or off, on every box held: answers once each has gone one way or the other. */
 	set(on: boolean): Promise<MacLinkStatusDTO>;
+	/** client.unlinked changed: leave the boxes taken out of Linked, join the rest. */
+	refresh(): Promise<MacLinkStatusDTO>;
 	dispose(): void;
 }
 
@@ -60,13 +64,7 @@ async function liveTaskName(link: BoxLink, { taskId, terminalId }: BrowserCaller
 	);
 	if (
 		task.id !== taskId ||
-		!sessions.some(
-			(s) =>
-				s.taskId === taskId &&
-				s.terminalId === terminalId &&
-				s.agentId !== "shell" &&
-				s.status !== "stopped",
-		)
+		!sessions.some((s) => s.taskId === taskId && s.terminalId === terminalId && runsAgent(s))
 	)
 		throw new Error("This task session has ended.");
 	return task.name;
@@ -81,6 +79,7 @@ export function startMacLink(
 	name: string,
 	log: (line: string) => void = () => {},
 	browser?: MacBrowser,
+	mainChat?: (alias: string, id: unknown, request: unknown) => Promise<unknown>,
 ): MacLink {
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
@@ -91,6 +90,8 @@ export function startMacLink(
 	const joining = new Map<string, Promise<void>>();
 	const problems = new Map<string, string>();
 	const on = () => readSettings().settings.client.macLink;
+	/** A box taken out of Linked on the Settings → Boxes map isn't linked with this Mac. */
+	const out = (alias: string) => (readSettings().settings.client.unlinked ?? []).includes(alias);
 
 	const leave = (alias: string) => {
 		joined.get(alias)?.leave();
@@ -108,7 +109,7 @@ export function startMacLink(
 
 	const tryJoin = async (alias: string): Promise<void> => {
 		const link = host.boxLink(alias);
-		if (!link || joined.get(alias)?.link === link) return;
+		if (!link || joined.get(alias)?.link === link || out(alias)) return;
 		leave(alias);
 		if (!boxSupports("macLink", link.version)) {
 			problems.set(alias, OLD_BOX);
@@ -125,6 +126,12 @@ export function startMacLink(
 		const exit = link.rpc.on("ptyExit", endSession);
 		const quit = link.rpc.on("agentQuit", endSession);
 		const stopServing = serveRpc(engine, dispatcher, link.back, [], {
+			peerChat:
+				mainChat &&
+				(async (id, _key, request) => {
+					if (!on() || host.boxLink(alias) !== link) throw new Error("This Mac link ended.");
+					return mainChat(alias, id, request);
+				}),
 			link: {
 				name: alias,
 				limiter,
@@ -156,8 +163,8 @@ export function startMacLink(
 			log(`[ateam] linking this Mac with ${alias} failed: ${message(e)}`);
 			return;
 		}
-		// Released, or switched off, while the box was answering.
-		if (host.boxLink(alias) !== link || !on()) {
+		// Released, switched off, or taken out of Linked while the box was answering.
+		if (host.boxLink(alias) !== link || !on() || out(alias)) {
 			stop();
 			return;
 		}
@@ -177,19 +184,33 @@ export function startMacLink(
 
 	const joinAll = () => Promise.all(host.heldBoxes().map((alias) => join(alias)));
 
-	const leaveAll = async () => {
-		await Promise.all(
-			[...joined].map(async ([alias, j]) => {
-				// Best effort: the box drops the link when the connection ends anyway.
-				await withTimeout(linksClient(j.link.rpc).withdraw(), OFFER_TIMEOUT_MS, "the box").catch(
-					() => {},
-				);
-				leave(alias);
-			}),
+	// Best effort: the box drops the link when the connection ends anyway.
+	const withdraw = async (alias: string, j: { link: BoxLink }) => {
+		await withTimeout(linksClient(j.link.rpc).withdraw(), OFFER_TIMEOUT_MS, "the box").catch(
+			() => {},
 		);
+		leave(alias);
+	};
+
+	const leaveAll = async () => {
+		await Promise.all([...joined].map(([alias, j]) => withdraw(alias, j)));
 		for (const alias of attached) links.drop(alias);
 		attached.clear();
 		problems.clear();
+	};
+
+	const refresh = async () => {
+		if (!on()) return;
+		await Promise.all(
+			[...joined].filter(([alias]) => out(alias)).map(([alias, j]) => withdraw(alias, j)),
+		);
+		for (const alias of [...attached]) {
+			if (!out(alias)) continue;
+			links.drop(alias);
+			attached.delete(alias);
+			problems.delete(alias);
+		}
+		await joinAll();
 	};
 
 	const status = (): MacLinkStatusDTO => ({
@@ -245,6 +266,10 @@ export function startMacLink(
 		async set(want) {
 			updateSettings({ client: { macLink: want } });
 			await (want ? joinAll() : leaveAll());
+			return status();
+		},
+		async refresh() {
+			await refresh();
 			return status();
 		},
 		dispose() {

@@ -118,6 +118,10 @@ export const repo = {
 	},
 
 	// ---- tasks ----
+	/** Addressable tasks include closed history. Only load the fields used for matching. */
+	listTaskAddresses(db: AteamDb) {
+		return db.select({ id: tasks.id, name: tasks.name, branch: tasks.branch }).from(tasks).all();
+	},
 	findTaskByIssue(db: AteamDb, issueUrl: string) {
 		return db.select().from(tasks).where(eq(tasks.issueUrl, issueUrl)).get();
 	},
@@ -144,12 +148,13 @@ export const repo = {
 	},
 
 	/**
-	 * Tasks of every project, column and archive state whose name, branch or
-	 * description holds each term (ASCII case ignored), newest first. Filtered
-	 * in SQLite, so a search stays cheap however much merged history piles up.
+	 * Tasks of every project, column and archive state whose name, branch,
+	 * summary or description holds each term (ASCII case ignored), newest first.
+	 * Filtered in SQLite, so a search stays cheap however much merged history
+	 * piles up.
 	 */
 	searchTasks(db: AteamDb, terms: string[], limit: number) {
-		const text = sql`lower(${tasks.name} || ' ' || ${tasks.branch} || ' ' || coalesce(${tasks.description}, ''))`;
+		const text = sql`lower(${tasks.name} || ' ' || ${tasks.branch} || ' ' || coalesce(${tasks.summary}, '') || ' ' || coalesce(${tasks.description}, ''))`;
 		return db
 			.select()
 			.from(tasks)
@@ -431,13 +436,31 @@ export const repo = {
 		return db.select().from(agentSessions).where(eq(agentSessions.terminalId, terminalId)).get();
 	},
 
-	// Latest-first: callers that want the most recent chat session (e.g. the
-	// cleanup preview) can take the first live one without re-sorting.
-	listSessionsByTask(db: AteamDb, taskId: string) {
+	getSessionByPeerRoute(db: AteamDb, route: string) {
 		return db
 			.select()
 			.from(agentSessions)
-			.where(eq(agentSessions.taskId, taskId))
+			.where(
+				or(
+					eq(agentSessions.peerRouteId, route),
+					and(isNull(agentSessions.peerRouteId), eq(agentSessions.terminalId, route)),
+				),
+			)
+			.get();
+	},
+
+	// Latest-first: callers that want the most recent chat session (e.g. the
+	// cleanup preview) can take the first live one without re-sorting.
+	listSessionsByTask(db: AteamDb, taskId: string, openOnly = false) {
+		return db
+			.select()
+			.from(agentSessions)
+			.where(
+				and(
+					eq(agentSessions.taskId, taskId),
+					openOnly ? isNull(agentSessions.exitedAt) : undefined,
+				),
+			)
 			.orderBy(desc(agentSessions.startedAt))
 			.all();
 	},
@@ -675,8 +698,10 @@ export const repo = {
 			.from(peerMessages)
 			.where(
 				and(
-					inArray(peerMessages.fromTaskId, [a, b]),
-					inArray(peerMessages.toTaskId, [a, b]),
+					or(
+						and(eq(peerMessages.fromTaskId, a), eq(peerMessages.toTaskId, b)),
+						and(eq(peerMessages.fromTaskId, b), eq(peerMessages.toTaskId, a)),
+					),
 					gte(peerMessages.createdAt, since),
 				),
 			)

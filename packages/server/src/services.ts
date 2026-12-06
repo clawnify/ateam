@@ -5,7 +5,7 @@ import {
 	type SessionScan,
 } from "@ateam/agents";
 import { type AgentSession, type AteamDb, type Project, repo, type Task } from "@ateam/db";
-import type { ProjectDTO, SessionDTO, TaskDTO } from "@ateam/protocol";
+import { type ProjectDTO, runsAgent, type SessionDTO, type TaskDTO } from "@ateam/protocol";
 import { type BoardConnections, boardToolsSentence } from "./board-connections";
 import type { FollowUps } from "./follow-ups";
 import type { HookServer } from "./hooks/hook-server";
@@ -13,6 +13,7 @@ import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
 import type { PtyClient } from "./pty/pty-client";
 import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
+import type { SessionBrowsers } from "./session-browsers";
 import { triageTask } from "./task-triage";
 import type { WaitTimers } from "./waits";
 import type { WorktreeGuard } from "./worktree-guard";
@@ -20,6 +21,7 @@ import type { WorktreeGuard } from "./worktree-guard";
 export interface Services {
 	browserRoute?: BrowserRoute;
 	sharedBrowser?: SharedBrowserHost;
+	sessionBrowsers?: SessionBrowsers;
 	db: AteamDb;
 	pty: PtyClient;
 	hooks: HookServer;
@@ -94,7 +96,7 @@ export function taskSessionAgents(
 	for (const s of repo.listSessionsByTask(db, taskId).reverse()) {
 		if (pty.has(s.terminalId)) {
 			// Quitting the agent leaves its live terminal at a shell prompt.
-			const id = s.status === "stopped" ? "shell" : s.agentId;
+			const id = runsAgent(s) ? s.agentId : "shell";
 			agentIds.push(id);
 			tabAgentIds.push(id);
 		} else if (s.exitReason === "reaped" || s.exitReason === "stranded") {
@@ -178,6 +180,7 @@ export function toSessionDTO(s: AgentSession): SessionDTO {
 		agentId: s.agentId,
 		terminalId: s.terminalId,
 		agentSessionId: s.agentSessionId ?? null,
+		browserRoute: s.browserRoute === "own-new" ? "own" : s.browserRoute === "preferred-new" ? "preferred" : s.browserRoute ?? undefined,
 		status: s.status,
 		cwd: s.cwd,
 		lastEventAt: s.lastEventAt ?? null,

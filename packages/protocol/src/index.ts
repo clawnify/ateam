@@ -195,7 +195,14 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // desktop alone.
 // v41: model effort discovery and per-launch overrides for tasks and loops.
 // v42: installation and stored link IDs, and conditional links:remove.
-export const PROTOCOL_VERSION = 42;
+// v43: a loop moves to another environment with its notes. loops:state reads a
+// loop's `.ateam/loop-state.md`, and a loop created with `config.movedNotes`
+// writes them into its new task's worktree on its first run. loops:delete takes
+// `{ archiveTask }`, which archives the task the loop leaves behind. A v42 box
+// answers the read "Unknown method", stores the key without writing it and
+// ignores the option, so a move to or from one leaves the notes behind and, from
+// one, its task in the sidebar; the dialog says so (FEATURE_MIN_VERSION.loopMoves).
+export const PROTOCOL_VERSION = 43;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -467,6 +474,10 @@ export const FEATURE_MIN_VERSION = {
 	 *  a Mac task that reached it would get no answer back. */
 	macLink: 40,
 	agentEffort: 41,
+	/** v43 added loops:state, `config.movedNotes` and loops:delete's `archiveTask`.
+	 *  Moving a loop to or from an older box leaves its notes behind (and, from
+	 *  one, its task unarchived), so the loop dialog says so first. */
+	loopMoves: 43,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;
@@ -478,6 +489,11 @@ export function boxSupports(feature: GatedFeature, engineVersion: number): boole
 
 export type KanbanColumn = "todo" | "running" | "needs_attention" | "review" | "merged";
 
+/**
+ * On a session, `stopped` is an ended session, and also a pane whose agent quit
+ * while its PTY lives on as a shell. To ask whether an agent is running in a
+ * tab, use runsAgent (session-tabs.ts), not `stopped` by hand.
+ */
 export type AgentStatus = "idle" | "running" | "awaiting_input" | "stopped";
 
 /** State of the branch's pull request, when one exists. */
@@ -737,6 +753,8 @@ export interface AgentDTO {
 }
 
 export interface SessionDTO {
+	/** Present when this session needs a browser choice or is using the box browser. */
+	browserRoute?: "unavailable" | "setup" | "own-unavailable" | "own" | "preferred";
 	id: string;
 	taskId: string;
 	agentId: string;
@@ -912,6 +930,12 @@ export interface ClientSettings {
 	 * Off until the user turns it on in Settings → Boxes.
 	 */
 	macLink: boolean;
+	/**
+	 * Boxes left out of Linked on the Settings → Boxes map, by alias: no links to
+	 * the other boxes or to this Mac while `crossBox` and `macLink` are on. A box
+	 * not listed joins, so a new box is linked as before. Read by the desktop alone.
+	 */
+	unlinked?: string[];
 }
 export type ThemeId = "dark" | "light" | "classic";
 
@@ -1171,8 +1195,9 @@ export interface CreateLoopInput {
  * Input for editing an existing user loop in place. Only the given fields
  * change; `config` is merged over the stored config (so runtime keys like
  * lastTaskId survive). The loop's project — and with it its environment — is
- * fixed at creation: moving engines means delete + recreate. No projectId here
- * also keeps the aggregate routing this call by the loop's own id.
+ * fixed on its engine: moving engines is a create on the target plus a delete
+ * here (the desktop's moveLoop). No projectId here also keeps the aggregate
+ * routing this call by the loop's own id.
  */
 export interface UpdateLoopInput {
 	id: string;
@@ -1210,6 +1235,7 @@ export interface SystemInfo {
 	protocolVersion: number;
 	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
 	supportsLeadRole?: true;
+	supportsMainChat?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1713,13 +1739,14 @@ export interface AteamApi {
 		install(taskId: string): Promise<void>;
 	};
 	browser: {
+		selectSession(taskId: string, terminalId: string, target: "own" | "preferred"): Promise<void>;
 		/**
 		 * Resolve the URL of the browser on this task's box: its Chrome's desktop in
 		 * noVNC, connected and signed in, for THIS client to load. Rejects with the
 		 * reason for a task on this Mac (its browser is your own Chrome) and, with
 		 * BROWSER_NOT_INSTALLED_ERROR, for a box with no browser installed.
 		 */
-		view(taskId: string): Promise<{ url: string }>;
+		view(taskId: string, terminalId?: string): Promise<{ url: string }>;
 		/**
 		 * Install the browser on the task's box (install-browser.sh: apt packages,
 		 * Chrome, TaskWindow, noVNC). Call only after the user said yes to a
@@ -1761,7 +1788,10 @@ export interface AteamApi {
 		templates(): Promise<LoopTemplateDTO[]>;
 		create(input: CreateLoopInput): Promise<LoopDTO[]>;
 		update(input: UpdateLoopInput): Promise<LoopDTO[]>;
-		remove(id: string): Promise<LoopDTO[]>;
+		/** `archiveTask` (v43) also archives the loop's task: a move leaves it behind. */
+		remove(id: string, opts?: { archiveTask?: boolean }): Promise<LoopDTO[]>;
+		/** The loop's notes (its `.ateam/loop-state.md`), or null. Needs v43. */
+		state(id: string): Promise<string | null>;
 		onUpdated(cb: (loops: LoopDTO[]) => void): () => void;
 	};
 	pty: {
@@ -1919,6 +1949,7 @@ export {
 	type AggregateBackend,
 	candidateId,
 	createAggregate,
+	LEARN_FROM,
 } from "./aggregate";
 // A box's board as last seen, served while the box isn't held.
 export {

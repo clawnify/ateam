@@ -1,0 +1,370 @@
+{
+  "source": "Scoped tools/list from taskwindow@0.2.21",
+  "license": "MIT License\n\nCopyright (c) 2026 Clawnify\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "tools": [
+    {
+      "name": "tabs_list",
+      "description": "List the tabs in your session (id, title, URL, active state) — by default only the tabs it created, grouped by task. Pass the sessionToken returned by tabs_create.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "tabs_create",
+      "description": "Open a new tab in your session's task group (in the agent's own window). The tab opens in the background: it never becomes the active tab and never takes focus, so the user's window, tab and app stay as they are. Your first call needs a \"task\" name for the whole job the user gave you, and returns a sessionToken — pass it as \"sessionToken\" in every subsequent browser tool call; concurrent agents' sessions never share tabs. Name the task and you must also pass \"longRunning\": whether the job might need more than an hour; a group for a shorter job closes itself after an hour idle. You get one group per session and it holds every tab of the job, however many sub-tasks that spans: later calls omit \"task\" (a name passed anyway is ignored, not a second group). Don't open a second tab for a page you already have: use reload or navigate on the existing tab (see tabs_list).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "URL to open (include the scheme, e.g. https://...)"
+          },
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Name for your session's tab group: the whole job the user asked for, NOT the page you are about to open or the sub-task in front of you — one word if possible, two at most (e.g. \"Research\" or \"Research competitors\"). Read once, on your first call; afterwards omit it, since every tab of this session joins that one group."
+          },
+          "longRunning": {
+            "type": "boolean",
+            "description": "Might this job need more than an hour to complete? Required on the first call of your session, the one that names the task. false: the group closes itself (tabs and all) once idle for an hour. true: it stays until unused for 30 days. To change your group's answer later, pass this on its own — passed alongside a \"task\", it is ignored with the name."
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Keep this tab painting at full rate while it stays in the background, as if someone were watching it. Off by default: a background tab paints barely at all, which most pages don't mind. Some only fetch or draw once seen, so turn this on if you suspect the page needs a viewer: skeleton placeholders or spinners that never resolve, a chart area that stays empty, an animation stuck mid-way, or a screenshot that times out. On a page already showing that, reload with render: true. It stays on for the tab, across navigations. This keeps Chrome's debugging banner visible until the tab closes. The tab is still never made active and never takes focus."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "tabs_close",
+      "description": "Close a tab.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          }
+        },
+        "required": [
+          "tabId"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "navigate",
+      "description": "Navigate a tab to a URL. Waits (up to 10s) for the load event, then returns the tab's URL and title. If the page has unsaved changes it answers \"Blocked\" instead of leaving (see onUnsaved).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Keep this tab painting at full rate while it stays in the background, as if someone were watching it. Off by default: a background tab paints barely at all, which most pages don't mind. Some only fetch or draw once seen, so turn this on if you suspect the page needs a viewer: skeleton placeholders or spinners that never resolve, a chart area that stays empty, an animation stuck mid-way, or a screenshot that times out. On a page already showing that, reload with render: true. It stays on for the tab, across navigations. This keeps Chrome's debugging banner visible until the tab closes. The tab is still never made active and never takes focus."
+          },
+          "onUnsaved": {
+            "type": "string",
+            "enum": [
+              "keep",
+              "discard"
+            ],
+            "description": "What to do if the page has unsaved changes and asks \"Leave site?\" first. \"keep\" (default): stay, so nothing is lost; the call returns \"Blocked\" and the tab is left as it was. \"discard\": leave and throw the changes away. Only discard once you know the changes don't matter (e.g. you saved them, or they were a test)."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "reload",
+      "description": "Reload a tab in place, like the browser's reload button, and wait (up to 10s) for the load event. Use this — not tabs_create — to refresh a page you already have open. If the page has unsaved changes it answers \"Blocked\" instead of reloading (see onUnsaved).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          },
+          "bypassCache": {
+            "type": "boolean",
+            "description": "Skip the HTTP cache, like a hard reload (default false)"
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Keep this tab painting at full rate while it stays in the background, as if someone were watching it. Off by default: a background tab paints barely at all, which most pages don't mind. Some only fetch or draw once seen, so turn this on if you suspect the page needs a viewer: skeleton placeholders or spinners that never resolve, a chart area that stays empty, an animation stuck mid-way, or a screenshot that times out. On a page already showing that, reload with render: true. It stays on for the tab, across navigations. This keeps Chrome's debugging banner visible until the tab closes. The tab is still never made active and never takes focus."
+          },
+          "onUnsaved": {
+            "type": "string",
+            "enum": [
+              "keep",
+              "discard"
+            ],
+            "description": "What to do if the page has unsaved changes and asks \"Leave site?\" first. \"keep\" (default): stay, so nothing is lost; the call returns \"Blocked\" and the tab is left as it was. \"discard\": leave and throw the changes away. Only discard once you know the changes don't matter (e.g. you saved them, or they were a test)."
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "dialog",
+      "description": "Answer the dialog a page is showing: an alert, a confirm, a prompt, or the \"Leave site? Changes you made may not be saved\" confirmation. Chrome draws these outside the page, so screenshots never show them, and the page can do nothing until one is answered. You need this when a tool result says a dialog opened or is blocking the tab (tabs_list marks such tabs too). accept = OK / Leave; dismiss = Cancel / Stay. Dismiss is the safe answer when unsure: it never discards work or confirms an action.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "dismiss"
+            ]
+          },
+          "promptText": {
+            "type": "string",
+            "description": "For a prompt dialog with action accept: the text to answer with"
+          },
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "computer",
+      "description": "Screenshot and low-level mouse/keyboard control of a tab via the Chrome DevTools Protocol. Actions: screenshot (PNG of the viewport, or full page with fullPage), left_click / right_click / middle_click / double_click / triple_click (at x,y read off a screenshot; see ref for models that cannot see screenshots), type (text into the focused element), key (named key press, e.g. Enter, Tab, Escape, ArrowLeft, Backspace), scroll (by dx/dy pixels), mouse_move, wait, idle. Screenshots are in CSS pixels (1 image pixel = 1 coordinate unit, on any display density), so read x,y straight off the last screenshot. Clicks, scrolls, typing and mouse_move are human by default: the pointer moves along a real path, scrolls arrive as a real wheel gesture, and text as real per-key events. That is what lazy-loading lists, infinite scroll, hover-revealed menus and type-ahead inputs are waiting for — they ignore a single jumbo scroll delta, a teleported cursor and insertText. It costs a few hundred ms per action; pass human:false for one instant synthetic event when speed matters more than realism. A native <select> opens a browser menu that clicks and keys cannot drive: set it with form_input. A scroll result reports how far the content actually moved, which on an infinite list can be less than asked. NOTE: while attached, Chrome shows a \"TaskWindow started debugging this browser\" infobar. Ordinary tabs disconnect after 10 seconds with no running browser calls; rendering and emulated-viewport tabs stay connected.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "screenshot",
+              "left_click",
+              "right_click",
+              "middle_click",
+              "double_click",
+              "triple_click",
+              "type",
+              "key",
+              "scroll",
+              "mouse_move",
+              "wait",
+              "idle"
+            ]
+          },
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          },
+          "x": {
+            "type": "integer",
+            "description": "X coordinate in viewport pixels (clicks, scroll origin, mouse_move)"
+          },
+          "y": {
+            "type": "integer",
+            "description": "Y coordinate in viewport pixels"
+          },
+          "ref": {
+            "type": "string",
+            "description": "Only for a model that cannot see screenshots: such a model reads the page with read_page or find and clicks an element by the ref they give it (e.g. e42), in place of x,y. If you can see screenshots, click at x,y on one as usual and leave this out. Clicks the element's centre, scrolling it into view; refused when something covers it."
+          },
+          "selector": {
+            "type": "string",
+            "description": "For clicks and mouse_move: a CSS selector, as a fallback when no ref is available"
+          },
+          "text": {
+            "type": "string",
+            "description": "Text for the \"type\" action"
+          },
+          "key": {
+            "type": "string",
+            "description": "Key name for the \"key\" action, e.g. \"Enter\", \"a\", \"ArrowDown\""
+          },
+          "dx": {
+            "type": "integer",
+            "description": "Horizontal scroll delta in pixels"
+          },
+          "dy": {
+            "type": "integer",
+            "description": "Vertical scroll delta in pixels (positive scrolls down). For \"idle\", the amplitude of the scroll jiggle, which is scrolled back so the page ends at the same offset."
+          },
+          "targetWidth": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "With human on (the default), the width in pixels of the thing being clicked. Fitts's Law uses it to pick the approach speed — a wide button is caught first time, a small one is approached carefully. Default 24."
+          },
+          "ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Milliseconds for the \"wait\" action (max 10000)"
+          },
+          "fullPage": {
+            "type": "boolean",
+            "description": "For \"screenshot\": capture the whole scrollable page instead of the viewport"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "read_page",
+      "description": "Structured accessibility-style snapshot of the page: a text tree of interactive elements and content, each labelled with a ref (e.g. e42) you can pass to form_input and file_upload (and to computer clicks, for a model that cannot see screenshots). Cheaper and more reliable than a screenshot for forms and navigation. A same-origin iframe is read as part of the page; a cross-origin one is a single iframe line.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "find",
+      "description": "Find elements on the page matching a query (matches role, accessible name and visible text, case-insensitive). Returns matching refs plus enough context to pick between them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_page_text",
+      "description": "Extract the page's visible text content (like copy-pasting the page body), same-origin iframes included.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 500000,
+            "description": "Truncate output to this many characters (default 50000)"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "form_input",
+      "description": "Fill a form field: text inputs, textareas, checkboxes, radios, <select>s and contenteditable elements. Targets the element by ref (from read_page/find) or a CSS selector; both reach into same-origin iframes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "description": "Value to set. For checkboxes/radios use true/false; for selects use the option value or visible text."
+          },
+          "ref": {
+            "type": "string",
+            "description": "Element ref from read_page/find (e.g. e42)"
+          },
+          "selector": {
+            "type": "string",
+            "description": "CSS selector as fallback when no ref is available"
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "Clear the field before typing (default true for text fields)"
+          },
+          "tabId": {
+            "type": "integer",
+            "description": "Tab ID from tabs_list. Defaults to the active tab in your session's task groups."
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    }
+  ]
+}

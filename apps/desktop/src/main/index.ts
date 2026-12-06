@@ -18,6 +18,7 @@ import { startMacLink } from "./mac-link";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
 import { showStartupFailure } from "./startup-failure";
+import { registerTaskPins } from "./task-pins";
 import { registerThemeIpc, savedTheme } from "./theme";
 import { createUpdateFlow } from "./update-flow";
 import { createWaitNotifier } from "./wait-notify";
@@ -272,6 +273,7 @@ app
 	.whenReady()
 	.then(async () => {
 		app.setName(APP_NAME);
+		registerTaskPins();
 		ipcMain.on(WINDOW_CH.fullScreen, (event) => {
 			event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
 		});
@@ -398,6 +400,10 @@ app
 			macLabel(),
 			(line) => console.log(line),
 			process.platform === "darwin" ? macBrowser : undefined,
+			async (alias, id, request) => {
+				if (!lead) throw new Error("The main Lead is starting.");
+				return lead.mainChat(alias, id, request);
+			},
 		);
 		const boardUrl = new URL(
 			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),
@@ -433,6 +439,19 @@ app
 		app.on("will-quit", () => macBrowser.end());
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
+		// The Settings → Boxes map: one set of linked machines over both switches.
+		ipcMain.handle(HOST_CH.linkedSet, async (_e, member: unknown, linked: unknown) => {
+			if (member !== null && typeof member !== "string") throw new Error("Invalid machine.");
+			const want = linked === true;
+			if (member === null) {
+				if (want) await crossBox.holdBoxesOut();
+				await macLink.set(want);
+			} else {
+				await crossBox.setLinked(member, want);
+				await macLink.refresh();
+			}
+			return { cross: await crossBox.status(), mac: macLink.status() };
+		});
 		registerThemeIpc(async () => {
 			const [projects, boxes] = await Promise.all([
 				host.router.handle(CH.projectsList, []) as Promise<unknown[]>,

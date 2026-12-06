@@ -12,6 +12,7 @@ import {
 	detectMerged,
 	diff,
 	fileDiff,
+	hasBranchCommits,
 	initRepository,
 	isBranchForName,
 	parseGithubRepo,
@@ -23,6 +24,9 @@ import {
 	safeResolveWorktreePath,
 	seedWorktree,
 	slugify,
+	trackingStatus,
+	uncommittedCount,
+	uncommittedWorkCount,
 	updateFromBase,
 	updateLocalMain,
 } from "../src/index";
@@ -671,6 +675,47 @@ describe("removeTask", () => {
 		expect(list.some((w) => w.branch === a.branch)).toBe(false);
 		const branches = await simpleGit(repo.work).raw(["branch", "--list"]);
 		expect(branches.includes(a.branch)).toBe(false);
+	});
+});
+
+// A task's worktree removed from git while a folder stays at its path (a tool
+// writing `.claude/settings.local.json` there recreates it). That folder sits
+// inside the main checkout, so plain git walks up into it: the card showed the
+// checkout's numbers and a commit would have landed on whatever it had out.
+describe("a task folder that is no longer a worktree", () => {
+	async function strandedTask() {
+		const task = await createTask({ repoPath: repo.work, name: "stranded" });
+		await simpleGit(repo.work).raw(["worktree", "remove", "--force", task.worktreePath]);
+		await mkdir(join(task.worktreePath, ".claude"), { recursive: true });
+		await writeFile(join(task.worktreePath, ".claude", "settings.local.json"), "{}\n");
+		// Work in the main checkout that must never be read as the task's.
+		await writeFile(join(repo.work, "checkout-only.txt"), "not the task's\n");
+		return task;
+	}
+
+	it("reads nothing from the checkout it sits in", async () => {
+		const task = await strandedTask();
+		expect(await uncommittedCount(task.worktreePath)).toBeNull();
+		expect(await uncommittedWorkCount(task.worktreePath)).toBeNull();
+		expect(await trackingStatus(task.worktreePath)).toBeNull();
+		expect(await hasBranchCommits(task.worktreePath, "main")).toBeUndefined();
+		const d = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
+		expect(d.files).toEqual([]);
+	});
+
+	it("refuses to commit into the checkout it sits in", async () => {
+		const task = await strandedTask();
+		const before = await headSha(repo.work);
+		await expect(commit({ worktreePath: task.worktreePath, message: "x" })).rejects.toThrow();
+		expect(await headSha(repo.work)).toBe(before);
+		expect(await porcelainStatus(repo.work)).toContain("checkout-only.txt");
+	});
+
+	it("still reads a real worktree", async () => {
+		const task = await createTask({ repoPath: repo.work, name: "healthy" });
+		await writeFile(join(task.worktreePath, "y.txt"), "y\n");
+		expect(await uncommittedCount(task.worktreePath)).toBe(1);
+		expect(await uncommittedCount(repo.work)).toBe(0);
 	});
 });
 

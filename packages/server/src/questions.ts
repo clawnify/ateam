@@ -35,6 +35,7 @@ const QUOTE = 300;
 /** What ask_user hands over: the model's arguments, not yet trusted. */
 export interface AskRequest {
 	callerTerminalId?: string;
+	conversationId?: string;
 	taskId: string;
 	text: string;
 	/** Labels, or objects with a label and what the agent knows about it. */
@@ -141,13 +142,20 @@ export function applyAskUser(
 	const page =
 		req.page == null ? null : validatePage({ html: req.page }, titleFrom(verdict.question.text));
 	if (page && !page.ok) return page;
+	const caller = req.callerTerminalId
+		? repo.getSessionByTerminal(db, req.callerTerminalId)
+		: undefined;
+	if (req.conversationId && caller?.agentSessionId !== req.conversationId)
+		return { ok: false, reason: "Select the asking conversation in this tab and retry." };
 	const questionId = randomUUID();
 	const queued = db.transaction((tx) => {
 		const pageId = page ? savePage(tx, task.id, page.title, page.html, now, true).id : undefined;
 		return repo.enqueueTaskQuestion(tx, task.id, {
 			id: questionId,
 			askedAt: now,
-			...(req.callerTerminalId ? { askingTerminalId: req.callerTerminalId } : {}),
+			...(req.callerTerminalId
+				? { askingTerminalId: caller?.peerRouteId ?? req.callerTerminalId }
+				: {}),
 			...verdict.question,
 			...(pageId ? { pageId } : {}),
 		});

@@ -24,6 +24,13 @@
 # is idempotent: a re-run installs what is missing and leaves running services be,
 # so it never closes a browser an agent is using.
 #
+# Option:
+#   --taskwindow-only  on a box where this script already ran, only bring
+#                     TaskWindow up to the version pinned below and restart its
+#                     daemon if that moved it. Chrome, apt and the desktop are
+#                     left alone. install.sh runs this on every engine update,
+#                     so a box's TaskWindow follows its Ateam release.
+#
 # Env knobs:
 #   ATEAM_BROWSER_VIEW_ADDR  <ip>:<port> noVNC ALSO listens on, beside
 #                     127.0.0.1:6080 (which the desktop app's ssh forward reaches).
@@ -31,12 +38,25 @@
 #                     `tailscale ip`, when an interface owns it) on port 6080, or
 #                     nothing with no tailnet. The VNC password is the second lock,
 #                     not the first: never set this to a public address.
-#   TASKWINDOW_VERSION       the TaskWindow release to pin (default below)
+#   TASKWINDOW_VERSION       a TaskWindow version to install exactly. Default: the
+#                     pin below, which never replaces a newer TaskWindow
 #   ATEAM_BROWSER_ALLOW_NO_SANDBOX  1 explicitly permits Chrome without its sandbox
 #                     on hosts that cannot support it. Never enabled by Ateam setup.
 set -euo pipefail
 
-TASKWINDOW_VERSION="${TASKWINDOW_VERSION:-0.2.13}"
+TASKWINDOW_ONLY=""
+for arg in "$@"; do
+	case "$arg" in
+	--taskwindow-only) TASKWINDOW_ONLY=1 ;;
+	*)
+		printf '\n!! unknown option: %s (the only option is --taskwindow-only)\n' "$arg" >&2
+		exit 1
+		;;
+	esac
+done
+
+TW_EXACT="${TASKWINDOW_VERSION:+1}"
+TASKWINDOW_VERSION="${TASKWINDOW_VERSION:-0.2.22}"
 # The Chrome Web Store id of TaskWindow; the store build pairs with the daemon by
 # this origin, so nobody has to click through a pairing.
 TASKWINDOW_EXTENSION_ID="adbfpkbjndcpjihceobeegkokblgifpe"
@@ -75,8 +95,10 @@ die() {
 
 if [ "$(id -u)" = 0 ]; then die "run this as the user that owns the agents, not as root"; fi
 [ "$SVC_MGR" != none ] || die "no systemd (and not a Sprite) on this box: nothing to keep the browser running"
-command -v apt-get >/dev/null || die "this installer needs a Debian/Ubuntu box (apt-get)"
-sudo -n true 2>/dev/null || die "this needs passwordless sudo once, for apt and Chrome's policy directory"
+if [ -z "$TASKWINDOW_ONLY" ]; then
+	command -v apt-get >/dev/null || die "this installer needs a Debian/Ubuntu box (apt-get)"
+	sudo -n true 2>/dev/null || die "this needs passwordless sudo once, for apt and Chrome's policy directory"
+fi
 command -v curl >/dev/null || die "curl is required"
 
 # The node the engine runs on, which install.sh pinned in its launcher and whose
@@ -94,11 +116,78 @@ NPM="$(dirname "$NODE")/npm"
 # browser installation working until an engine with desktop.js is installed.
 ENGINE_DIR="$(sed -n 's|^exec [^ ]* "\(.*\)/cli.js".*|\1|p' "$BIN_DIR/ateam" 2>/dev/null)"
 DESKTOP_ENTRY="$ENGINE_DIR/desktop.js"
-if [ ! -f "$DESKTOP_ENTRY" ]; then
+if [ -z "$TASKWINDOW_ONLY" ] && [ ! -f "$DESKTOP_ENTRY" ]; then
 	info "this engine predates desktop control; installing the compatible browser viewer"
 	# Pin the last compatible implementation rather than duplicating its stack.
 	# Updating the engine and rerunning this installer enables desktop control.
 	curl -fsSL https://raw.githubusercontent.com/clawnify/ateam/e880aa5cc109d145fd251ed129f4ece38ec59bad/packages/server/scripts/install-browser.sh | bash
+	exit 0
+fi
+
+# ---------------------------------------------------------- taskwindow -----
+
+# Into its own prefix: no sudo, no global npm, and the version this Ateam release
+# pins. A newer one already there is kept: replacing it would be a downgrade, and
+# restarting the daemon for it takes the browser from every agent for nothing.
+# A TASKWINDOW_VERSION set by hand is installed exactly, older or not.
+install_taskwindow() {
+	local have
+	have="$("$NODE" -p "require('$TW_PREFIX/node_modules/taskwindow/package.json').version" 2>/dev/null || true)"
+	# Exits 0 when $1 (installed) should be replaced by $2 (wanted): $1 is an
+	# older x.y.z, or $2 isn't one (a dist-tag asked for by hand).
+	if [ -z "$have" ] || { [ -n "$TW_EXACT" ] && [ "$have" != "$TASKWINDOW_VERSION" ]; } || "$NODE" -e '
+		const parse = (s) => (/^\d+\.\d+\.\d+$/.test(s) ? s.split(".").map(Number) : null);
+		const [have, want] = process.argv.slice(1).map(parse);
+		if (!want) process.exit(0);
+		if (!have) process.exit(1);
+		for (let i = 0; i < 3; i++) if (have[i] !== want[i]) process.exit(have[i] < want[i] ? 0 : 1);
+		process.exit(1);' "$have" "$TASKWINDOW_VERSION"; then
+		PATH="$(dirname "$NODE"):$PATH" "$NPM" install --prefix "$TW_PREFIX" --omit=dev --no-audit --no-fund \
+			"taskwindow@$TASKWINDOW_VERSION" >/dev/null || die "npm install taskwindow@$TASKWINDOW_VERSION failed"
+		TW_UPGRADED=1
+	fi
+	[ -f "$TW_ENTRY" ] || die "taskwindow installed without $TW_ENTRY"
+	TW_INSTALLED="$("$NODE" -p "require('$TW_PREFIX/node_modules/taskwindow/package.json').version")"
+	if [ -n "${TW_UPGRADED:-}" ]; then
+		info "TaskWindow ${have:-(none)} -> $TW_INSTALLED"
+	elif [ "$TW_INSTALLED" = "$TASKWINDOW_VERSION" ]; then
+		info "TaskWindow $TW_INSTALLED: up to date"
+	else
+		info "TaskWindow $TW_INSTALLED: kept (this release pins $TASKWINDOW_VERSION)"
+	fi
+	# The version is pinned here, so the daemon must not tell agents to update it.
+	install -d -m 700 "$HOME/.taskwindow"
+	touch "$HOME/.taskwindow/no-update-check"
+	# Nor should anyone run TaskWindow's own updater here: it installs a second
+	# copy under $TW_PREFIX/lib that the service never runs, and writes a login
+	# unit this box can't start. TaskWindow releases that know this file refuse
+	# to update or install a service, and print it instead.
+	printf '%s\n' "Ateam installed this TaskWindow and keeps it at the version each Ateam release was tested with. To update it, update the box in the Ateam app." >"$HOME/.taskwindow/managed"
+}
+
+if [ -n "$TASKWINDOW_ONLY" ]; then
+	step "update TaskWindow to $TASKWINDOW_VERSION"
+	[ -f "$VNC_PASS_FILE" ] || die "the browser isn't installed on this box: run this script without --taskwindow-only"
+	install_taskwindow
+	if [ -n "${TW_UPGRADED:-}" ]; then
+		# Only the daemon restarts. Chrome, its tabs and the desktop stay up; agents'
+		# browser calls fail for the few seconds until it answers again.
+		if [ "$SVC_MGR" = systemd ]; then
+			sudo -n systemctl restart ateam-taskwindow.service ||
+				die "couldn't restart ateam-taskwindow.service (this needs passwordless sudo)"
+		else
+			"$SPRITE_ENV" services restart ateam-taskwindow >/dev/null ||
+				die "couldn't restart the ateam-taskwindow service"
+		fi
+		for _ in $(seq 1 30); do
+			if curl -fsS "http://127.0.0.1:$TASKWINDOW_PORT/health" 2>/dev/null | grep -F "\"version\":\"$TW_INSTALLED\"" >/dev/null; then
+				info "TaskWindow $TW_INSTALLED is running"
+				exit 0
+			fi
+			sleep 1
+		done
+		die "TaskWindow didn't come back on $TW_INSTALLED: check the ateam-taskwindow service"
+	fi
 	exit 0
 fi
 
@@ -227,19 +316,8 @@ exec /usr/bin/Xvfb $DISPLAY_NUM -screen 0 1280x720x24 -nolisten tcp -noreset
 EOF
 chmod +x "$XVFB_LAUNCHER"
 
-# ---------------------------------------------------------- taskwindow -----
-
 step "[3/6] install TaskWindow $TASKWINDOW_VERSION"
-# Into its own prefix: no sudo, no global npm, and a pinned version per box.
-if [ "$("$NODE" -p "require('$TW_PREFIX/node_modules/taskwindow/package.json').version" 2>/dev/null)" != "$TASKWINDOW_VERSION" ]; then
-	PATH="$(dirname "$NODE"):$PATH" "$NPM" install --prefix "$TW_PREFIX" --omit=dev --no-audit --no-fund \
-		"taskwindow@$TASKWINDOW_VERSION" >/dev/null || die "npm install taskwindow@$TASKWINDOW_VERSION failed"
-	TW_UPGRADED=1
-fi
-[ -f "$TW_ENTRY" ] || die "taskwindow installed without $TW_ENTRY"
-# The version is pinned here, so the daemon must not tell agents to update it.
-install -d -m 700 "$HOME/.taskwindow"
-touch "$HOME/.taskwindow/no-update-check"
+install_taskwindow
 
 # ------------------------------------------------------------ services -----
 
