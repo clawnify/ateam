@@ -280,7 +280,10 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						items: LeadItem[];
 						more: boolean;
 					}>,
-				...(canControl && { rpc: (method, args) => lead.handle(method, args) }),
+				...(canControl && {
+					rpc: (method, args, caller) =>
+						lead.handle(method, args, caller ? `relay:${caller}` : "relay"),
+				}),
 			},
 			request,
 		);

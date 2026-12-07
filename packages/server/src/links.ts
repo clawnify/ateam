@@ -512,12 +512,14 @@ export class BoxLinks implements PeerRelay {
 			p.event === undefined
 		)
 			return;
-		if (this.primaryLink(pair)?.rpc !== rpc) return;
+		const main = this.primaryLink(pair);
+		if (!main || main.rpc !== rpc || !main.supportsMainChat || !main.supportsMainChatControl)
+			return;
 		const out = { id: pair.id, event: p.event };
 		for (const cb of this.mainChatEventListeners) cb(out);
 	}
 
-	private async handleMainChat(id: unknown, arg: unknown): Promise<unknown> {
+	private async handleMainChat(id: unknown, arg: unknown, callerId?: string): Promise<unknown> {
 		const pair = this.requirePair(id);
 		const req = arg as { op?: unknown; method?: unknown; args?: unknown } | null;
 		const op = req?.op;
@@ -547,8 +549,10 @@ export class BoxLinks implements PeerRelay {
 			// Slow chat actions (like opening an OpenAI voice session) must not mark
 			// the main link silent or trigger failover: the health probe decides that.
 			const timeoutMs = req?.method === LEAD_CH.callStart ? 25_000 : 15_000;
+			const payload =
+				callerId && req && typeof req === "object" ? { ...req, caller: callerId } : arg;
 			return withTimeout(
-				main.rpc.call(LEAD_ROLE.peerChat, [id, this.relayKey, arg]),
+				main.rpc.call(LEAD_ROLE.peerChat, [id, this.relayKey, payload]),
 				timeoutMs,
 				"the main chat",
 			);
@@ -561,8 +565,8 @@ export class BoxLinks implements PeerRelay {
 	mainChatExtension(): RpcExtension {
 		return {
 			methods: [LEAD_ROLE.mainChat],
-			handle: async (method, [id, arg]) => {
-				if (method === LEAD_ROLE.mainChat) return await this.handleMainChat(id, arg);
+			handle: async (method, [id, arg], callerId) => {
+				if (method === LEAD_ROLE.mainChat) return await this.handleMainChat(id, arg, callerId);
 				throw new Error("Unknown Lead method.");
 			},
 			subscribe: (send) => {

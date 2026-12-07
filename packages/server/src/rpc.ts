@@ -8,6 +8,7 @@ import {
 	type BrowserAccess,
 	CH,
 	type ClientFrame,
+	LEAD_CH,
 	LEAD_ROLE,
 	NEEDS_PAIRING,
 	type PairingState,
@@ -307,7 +308,8 @@ export function serveRpc(
 		guard?.live.remove(client);
 	};
 	const subscribed = new Set<RpcExtension>();
-	let subscribedMainPair: string | null = null;
+	let confirmedMainPair: string | null = null;
+	const pendingMainPairs = new Map<string, number>();
 	const pairingCall = async (g: PairingGuard, method: string, args: unknown[]) => {
 		const input = (args[0] ?? {}) as Record<string, unknown>;
 		switch (method) {
@@ -481,25 +483,34 @@ export function serveRpc(
 			subscribed.add(ext);
 			unsubscribe.push(
 				ext.subscribe((event, payload) => {
-					if (
-						event === LEAD_ROLE.mainChatEvent &&
-						(payload as { id?: unknown } | null)?.id !== subscribedMainPair
-					)
-						return;
+					if (event === LEAD_ROLE.mainChatEvent) {
+						const id = (payload as { id?: unknown } | null)?.id;
+						if (
+							id !== confirmedMainPair &&
+							!(typeof id === "string" && (pendingMainPairs.get(id) ?? 0) > 0)
+						)
+							return;
+					}
 					transport.send({ t: "evt", event, payload });
 				}),
 			);
 		}
 		if (method === LEAD_ROLE.mainChat) {
-			const prevPair = subscribedMainPair;
-			subscribedMainPair = typeof args[0] === "string" ? args[0] : null;
+			const pairId = typeof args[0] === "string" ? args[0] : null;
+			if (pairId) pendingMainPairs.set(pairId, (pendingMainPairs.get(pairId) ?? 0) + 1);
 			try {
-				return await ext.handle(method, args);
-			} catch (err) {
-				subscribedMainPair = prevPair;
-				throw err;
+				const res = await ext.handle(method, args, client);
+				if (pairId) confirmedMainPair = pairId;
+				return res;
+			} finally {
+				if (pairId) {
+					const left = (pendingMainPairs.get(pairId) ?? 1) - 1;
+					if (left <= 0) pendingMainPairs.delete(pairId);
+					else pendingMainPairs.set(pairId, left);
+				}
 			}
 		}
+		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);
 		if (
 			guard &&
 			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)

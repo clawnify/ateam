@@ -9,7 +9,7 @@ interface Conversation {
 		before: string,
 		limit: number,
 	): { items: LeadItem[]; more: boolean } | Promise<{ items: LeadItem[]; more: boolean }>;
-	rpc?(method: string, args: unknown[]): unknown | Promise<unknown>;
+	rpc?(method: string, args: unknown[], caller?: string): unknown | Promise<unknown>;
 }
 
 /** Shared access to the main Lead for the configured fallback. */
@@ -28,6 +28,7 @@ export function sharedMainChat() {
 				before?: unknown;
 				method?: unknown;
 				args?: unknown;
+				caller?: unknown;
 			} | null;
 			const count =
 				typeof request?.count === "number" && Number.isSafeInteger(request.count)
@@ -51,7 +52,15 @@ export function sharedMainChat() {
 				case "rpc":
 					if (typeof request.method === "string" && RPC_METHODS.has(request.method)) {
 						if (!chat.rpc) throw new Error("Main history is read-only.");
-						return chat.rpc(request.method, Array.isArray(request.args) ? request.args : []);
+						const caller =
+							typeof request.caller === "string" && request.caller.trim()
+								? request.caller.slice(0, 128)
+								: undefined;
+						return chat.rpc(
+							request.method,
+							Array.isArray(request.args) ? request.args : [],
+							caller,
+						);
 					}
 					break;
 			}

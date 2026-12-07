@@ -748,7 +748,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		if (typeof v !== "string") throw new Error(`${what} must be text.`);
 		return v;
 	};
-	const handleMainRpc = async (alias: string, method: string, args: unknown[]) => {
+	const handleMainRpc = async (alias: string, method: string, args: unknown[], caller?: string) => {
 		const isCallRelease = method === LEAD_CH.callActive && args[0] === false;
 		const isReadOnly = method === LEAD_CH.snapshot || method === LEAD_CH.older;
 		if (!isCallRelease && !isReadOnly) {
@@ -802,7 +802,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			case LEAD_CH.setAuto:
 				return main.setAuto(args[0] === true);
 			case LEAD_CH.callActive:
-				setMainCallHolder(`relay:${alias}`, args[0] === true);
+				setMainCallHolder(caller ? `relay:${alias}:${caller}` : `relay:${alias}`, args[0] === true);
 				return;
 			case LEAD_CH.callStart:
 				return startCall(
@@ -839,7 +839,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					snapshot: (tail) => main.snapshot(tail),
 					older: (before, limit) => main.older(before, limit),
 					...(current.allowControl && {
-						rpc: (method, args) => handleMainRpc(alias, method, args),
+						rpc: (method, args, caller) => handleMainRpc(alias, method, args, caller),
 					}),
 				},
 				request,

@@ -126,6 +126,7 @@ export function engineLead(
 	if (existsSync(opts.dir))
 		void lead().catch((e) => opts.log?.(`[ateam] Lead didn't start: ${(e as Error).message}`));
 
+	const callHolders = new Map<string, number>();
 	const str = (v: unknown, what: string): string => {
 		if (typeof v !== "string") throw new Error(`${what} must be text.`);
 		return v;
@@ -138,7 +139,7 @@ export function engineLead(
 			listeners.add(l);
 			return () => listeners.delete(l);
 		},
-		async handle(method, args) {
+		async handle(method, args, callerId) {
 			if (method === LEAD_CH.settings) {
 				if (!opts.preferences) throw new Error("Chat settings are unavailable.");
 				return opts.preferences.snapshot();
@@ -230,9 +231,15 @@ export function engineLead(
 				}
 				case LEAD_CH.setAuto:
 					return l.setAuto(args[0] === true);
-				// v32: the desktop is on a voice call with this Lead.
-				case LEAD_CH.callActive:
-					return l.setCall(args[0] === true);
+				// v32: a client (direct or relayed) is on a voice call with this Lead.
+				case LEAD_CH.callActive: {
+					const now = Date.now();
+					for (const [k, exp] of callHolders) if (exp <= now) callHolders.delete(k);
+					const holder = callerId || "default";
+					if (args[0] === true) callHolders.set(holder, now + 90_000);
+					else callHolders.delete(holder);
+					return l.setCall(callHolders.size > 0);
+				}
 				// v33: a client without its own keys (Ateam Go) calls this Lead:
 				// the box opens the voice session, judges and words replies.
 				case LEAD_CH.callStart:
