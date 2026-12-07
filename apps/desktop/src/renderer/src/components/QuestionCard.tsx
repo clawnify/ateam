@@ -7,9 +7,9 @@
 // message from the user (see questions.ts in the server). Shown in the Lead chat
 // and on the task panel.
 import type { QuestionChoiceDTO, TaskDTO } from "@ateam/protocol";
-import { ChevronDown, ChevronUp, CircleHelp, X } from "lucide-react";
-import { type FormEvent, useState } from "react";
-import { AgentIcon } from "./AgentIcon";
+import { ArrowUp, ArrowUpRight, ChevronDown, ChevronUp, X } from "lucide-react";
+import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
+import { headline, splitQuestion } from "../lib/question-text";
 import { Markdown } from "./Markdown";
 import { PageFrame } from "./PageFrame";
 import { ReplyField } from "./ReplyField";
@@ -29,13 +29,43 @@ function ago(at: number): string {
 	return hours < 24 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
 
-/** The question's first line as plain text, for the collapsed card's one-line reminder. */
-function headline(text: string): string {
-	const line = text.split("\n").find((l) => l.trim()) ?? "";
-	return line
-		.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "")
-		.replace(/[*_`]/g, "")
-		.trim();
+/** The context under the title: three lines of it, and the rest on request, so
+ *  the options below stay in view. A diagram or permission prompt is never cut. */
+function QuestionText({ text, noClamp }: { text: string; noClamp?: boolean }) {
+	const ref = useRef<HTMLDivElement>(null);
+	const [open, setOpen] = useState(false);
+	const [long, setLong] = useState(false);
+	const clamp = !open && !noClamp && !text.includes("```mermaid");
+	useLayoutEffect(() => {
+		const el = ref.current;
+		if (!el || !clamp) return;
+		// Also runs when the card comes into view (a hidden one measures 0).
+		const check = () => setLong(el.scrollHeight > el.clientHeight + 1);
+		check();
+		const ro = new ResizeObserver(check);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [clamp]);
+	return (
+		<>
+			<div
+				ref={ref}
+				className={`md question-text${clamp ? " clamped" : ""}${clamp && long ? " long" : ""}`}
+			>
+				<Markdown text={text} />
+			</div>
+			{(open || long) && (
+				<button
+					type="button"
+					className="question-more"
+					aria-expanded={open}
+					onClick={() => setOpen(!open)}
+				>
+					{open ? "Show less" : "Show more"}
+				</button>
+			)}
+		</>
+	);
 }
 
 function Risk({ risk }: { risk: QuestionChoiceDTO["risk"] }) {
@@ -62,8 +92,8 @@ function ChoiceCard({
 			<span className="choice-head">
 				<span className="choice-label">{choice.label}</span>
 				{choice.recommended && <span className="badge">Recommended</span>}
-				<Risk risk={choice.risk} />
 			</span>
+			<Risk risk={choice.risk} />
 			{choice.description && <span className="choice-desc">{choice.description}</span>}
 			{(choice.pros?.length || choice.cons?.length) && (
 				<span className="choice-tradeoffs">
@@ -152,7 +182,7 @@ export function QuestionCard({
 	 *  the card has no fold control (the Lead's tray). */
 	folded?: boolean;
 	onFold?: () => void;
-	/** Show the task as a chip that opens it (the Lead's list); omit on the task's own panel. */
+	/** Opens the task from the card (the Lead's tray, whose tabs name the task); omit on the task's own panel. */
 	onOpenTask?: (t: TaskDTO) => void;
 	/** How the answer is sent. The Lead routes it through main, which also shows
 	 *  it in the thread and follows the task for its reply; default: straight to the engine. */
@@ -168,6 +198,13 @@ export function QuestionCard({
 	const [error, setError] = useState<string | null>(null);
 	if (!q) return null;
 	const collapsed = Boolean(onFold && folded);
+	const { title, rest } = splitQuestion(q.text);
+	const context = title ? rest : q.text;
+	// The agent's pick leads; the others keep the agent's order.
+	const choices = q.choices && [
+		...q.choices.filter((c) => c.recommended),
+		...q.choices.filter((c) => !c.recommended),
+	];
 
 	const answer = async (value: string | string[] | null) => {
 		setSending(true);
@@ -195,21 +232,12 @@ export function QuestionCard({
 			aria-label={`Question from ${task.name}`}
 		>
 			<div className="question-head">
-				<CircleHelp size={13} className="question-icon" />
-				{onOpenTask ? (
-					<button
-						type="button"
-						className="lead-chip"
-						title={`Open ${task.name}`}
-						onClick={() => onOpenTask(task)}
-					>
-						<AgentIcon agentId={task.agentId} size={12} />
-						<span className="lead-chip-name">{task.name}</span>
-					</button>
-				) : (
-					!collapsed && <span className="question-who">The agent is asking you</span>
-				)}
-				{q.kind === "permission" && <span className="question-kind">permission</span>}
+				{!collapsed &&
+					(title ? (
+						<h3 className="question-title">{title}</h3>
+					) : (
+						<span className="question-who">The agent is asking you</span>
+					))}
 				{collapsed && (
 					// A bigger target than the chevron; the chevron is the keyboard path.
 					<button
@@ -222,8 +250,22 @@ export function QuestionCard({
 						{headline(q.text)}
 					</button>
 				)}
-				<span className="question-when">{ago(q.askedAt)}</span>
-				{!!task.queuedQuestions?.length && <span>{task.queuedQuestions.length} more waiting</span>}
+				{q.kind === "permission" && <span className="question-kind">permission</span>}
+				<span className="question-when">
+					{ago(q.askedAt)}
+					{!!task.queuedQuestions?.length && ` · ${task.queuedQuestions.length} more waiting`}
+				</span>
+				{onOpenTask && (
+					<button
+						type="button"
+						className="iconbtn question-open"
+						title={`Open ${task.name}`}
+						aria-label={`Open ${task.name}`}
+						onClick={() => onOpenTask(task)}
+					>
+						<ArrowUpRight size={13} />
+					</button>
+				)}
 				{onFold && (
 					<button
 						type="button"
@@ -250,9 +292,8 @@ export function QuestionCard({
 			{/* The part that scrolls when the card is short of room: the options
 			    and the reply box below it always stay in view. */}
 			<div className="question-body">
-				<div className="md question-text">
-					<Markdown text={q.text} />
-				</div>
+				{/* Keyed by question: the next one starts clamped again. */}
+				{context && <QuestionText key={q.id} text={context} noClamp={q.kind === "permission"} />}
 				{q.pageId && (
 					<PageFrame
 						taskId={task.id}
@@ -272,9 +313,9 @@ export function QuestionCard({
 					disabled={sending}
 					onSend={(t) => void answer(t)}
 				/>
-			) : q.choices ? (
+			) : choices ? (
 				<div className="choices">
-					{q.choices.map((c) => (
+					{choices.map((c) => (
 						<ChoiceCard
 							key={c.label}
 							choice={c}
@@ -309,8 +350,14 @@ export function QuestionCard({
 						disabled={sending}
 						onChange={(e) => setText(e.target.value)}
 					/>
-					<button type="submit" disabled={sending || !text.trim()}>
-						Send
+					<button
+						type="submit"
+						className="question-send"
+						title="Send"
+						aria-label="Send answer"
+						disabled={sending || !text.trim()}
+					>
+						<ArrowUp size={13} />
 					</button>
 				</form>
 			)}

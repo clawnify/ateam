@@ -6,6 +6,55 @@ import type { AteamApi, PtyDataEvent, TaskDTO } from "@ateam/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveTaskPty, resolveTaskShell } from "./resolve-task-pty";
 
+// Per-PTY ordered FIFO write queue shared by keyboard input, KeyBar, and attachments.
+// Bound to the originating (api, terminalId) so switching tabs/sessions never routes
+// queued writes to the wrong PTY or drops an in-flight paced autocorrect tail.
+interface SessionWriteQueue {
+	api: AteamApi;
+	terminalId: string;
+	chunks: string[];
+	timer: ReturnType<typeof setTimeout> | null;
+	lastBackspaceAt: number;
+}
+
+const sessionWriteQueues = new Map<string, SessionWriteQueue>();
+
+function drainSessionQueue(key: string) {
+	const q = sessionWriteQueues.get(key);
+	if (!q) return;
+	while (q.chunks.length > 0) {
+		const now = Date.now();
+		const elapsed = now - q.lastBackspaceAt;
+		if (q.lastBackspaceAt > 0 && elapsed < 12) {
+			if (!q.timer) {
+				q.timer = setTimeout(() => {
+					q.timer = null;
+					drainSessionQueue(key);
+				}, 12 - elapsed);
+			}
+			return;
+		}
+		const chunk = q.chunks.shift();
+		if (chunk === undefined) break;
+		q.api.pty.write(q.terminalId, chunk);
+		const isBs = chunk === "\x7f" || chunk === "\b" || chunk.startsWith("\x1b[127");
+		q.lastBackspaceAt = isBs ? Date.now() : 0;
+	}
+	if (!q.timer && q.chunks.length === 0) sessionWriteQueues.delete(key);
+}
+
+function enqueuePtyWrite(api: AteamApi, terminalId: string, data: string) {
+	let q = sessionWriteQueues.get(terminalId);
+	if (!q) {
+		q = { api, terminalId, chunks: [], timer: null, lastBackspaceAt: 0 };
+		sessionWriteQueues.set(terminalId, q);
+	} else {
+		q.api = api;
+	}
+	q.chunks.push(data);
+	if (!q.timer) drainSessionQueue(terminalId);
+}
+
 export type PtyStatus = "connecting" | "live" | "error" | "none";
 
 export interface TaskPty {
@@ -225,7 +274,8 @@ export function usePty({
 
 	const write = useCallback(
 		(data: string) => {
-			if (api && terminalId) api.pty.write(terminalId, data);
+			if (!api || !terminalId) return;
+			enqueuePtyWrite(api, terminalId, data);
 		},
 		[api, terminalId],
 	);
