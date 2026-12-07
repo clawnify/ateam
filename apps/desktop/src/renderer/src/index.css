@@ -276,6 +276,16 @@ input {
 	overflow: hidden;
 }
 
+/* Container for the expandable sidebar sections (Tasks + Loops) below the
+   fixed header, so 100% height inside refers strictly to their shared space. */
+.side-sections {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
 /* One accordion: a header that never scrolls away plus a list that scrolls
    inside whatever height the section gets. Basis 0 + grow splits the sidebar
    between the expanded sections; max-content caps a section to its own rows so
@@ -290,6 +300,66 @@ input {
 	   and take the sections below it off screen. */
 	min-height: 0;
 	max-height: max-content;
+}
+.loops-section {
+	position: relative;
+	border-top: 1px solid var(--border);
+}
+/* User-dragged max height for Loops (see loops-height.ts). Shrinks to content
+   when Loops has fewer rows than the cap, grows past 50% when needed, and
+   reserves MIN_TASKS_H (96px) for Tasks if the window shrinks. */
+.side-section.loops-capped {
+	flex: 0 1 auto;
+	border-bottom: 1px solid var(--border);
+	max-height: min(var(--loops-max-h), max(68px, calc(100% - 96px)));
+}
+/* While dragging, hold the target cap height so expanding past a short Loops
+   list still tracks the pointer 1:1; releasing relaxes back to content height. */
+.side-section.loops-capped.loops-dragging {
+	height: min(var(--loops-max-h), max(68px, calc(100% - 96px)));
+}
+.loops-resizer {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 8px;
+	cursor: row-resize;
+	z-index: 10;
+	-webkit-app-region: no-drag;
+}
+.loops-resizer::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 2px;
+	background: transparent;
+	transition: background 0.12s;
+}
+.loops-resizer-top {
+	top: -4px;
+}
+.loops-resizer-top::after {
+	top: 3px;
+}
+/* Hangs below .loops-section so .side-sections' overflow: hidden clips it
+   completely when Loops sits flush with the bottom of the sidebar, and exposes
+   an 8px grab strip when empty space sits below Loops. */
+.loops-resizer-bottom {
+	bottom: -8px;
+}
+.loops-resizer-bottom::after {
+	top: 0;
+}
+.loops-resizer:focus-visible {
+	outline: none;
+}
+.loops-resizer:hover::after {
+	background: var(--border-hover);
+}
+.loops-resizer.dragging::after,
+.loops-resizer:focus-visible::after {
+	background: var(--text-dim);
 }
 .side-list {
 	flex: 1 1 auto;
@@ -2542,6 +2612,7 @@ input {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	flex: none;
 	padding: 6px 8px 4px 8px;
 }
 .section-toggle {
