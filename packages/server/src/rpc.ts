@@ -405,6 +405,13 @@ export function serveRpc(
 		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
 			const op = (args[2] as { op?: unknown } | null)?.op;
+			if (op === "unsubscribe") {
+				if (pairId) {
+					peerChatSubs.get(pairId)?.();
+					peerChatSubs.delete(pairId);
+				}
+				return;
+			}
 			if (
 				opts.peerChatEvents &&
 				pairId &&

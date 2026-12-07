@@ -102,6 +102,8 @@ interface Live {
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
 	supportsMainChatControl?: true;
+	/** Confirmed by a live LEAD_ROLE.authority / changed reply on the current rpc. */
+	authorityConfirmed?: boolean;
 	/** Fresh per connection to this peer, so clients resync after an upstream reconnect. */
 	connectedId?: string;
 	rpc: RpcClient | null;
@@ -423,7 +425,9 @@ export class BoxLinks implements PeerRelay {
 			return false;
 		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
 		if (sources.length !== 1) return false;
-		const pair = sources[0]?.stored.leadPair;
+		const source = sources[0];
+		if (!source?.rpc || source.authorityConfirmed !== true) return false;
+		const pair = source.stored.leadPair;
 		return (
 			pair?.id === id &&
 			pair.shareHistory === true &&
@@ -565,7 +569,17 @@ export class BoxLinks implements PeerRelay {
 				const cb = (payload: { id: string; event: unknown }) =>
 					send(LEAD_ROLE.mainChatEvent, payload);
 				this.mainChatEventListeners.add(cb);
-				return () => this.mainChatEventListeners.delete(cb);
+				return () => {
+					this.mainChatEventListeners.delete(cb);
+					if (this.mainChatEventListeners.size === 0 && this.pair) {
+						const main = this.primaryLink(this.pair);
+						if (main?.rpc && main.supportsMainChatControl) {
+							void main.rpc
+								.call(LEAD_ROLE.peerChat, [this.pair.id, this.relayKey, { op: "unsubscribe" }])
+								.catch(() => {});
+						}
+					}
+				};
 			},
 		};
 	}
@@ -639,6 +653,7 @@ export class BoxLinks implements PeerRelay {
 		const remember = (pair: unknown) => {
 			if (l.rpc !== rpc || l.stopped) return;
 			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
+			l.authorityConfirmed = true;
 			if (
 				l.stored.leadPair?.id === pair?.id &&
 				l.stored.leadPair?.shareHistory === pair?.shareHistory &&
@@ -1163,6 +1178,7 @@ export class BoxLinks implements PeerRelay {
 	private silent(l: Live, rpc: RpcClient): void {
 		if (l.rpc !== rpc) return;
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		if (this.attached.get(l.stored.name) === l) {
 			l.quiet = rpc;
 			l.state = "unreachable";
@@ -1297,6 +1313,7 @@ export class BoxLinks implements PeerRelay {
 	/** Not connected, and why; try again later unless it was dropped. */
 	private down(l: Live, state: "unreachable" | "refused", reason: string): void {
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		l.state = state;
 		l.reason = reason;
 		if (l.stopped) return;
@@ -1313,6 +1330,7 @@ export class BoxLinks implements PeerRelay {
 		l.close?.();
 		l.close = null;
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		l.quiet = null;
 	}
 

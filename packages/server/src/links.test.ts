@@ -1002,6 +1002,8 @@ describe("the active Lead on paired machines", () => {
 			connected = false;
 			disconnect?.();
 			expect(await main.leadStatus()).toMatchObject({ active: null });
+			// Dropping the authority connection invalidates live main-chat event streaming immediately.
+			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(false);
 			await m.handle(LEAD_ROLE.control, [pair.id, "main"]);
 			expect(await main.leadStatus()).toMatchObject({ active: "main", offline: true });
 			expect(await main.acceptsMainChat(pair.id, key)).toBe(false);
@@ -1374,6 +1376,12 @@ describe("the active Lead on paired machines", () => {
 			expect(
 				await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]),
 			).toMatchObject({ snapshot: { items: [{ text: "hello from phone" }] } });
+			expect(listeners.size).toBe(1);
+			// Closing the last viewer releases the upstream event subscription on main.
+			phone.close();
+			bystander.close();
+			for (let i = 0; i < 50 && listeners.size > 0; i++) await tick();
+			expect(listeners.size).toBe(0);
 		} finally {
 			desktop.close();
 			phone.close();

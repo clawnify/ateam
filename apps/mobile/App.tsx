@@ -3547,7 +3547,7 @@ export default function App() {
 	}, [leadOnScreen]);
 	const answerTaskQuestion = useCallback(
 		async (input: { taskId: string; questionId: string; answer: string | string[] | null }) => {
-			if (!leadClient) return;
+			if (!leadClient) throw new Error("Reconnect to the Lead box to answer this question.");
 			// A box-hosted main reached only via relay cannot answer questions on other
 			// boxes (its linked boxes forbid tasks:answerQuestion), and every task in
 			// mobile's fleet belongs to another box. Route those directly to the owner;

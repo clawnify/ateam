@@ -408,6 +408,16 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			if (FOLDER_ID.test(id))
 				chat(id).catch((err) => console.error(`[ateam] Lead chat for ${id} failed:`, err));
 	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
+	// Track active voice-call holds on the Mac's main Lead per caller (desktop
+	// windows and relayed fallback) so one caller hanging up never drops another's guard.
+	const mainCallHolders = new Map<string, number>();
+	const setMainCallHolder = (holder: string, on: boolean) => {
+		const now = Date.now();
+		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
+		if (on) mainCallHolders.set(holder, now + 90_000);
+		else mainCallHolders.delete(holder);
+		main.setCall(mainCallHolders.size > 0);
+	};
 	/** The chat of the window that called. */
 	const lead = async (
 		e: IpcMainInvokeEvent,
@@ -502,11 +512,21 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			return call?.end();
 		}
 		const target = await lead(e);
+		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
 		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
+		const holder = `window:${window}`;
 		callTargets.set(window, {
 			box: target === remote ? (remote?.box ?? null) : null,
-			end: rpc ? () => rpc.call(LEAD_CH.callActive, [false]) : () => target.setCall(false),
+			end: rpc
+				? () => rpc.call(LEAD_CH.callActive, [false])
+				: isMainLocal
+					? () => setMainCallHolder(holder, false)
+					: () => target.setCall(false),
 		});
+		if (isMainLocal) {
+			setMainCallHolder(holder, true);
+			return;
+		}
 		return target.setCall(true);
 	});
 	// The user created a proposal from its dialog, or dismissed it.
@@ -728,7 +748,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		if (typeof v !== "string") throw new Error(`${what} must be text.`);
 		return v;
 	};
-	const handleMainRpc = async (method: string, args: unknown[]) => {
+	const handleMainRpc = async (alias: string, method: string, args: unknown[]) => {
 		const isCallRelease = method === LEAD_CH.callActive && args[0] === false;
 		const isReadOnly = method === LEAD_CH.snapshot || method === LEAD_CH.older;
 		if (!isCallRelease && !isReadOnly) {
@@ -782,7 +802,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			case LEAD_CH.setAuto:
 				return main.setAuto(args[0] === true);
 			case LEAD_CH.callActive:
-				return main.setCall(args[0] === true);
+				setMainCallHolder(`relay:${alias}`, args[0] === true);
+				return;
 			case LEAD_CH.callStart:
 				return startCall(
 					str(args[0], "The connection offer"),
@@ -818,7 +839,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					snapshot: (tail) => main.snapshot(tail),
 					older: (before, limit) => main.older(before, limit),
 					...(current.allowControl && {
-						rpc: (method, args) => handleMainRpc(method, args),
+						rpc: (method, args) => handleMainRpc(alias, method, args),
 					}),
 				},
 				request,
