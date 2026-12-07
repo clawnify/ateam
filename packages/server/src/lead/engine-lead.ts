@@ -127,6 +127,9 @@ export function engineLead(
 		void lead().catch((e) => opts.log?.(`[ateam] Lead didn't start: ${(e as Error).message}`));
 
 	const callHolders = new Map<string, number>();
+	// Once a per-call lease is released (from either direct or relayed ingress),
+	// ignore late in-flight heartbeats for that lease until its 90 s TTL passes.
+	const releasedLeases = new Map<string, number>();
 	const str = (v: unknown, what: string): string => {
 		if (typeof v !== "string") throw new Error(`${what} must be text.`);
 		return v;
@@ -235,11 +238,24 @@ export function engineLead(
 				case LEAD_CH.callActive: {
 					const now = Date.now();
 					for (const [k, exp] of callHolders) if (exp <= now) callHolders.delete(k);
+					for (const [k, exp] of releasedLeases) if (exp <= now) releasedLeases.delete(k);
 					const lease =
 						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
 					const holder = lease ? `call:${lease}` : callerId || "default";
-					if (args[0] === true) callHolders.set(holder, now + 90_000);
-					else callHolders.delete(holder);
+					if (args[0] === true) {
+						if (lease && releasedLeases.has(holder)) return l.setCall(callHolders.size > 0);
+						callHolders.set(holder, now + 90_000);
+					} else {
+						callHolders.delete(holder);
+						if (lease) {
+							releasedLeases.delete(holder);
+							releasedLeases.set(holder, now + 90_000);
+							if (releasedLeases.size > 500) {
+								const oldest = releasedLeases.keys().next().value;
+								if (oldest !== undefined) releasedLeases.delete(oldest);
+							}
+						}
+					}
 					return l.setCall(callHolders.size > 0);
 				}
 				// v33: a client without its own keys (Ateam Go) calls this Lead:

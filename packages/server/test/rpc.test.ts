@@ -177,5 +177,8 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		// Any subsequent emission must not be forwarded to the fallback link.
 		emitEvent?.({ type: "busy", busy: true });
 		expect(received).toEqual([]);
+
+		// Unsubscribing unknown pairs is a no-op and does not interfere with later valid subscriptions.
+		await rpc.call(LEAD_ROLE.peerChat, ["unknown-pair", "key-1", { op: "unsubscribe" }]);
 	});
 });

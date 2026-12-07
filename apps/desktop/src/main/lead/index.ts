@@ -101,7 +101,7 @@ interface Chat {
 	reset(): void | Promise<void>;
 	permission(id: string, answer: LeadPermissionAnswer): void | Promise<void>;
 	setAuto(on: boolean): void | Promise<void>;
-	setCall(on: boolean): void | Promise<void>;
+	setCall(on: boolean, lease?: string): void | Promise<void>;
 	proposal(id: string, outcome: "created" | "dismissed", taskId?: string): Promise<void>;
 	reply(taskId: string, text: string): Promise<void>;
 	react(id: string, emoji: string): Promise<void>;
@@ -532,21 +532,17 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const target = await lead(e);
 		if (mainCallSeq.get(holder) !== seq) return;
 		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
-		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
 		callTargets.set(window, {
 			box: target === remote ? (remote?.box ?? null) : null,
-			end: rpc
-				? () => rpc.call(LEAD_CH.callActive, [false, ...(lease ? [lease] : [])])
-				: isMainLocal
-					? () => setMainCallHolder(holder, false)
-					: () => target.setCall(false),
+			end: isMainLocal
+				? () => setMainCallHolder(holder, false)
+				: () => target.setCall(false, lease),
 		});
 		if (isMainLocal) {
 			setMainCallHolder(holder, true, seq);
 			return;
 		}
-		if (rpc && lease) return rpc.call(LEAD_CH.callActive, [true, lease]);
-		return target.setCall(true);
+		return target.setCall(true, lease);
 	});
 	// The user created a proposal from its dialog, or dismissed it.
 	ipcMain.handle(

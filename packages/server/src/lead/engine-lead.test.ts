@@ -433,3 +433,84 @@ it("shares machine Chat settings between desktop and legacy phone Auto calls", a
 		ext.dispose();
 	}
 });
+
+it("ignores a late relayed callActive heartbeat after a direct release of the same lease", async () => {
+	const dir = join(mkdtempSync(join(tmpdir(), "box-lead-call-")), "lead");
+	const task = {
+		id: "t1",
+		projectId: "p1",
+		name: "fix login",
+		branch: "fix-login",
+		column: "review",
+		agentId: "claude",
+		agentStatus: "idle",
+		agentIds: ["claude"],
+		description: null,
+		waitingReason: null,
+	};
+	const sentToTasks: unknown[] = [];
+	const ext = engineLead({
+		engine: fakeEngine().engine,
+		dispatcher: {
+			methods: [CH.projectsList, CH.tasksList, CH.tasksGet, CH.peersSendFromLead],
+			handle: async (method: string, args: unknown[]) => {
+				if (method === CH.projectsList)
+					return [
+						{ id: "p1", name: "web", repoPath: "/r/web", githubOwner: "o", githubName: "web" },
+					];
+				if (method === CH.tasksList) return [task];
+				if (method === CH.tasksGet) return task;
+				if (method === CH.peersSendFromLead) {
+					sentToTasks.push(args);
+					return { ok: true, reason: "sent" };
+				}
+				throw new Error(`Unknown method: ${method}`);
+			},
+			release: () => {},
+		} as unknown as Dispatcher,
+		dir,
+		spawnClaude: (args) => new FakeClaude(args) as unknown as ChildProcess,
+	});
+	const direct = connect(ext);
+	try {
+		await direct.call(LEAD_CH.send, "boot");
+		const mcp = JSON.parse(readFileSync(join(dir, "mcp.json"), "utf8")).mcpServers.ateam_lead;
+		const callTool = async (message: string) =>
+			(
+				await fetch(mcp.url, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						accept: "application/json, text/event-stream",
+						authorization: mcp.headers.Authorization,
+					},
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						method: "tools/call",
+						params: { name: "send_message", arguments: { task: "t1", message } },
+					}),
+				})
+			).text();
+
+		// Start a call on lease-1 through the relay ingress: call hold is active.
+		await ext.handle(LEAD_CH.callActive, [true, "lease-1"], "relay:phone");
+		expect(await callTool("held while active")).toContain("Held for the user's OK");
+		expect(sentToTasks).toHaveLength(0);
+
+		// Phone switches to direct and hangs up while an older relayed heartbeat is still in flight.
+		await direct.call(LEAD_CH.callActive, false, "lease-1");
+		await ext.handle(LEAD_CH.callActive, [true, "lease-1"], "relay:phone");
+
+		// Late relayed heartbeat must not reinstate the hold: send_message goes straight through.
+		expect(await callTool("sent after hangup")).not.toContain("Held for the user's OK");
+		expect(sentToTasks).toHaveLength(1);
+
+		// A fresh call lease still activates the call hold cleanly.
+		await direct.call(LEAD_CH.callActive, true, "lease-2");
+		expect(await callTool("held on next call")).toContain("Held for the user's OK");
+		await direct.call(LEAD_CH.callActive, false, "lease-2");
+	} finally {
+		ext.dispose();
+	}
+});

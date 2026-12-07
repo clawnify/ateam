@@ -298,14 +298,15 @@ export function serveRpc(
 					: { state: "needed" };
 
 	const peerChatSubs = new Map<string, () => void>();
-	const peerChatSubGen = new Map<string, number>();
+	const peerChatPending = new Map<string, { cancelled: boolean }>();
 	const dispose = () => {
 		closed = true;
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
+		for (const p of peerChatPending.values()) p.cancelled = true;
+		peerChatPending.clear();
 		for (const u of peerChatSubs.values()) u();
 		peerChatSubs.clear();
-		peerChatSubGen.clear();
 		dispatcher.release(client);
 		guard?.live.remove(client);
 	};
@@ -412,7 +413,11 @@ export function serveRpc(
 			const op = (args[2] as { op?: unknown } | null)?.op;
 			if (op === "unsubscribe") {
 				if (pairId) {
-					peerChatSubGen.set(pairId, (peerChatSubGen.get(pairId) ?? 0) + 1);
+					const pending = peerChatPending.get(pairId);
+					if (pending) {
+						pending.cancelled = true;
+						peerChatPending.delete(pairId);
+					}
 					peerChatSubs.get(pairId)?.();
 					peerChatSubs.delete(pairId);
 				}
@@ -425,21 +430,31 @@ export function serveRpc(
 				op !== "probe" &&
 				!peerChatSubs.has(pairId)
 			) {
-				const gen = (peerChatSubGen.get(pairId) ?? 0) + 1;
-				peerChatSubGen.set(pairId, gen);
-				const off = await opts.peerChatEvents(args[0], args[1], (event) => {
-					if (!closed && peerChatSubGen.get(pairId) === gen)
-						transport.send({
-							t: "evt",
-							event: LEAD_ROLE.mainChatEvent,
-							payload: { id: pairId, event },
-						});
-				});
+				const prev = peerChatPending.get(pairId);
+				if (prev) prev.cancelled = true;
+				const token = { cancelled: false };
+				peerChatPending.set(pairId, token);
+				let off: (() => void) | null = null;
+				try {
+					off = await opts.peerChatEvents(args[0], args[1], (event) => {
+						if (!closed && !token.cancelled)
+							transport.send({
+								t: "evt",
+								event: LEAD_ROLE.mainChatEvent,
+								payload: { id: pairId, event },
+							});
+					});
+				} finally {
+					if (peerChatPending.get(pairId) === token) peerChatPending.delete(pairId);
+				}
 				if (off) {
-					if (closed || peerChatSubGen.get(pairId) !== gen) off();
+					if (closed || token.cancelled) off();
 					else {
 						peerChatSubs.get(pairId)?.();
-						peerChatSubs.set(pairId, off);
+						peerChatSubs.set(pairId, () => {
+							token.cancelled = true;
+							off();
+						});
 					}
 				}
 			}
