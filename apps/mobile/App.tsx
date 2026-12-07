@@ -1971,12 +1971,18 @@ export default function App() {
 	const [loopForm, setLoopForm] = useState<{
 		editing: LoopDTO | null;
 		/** Opened from one of the Lead's proposals: filled in, and marked created on save. */
-		proposal?: { id: string; source: string; projectId: string; draft: LoopDraft };
+		proposal?: {
+			id: string;
+			source: string;
+			relayId?: string;
+			projectId: string;
+			draft: LoopDraft;
+		};
 	} | null>(null);
 	// A task the Lead proposed, open in its New task sheet.
-	const [proposalSheet, setProposalSheet] = useState<(ProposalItem & { source: string }) | null>(
-		null,
-	);
+	const [proposalSheet, setProposalSheet] = useState<
+		(ProposalItem & { source: string; relayId?: string }) | null
+	>(null);
 	// The form: the box being added or edited.
 	const [host, setHost] = useState("");
 	const [port, setPort] = useState("8787");
@@ -3516,7 +3522,7 @@ export default function App() {
 		leadClient,
 		leadConn ? chatKey : null,
 		leadOnScreen,
-		shared?.historyVersion,
+		shared?.readOnly ? shared.historyVersion : undefined,
 	);
 	// A task's question waits in the chat's "Waiting on you" tray, which the phone
 	// only shows inside the chat: outside it the dot goes amber and a new question
@@ -4098,24 +4104,29 @@ export default function App() {
 					// The call's session is opened with the Lead box's own key (lead:callStart).
 					// A box too old to say (no `openAi` status) is left to the call to explain.
 					callKeyMissing={
-						leadConn && !demo.current
+						leadConn && !mainChat && !demo.current
 							? async () => {
 									const keys = await leadConn.api.credentials.get();
 									return keys.openAi !== undefined && !keys.openAi.set;
 								}
 							: undefined
 					}
-					onAddCallKey={leadKey && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
 						if (item.proposal.kind === "task")
-							return setProposalSheet({ ...item, source: leadKey });
+							return setProposalSheet({
+								...item,
+								source: leadKey,
+								...(relayId && { relayId }),
+							});
 						const p = item.proposal;
 						setLoopForm({
 							editing: null,
 							proposal: {
 								id: item.id,
 								source: leadKey,
+								...(relayId && { relayId }),
 								projectId: item.projectId,
 								draft: {
 									name: p.name,
@@ -4160,7 +4171,10 @@ export default function App() {
 							if (input.effort && input.effort !== started.effort) {
 								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
 							}
-							void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+							const proposalLead = proposalSheet.relayId
+								? mainChatClient(c.rpc, proposalSheet.relayId)
+								: c.lead;
+							void proposalLead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
 							setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
 							setProposalSheet(null);
 							const card = cards.find((k) =>
@@ -4196,11 +4210,15 @@ export default function App() {
 						onClose={() => setLoopForm(null)}
 						onSaved={() => {
 							const from = loopForm.proposal;
-							if (from)
-								void link
-									.conn(from.source)
-									?.lead.proposalCreated(from.id)
-									.catch(() => {});
+							if (from) {
+								const c = link.conn(from.source);
+								if (c) {
+									const proposalLead = from.relayId
+										? mainChatClient(c.rpc, from.relayId)
+										: c.lead;
+									void proposalLead.proposalCreated(from.id).catch(() => {});
+								}
+							}
 							setLoopForm(null);
 							void refreshLoops();
 						}}

@@ -28,6 +28,7 @@ import {
 	CH,
 	createAggregate,
 	LEAD_CH,
+	LEAD_EVENT,
 	type LeadItem,
 	type LeadSnapshot,
 	splitServerTransport,
@@ -86,6 +87,7 @@ let sleepControl: SleepControl | null = null;
 // Served beside the dispatcher on every connection, once the engine is up.
 let extensions: RpcExtension[] = [];
 let peerChat: import("./rpc").ServeOptions["peerChat"];
+let peerChatEvents: import("./rpc").ServeOptions["peerChatEvents"];
 // The links this box holds (links.ts), once the engine is up: the computer on a
 // connection can offer itself as one (links:offer).
 let boxLinks: BoxLinks | null = null;
@@ -269,6 +271,14 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 			request,
 		);
 	};
+	peerChatEvents = async (id, key, emit) => {
+		if (!(await links.acceptsMainChat(id, key))) return null;
+		return lead.subscribe((event, payload) => {
+			if (event !== LEAD_EVENT) return;
+			if (!links.hasMainChatGrant(id, key)) return;
+			emit(payload);
+		});
+	};
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
 		methods: [CH.linksList, CH.linksSet, CH.linksRemove, CH.sharedBrowserSelect],
@@ -290,7 +300,13 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				})
 			: null;
 	proxy?.start();
-	extensions = [lead, links.leadExtension(), linkMethods, ...(proxy ? [proxy.extension] : [])];
+	extensions = [
+		lead,
+		links.leadExtension(),
+		links.mainChatExtension(),
+		linkMethods,
+		...(proxy ? [proxy.extension] : []),
+	];
 	links.start();
 	wsAddr = resolveWsAddr(process.env, DATA_DIR) ?? null;
 	// A box listening on 127.0.0.1 behind Tailscale Serve (boxd) is reached at the
@@ -372,6 +388,7 @@ function serveClient(
 	serveRpc(engine, dispatcher, main, offer ? [...extensions, offer] : extensions, {
 		trusted,
 		peerChat,
+		peerChatEvents,
 		pairing,
 		wsAddr,
 		provider: providerReport(

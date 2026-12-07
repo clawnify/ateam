@@ -10,6 +10,7 @@ import {
 	type ClientFrame,
 	type ClientTransport,
 	createRpcClient,
+	LEAD_CH,
 	LEAD_ROLE,
 	linksClient,
 	PROTOCOL_VERSION,
@@ -962,6 +963,7 @@ describe("the active Lead on paired machines", () => {
 			shareHistory: true as const,
 		};
 		const f = fallback.leadExtension(),
+			fc = fallback.mainChatExtension(),
 			m = main.leadExtension();
 		try {
 			await main.set({ self: "main", links: [{ name: "fallback", url: GAMMA }] });
@@ -970,7 +972,7 @@ describe("the active Lead on paired machines", () => {
 			await tick();
 			const key = await f.handle(LEAD_ROLE.relayKey, [pair.id]);
 			expect(await f.handle(LEAD_ROLE.status, [])).not.toHaveProperty("relay");
-			await expect(f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).rejects.toThrow(
+			await expect(fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).rejects.toThrow(
 				"No grant",
 			);
 			await m.handle(LEAD_ROLE.grantRelay, [pair.id, key]);
@@ -980,10 +982,11 @@ describe("the active Lead on paired machines", () => {
 				relay: true,
 				historyVersion: "revision",
 			});
-			expect(await f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).toBe("history");
+			expect(await f.handle(LEAD_ROLE.status, [])).not.toHaveProperty("relayControl");
+			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).toBe("history");
 			expect(await main.acceptsMainChat(pair.id, "unrelated")).toBe(false);
 			await f.handle(LEAD_ROLE.control, [pair.id, "fallback"]);
-			expect(await f.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
+			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
 			connected = false;
 			disconnect?.();
 			expect(await main.leadStatus()).toMatchObject({ active: null });
@@ -1024,9 +1027,15 @@ describe("the active Lead on paired machines", () => {
 			const { main, back } = splitServerTransport(t);
 			const offer = offerExtension(fallback, back);
 			t.onClose?.(() => offer.close());
-			serveRpc(box.engine, box.dispatcher, main, [offer, fallback.leadExtension()], {
-				pairing: box.guard,
-			});
+			serveRpc(
+				box.engine,
+				box.dispatcher,
+				main,
+				[offer, fallback.leadExtension(), fallback.mainChatExtension()],
+				{
+					pairing: box.guard,
+				},
+			);
 		});
 		const desktop = wsClientTransport(url);
 		const phone = wsClientTransport(url);
@@ -1090,6 +1099,7 @@ describe("the active Lead on paired machines", () => {
 				self: "fallback",
 				active: "main",
 			});
+			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");
 			expect(await observer.leadStatus()).toMatchObject({ pair, self: "observer", active: "main" });
 			const mainChat = (request: unknown) => client.call(LEAD_ROLE.mainChat, [pair.id, request]);
 			expect(
@@ -1162,6 +1172,147 @@ describe("the active Lead on paired machines", () => {
 		}
 		async function onceClosed() {
 			for (let i = 0; i < 100 && observer.status()[0]?.state === "connected"; i++) await tick();
+		}
+	});
+
+	it("relays full main Lead control and live events through the fallback while keeping non-subscribers isolated", async () => {
+		const dataDir = dir();
+		const fallback = new BoxLinks({ dataDir, probeMs: 15, callTimeoutMs: 200 });
+		const box = fakeBox([]);
+		const answer = box.dispatcher.handle.bind(box.dispatcher);
+		box.dispatcher.handle = async (m, args, ctx) =>
+			m === CH.systemHello
+				? { protocolVersion: PROTOCOL_VERSION, agents: [] }
+				: answer(m, args, ctx);
+		const desktopGrant = box.guard.store.lock("Laptop", "desktop");
+		const phoneCode = box.guard.store.invite().code;
+		const bystanderCode = box.guard.store.invite().code;
+		const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		await once(server, "listening");
+		const addr = server.address();
+		if (!addr || typeof addr === "string") throw Error("Missing test port");
+		const url = `ws://127.0.0.1:${addr.port}`;
+		server.on("connection", (socket) => {
+			const t = wsServerTransport(socket);
+			const { main, back } = splitServerTransport(t);
+			const offer = offerExtension(fallback, back);
+			t.onClose?.(() => offer.close());
+			serveRpc(
+				box.engine,
+				box.dispatcher,
+				main,
+				[offer, fallback.leadExtension(), fallback.mainChatExtension()],
+				{ pairing: box.guard },
+			);
+		});
+		const desktop = wsClientTransport(url);
+		const phone = wsClientTransport(url);
+		const bystander = wsClientTransport(url);
+		const { main: toBox, back } = splitClientTransport(desktop.transport);
+		const rpc = createRpcClient(toBox);
+		const client = createRpcClient(phone.transport);
+		const quietClient = createRpcClient(bystander.transport);
+		const pair = {
+			id: "mac-control",
+			main: "laptop",
+			fallback: "fallback",
+			mac: true,
+			shareHistory: true as const,
+		};
+		const mac = fakeBox([]);
+		const shared = sharedMainChat();
+		const texts: string[] = [];
+		const listeners = new Set<(event: unknown) => void>();
+		const emitMain = (event: unknown) => {
+			shared.changed();
+			for (const l of listeners) l(event);
+		};
+		serveRpc(mac.engine, mac.dispatcher, back, [], {
+			link: { name: "fallback", limiter: new LinkLimiter() },
+			peerChat: async (id, _key, request) => {
+				if (id !== pair.id) throw new Error("Wrong pair");
+				return shared.handle(
+					{
+						snapshot: () => ({
+							busy: false,
+							auto: false,
+							draft: "",
+							items: texts.map((text, i) => ({ kind: "user", id: String(i), text, at: i })),
+						}),
+						older: () => ({ items: [], more: false }),
+						rpc: (method, args) => {
+							if (method === LEAD_CH.send) {
+								const text = String(args[0] ?? "");
+								texts.push(text);
+								emitMain({ type: "delta", text: `reply:${text}` });
+								return;
+							}
+							throw new Error(`Unexpected method ${method}`);
+						},
+					},
+					request,
+				);
+			},
+			peerChatEvents: async (id, _key, emit) => {
+				if (id !== pair.id) return null;
+				listeners.add(emit);
+				return () => listeners.delete(emit);
+			},
+		});
+		try {
+			await rpc.call(CH.systemHello, [{ token: desktopGrant.token }]);
+			await client.call(CH.pairingRedeem, [{ code: phoneCode, label: "phone", kind: "phone" }]);
+			await quietClient.call(CH.pairingRedeem, [
+				{ code: bystanderCode, label: "bystander", kind: "phone" },
+			]);
+			await linksClient(rpc).offer("laptop");
+			await rpc.call(LEAD_ROLE.configure, [pair, null]);
+
+			// Fallback advertises relayControl only because main exposed supportsMainChatControl.
+			expect(await client.call(LEAD_ROLE.status)).toMatchObject({
+				control: true,
+				relay: true,
+				relayControl: true,
+				active: "main",
+			});
+			// Bystander checks status only, never calls LEAD_ROLE.mainChat.
+			expect(await quietClient.call(LEAD_ROLE.status)).toMatchObject({ relayControl: true });
+
+			const phoneEvents: unknown[] = [];
+			const bystanderEvents: unknown[] = [];
+			client.on(LEAD_ROLE.mainChatEvent, (p) => phoneEvents.push(p));
+			quietClient.on(LEAD_ROLE.mainChatEvent, (p) => bystanderEvents.push(p));
+
+			// Opening mainChat subscribes the phone, then sending triggers a live event from Mac -> Fallback -> Phone.
+			await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]);
+			await client.call(LEAD_ROLE.mainChat, [
+				pair.id,
+				{ op: "rpc", method: LEAD_CH.send, args: ["hello from phone"] },
+			]);
+			for (let i = 0; i < 50 && phoneEvents.length === 0; i++) await tick();
+			expect(texts).toEqual(["hello from phone"]);
+			expect(phoneEvents).toEqual([{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } }]);
+			expect(bystanderEvents).toEqual([]);
+
+			// Handing control to fallback refuses relayed RPC writes while keeping history readable.
+			await client.call(LEAD_ROLE.control, [pair.id, "fallback"]);
+			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");
+			await expect(
+				client.call(LEAD_ROLE.mainChat, [
+					pair.id,
+					{ op: "rpc", method: LEAD_CH.send, args: ["blocked"] },
+				]),
+			).rejects.toThrow("Return control to laptop");
+			expect(
+				await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]),
+			).toMatchObject({ snapshot: { items: [{ text: "hello from phone" }] } });
+		} finally {
+			desktop.close();
+			phone.close();
+			bystander.close();
+			fallback.dispose();
+			for (const socket of server.clients) socket.terminate();
+			server.close();
 		}
 	});
 });

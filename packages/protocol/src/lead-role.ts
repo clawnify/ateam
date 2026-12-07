@@ -8,6 +8,8 @@ export const LEAD_ROLE = {
 	control: "lead:control",
 	/** User device on the fallback asking for the main conversation. */
 	mainChat: "lead:mainChat",
+	/** Live LeadEvent pushed from main through the fallback to subscribed mainChat clients. */
+	mainChatEvent: "lead:mainChatEvent",
 	/** The fallback's scoped request on the link to the main. */
 	peerChat: "lead:peerChat",
 	relayKey: "lead:relayKey",

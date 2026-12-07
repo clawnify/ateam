@@ -53,18 +53,29 @@ describe("the phone's shared Lead", () => {
 		expect(own?.relay).toBeUndefined();
 		expect(own?.control?.target).toBe("main");
 	});
-	it("relays chat actions and history reads through the fallback", async () => {
+	it("relays chat actions, history reads, and live events through the fallback", async () => {
 		const calls: unknown[] = [];
+		const handlers = new Map<string, (payload: unknown) => void>();
 		const rpc: RpcClient = {
 			call: async (method, args) => {
 				calls.push([method, args]);
 			},
-			on: () => () => {},
+			on: (event, fn) => {
+				handlers.set(event, fn);
+				return () => handlers.delete(event);
+			},
 		};
 		const chat = mainChatClient(rpc, pair.id);
+		const received: unknown[] = [];
+		const off = chat.onEvent((e) => received.push(e));
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: "other", event: { type: "delta", text: "skip" } });
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: pair.id, event: { type: "delta", text: "live" } });
+		off();
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: pair.id, event: { type: "delta", text: "after" } });
 		await chat.send("For the main");
 		await chat.interrupt();
 		await chat.older("first", 20);
+		expect(received).toEqual([{ type: "delta", text: "live" }]);
 		expect(calls).toEqual([
 			[
 				LEAD_ROLE.mainChat,

@@ -163,8 +163,14 @@ export interface PairingGuard {
 }
 
 export interface ServeOptions {
-	/** The configured fallback can read main history after the owner enables sharing. */
+	/** The configured fallback can read/control the main chat after the owner enables sharing. */
 	peerChat?: (id: unknown, key: unknown, request: unknown) => Promise<unknown>;
+	/** Subscribe an authorized fallback link to live LeadEvents from the main chat. */
+	peerChatEvents?: (
+		id: unknown,
+		key: unknown,
+		emit: (event: unknown) => void,
+	) => Promise<(() => void) | null>;
 	/** Authenticated already (SSH, a local socket): never gated. */
 	trusted?: boolean;
 	/** The lock; absent, the connection is never gated (the desktop's own engine, tests). */
@@ -290,10 +296,13 @@ export function serveRpc(
 					? { state: "open" }
 					: { state: "needed" };
 
+	const peerChatSubs = new Map<string, () => void>();
 	const dispose = () => {
 		closed = true;
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
+		for (const u of peerChatSubs.values()) u();
+		peerChatSubs.clear();
 		dispatcher.release(client);
 		guard?.live.remove(client);
 	};
@@ -378,6 +387,7 @@ export function serveRpc(
 				...info,
 				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
 				...(opts.peerChat && { supportsMainChat: true }),
+				...(opts.peerChat && opts.peerChatEvents && { supportsMainChatControl: true }),
 				...(installationId && admitted && !link ? { installationId } : {}),
 				...(supportsSharedBrowser ? { supportsSharedBrowser: true } : {}),
 				...(guard ? { pairing: state() } : {}),
@@ -391,8 +401,27 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
-		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat)
+		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat) {
+			const pairId = typeof args[0] === "string" ? args[0] : null;
+			if (opts.peerChatEvents && pairId && !peerChatSubs.has(pairId)) {
+				const off = await opts.peerChatEvents(args[0], args[1], (event) => {
+					if (!closed)
+						transport.send({
+							t: "evt",
+							event: LEAD_ROLE.mainChatEvent,
+							payload: { id: pairId, event },
+						});
+				});
+				if (off) {
+					if (closed) off();
+					else {
+						peerChatSubs.get(pairId)?.();
+						peerChatSubs.set(pairId, off);
+					}
+				}
+			}
 			return opts.peerChat(args[0], args[1], args[2]);
+		}
 		if (
 			guard &&
 			!trusted &&

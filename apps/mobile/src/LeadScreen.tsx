@@ -605,7 +605,7 @@ export function LeadScreen({
 		let live = true;
 		setSnap(null);
 		setLoadError(null);
-		if (mainChat) return;
+		if (mainChat && readOnly) return;
 		// Listening first: the box starts pushing on our first call, and anything
 		// pushed before the snapshot's reply is already in it.
 		const off = lead.onEvent((e) => setSnap((s) => (s ? applyLeadEvent(s, e) : s)));
@@ -619,33 +619,29 @@ export function LeadScreen({
 			live = false;
 			off();
 		};
-	}, [lead, supported, reload, mainChat]);
+	}, [lead, supported, reload, mainChat, readOnly]);
 
-	// Role discovery already verifies the main revision. Refresh when
-	// it changes, and poll while a relayed turn is running so replies stream in.
+	// Read-only main history has no live event stream: refresh when role
+	// discovery reports a new main revision while retaining paged history.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload and historyVersion intentionally trigger a refresh
 	useEffect(() => {
-		if (!mainChat || !supported) return;
+		if (!mainChat || !readOnly || !supported) return;
 		let live = true;
-		const pull = () =>
-			void mainChat.snapshot({ tail: PAGE }).then(
-				(next) => {
-					if (live) {
-						setSnap((prev) => mergeLeadTail(prev, next));
-						setLoadError(null);
-					}
-				},
-				(error) => {
-					if (live) setLoadError(cleanError(error));
-				},
-			);
-		pull();
-		const timer = snap?.busy ? setInterval(pull, 1_500) : null;
+		void mainChat.snapshot({ tail: PAGE }).then(
+			(next) => {
+				if (live) {
+					setSnap((prev) => mergeLeadTail(prev, next));
+					setLoadError(null);
+				}
+			},
+			(error) => {
+				if (live) setLoadError(cleanError(error));
+			},
+		);
 		return () => {
 			live = false;
-			if (timer) clearInterval(timer);
 		};
-	}, [mainChat, supported, reload, historyVersion, snap?.busy]);
+	}, [mainChat, readOnly, supported, reload, historyVersion]);
 
 	const openTask = useCallback(
 		(ref: string) => {
@@ -787,7 +783,6 @@ export function LeadScreen({
 				setText("");
 				setFiles([]);
 			}
-			if (mainChat) setReload((n) => n + 1);
 		} catch (e) {
 			setNote(cleanError(e));
 		} finally {
@@ -958,13 +953,7 @@ export function LeadScreen({
 						   once, mid-turn included, and stays on for the next conversation. */}
 						<Pressable
 							onPress={() =>
-								snap &&
-								void lead
-									.setAuto(!snap.auto)
-									.then(() => {
-										if (mainChat) setReload((n) => n + 1);
-									})
-									.catch((e) => setNote(cleanError(e)))
+								snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
 							}
 							disabled={!snap}
 							hitSlop={6}
@@ -978,14 +967,7 @@ export function LeadScreen({
 						{busy ? (
 							<Pressable
 								style={styles.sendBtn}
-								onPress={() =>
-									void lead
-										.interrupt()
-										.then(() => {
-											if (mainChat) setReload((n) => n + 1);
-										})
-										.catch(() => {})
-								}
+								onPress={() => void lead.interrupt().catch(() => {})}
 								accessibilityRole="button"
 								accessibilityLabel="Stop"
 							>

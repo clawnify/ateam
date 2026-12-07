@@ -1,5 +1,6 @@
 import {
 	LEAD_CH,
+	LEAD_EVENT,
 	LEAD_ROLE,
 	LEAD_RPC,
 	type LeadSnapshot,
@@ -25,8 +26,12 @@ export function mainChatClient(rpc: RpcClient, id: string) {
 			if (RPC_METHODS.has(method)) return request({ op: "rpc", method, args });
 			throw new Error("Open the main machine to use this chat action.");
 		},
-		// Role checks report changes to main history. Lead events on this
-		// connection belong to the fallback's own conversation.
-		on: () => () => {},
+		on(event, fn) {
+			if (event !== LEAD_EVENT) return () => {};
+			return rpc.on(LEAD_ROLE.mainChatEvent, (payload) => {
+				const p = payload as { id?: unknown; event?: unknown } | null;
+				if (p?.id === id && p.event !== undefined) fn(p.event);
+			});
+		},
 	});
 }

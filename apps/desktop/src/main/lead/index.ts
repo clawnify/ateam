@@ -20,6 +20,7 @@ import {
 	LEAD_ROLE,
 	type LeadAttachResult,
 	type LeadCallTurn,
+	type LeadEvent,
 	type LeadFile,
 	type LeadHome,
 	type LeadItem,
@@ -74,6 +75,11 @@ export interface LeadDeps {
 
 export interface Lead {
 	mainChat(alias: string, pairId: unknown, request: unknown): Promise<unknown>;
+	onMainChatEvent(
+		alias: string,
+		pairId: unknown,
+		emit: (event: LeadEvent) => void,
+	): (() => void) | null;
 	role(): Promise<LeadRole | null>;
 	/** Feed every engine's taskUpdated here: followed tasks report back. */
 	onTaskUpdated(task: TaskDTO): void;
@@ -166,6 +172,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	const projectsDir = join(deps.dir, "projects");
 	const preferences = chatPreferences(deps.dir);
 	const shared = sharedMainChat();
+	const mainEventListeners = new Set<(e: LeadEvent) => void>();
 	// Every chat by project ("" = the main one), started once and kept until
 	// quit: a project chat's followed tasks keep reporting back with its window
 	// closed, and its agent stops itself when idle.
@@ -186,7 +193,10 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				deliver: (ownerId, paths) => deliverFiles(deps.router, ownerId, paths),
 				// The main chat's events reach the main window only while it shows them.
 				emit: (e) => {
-					if (!project) shared.changed();
+					if (!project) {
+						shared.changed();
+						for (const cb of mainEventListeners) cb(e);
+					}
 					if (project || !remote) deps.sendTo(project, LEAD_CH.evtEvent, e);
 				},
 				...(project
@@ -792,6 +802,22 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				},
 				request,
 			);
+		},
+		onMainChatEvent: (alias, id, emit) => {
+			const allowed = () => {
+				const current = pair;
+				return (
+					!!current?.mac && !!current.shareHistory && current.id === id && current.fallback === alias
+				);
+			};
+			if (!allowed()) return null;
+			const cb = (e: LeadEvent) => {
+				if (allowed()) emit(e);
+			};
+			mainEventListeners.add(cb);
+			return () => {
+				mainEventListeners.delete(cb);
+			};
 		},
 		role: async () => {
 			await refresh();
