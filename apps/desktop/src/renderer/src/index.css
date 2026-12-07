@@ -5202,7 +5202,6 @@ input {
 	gap: 8px;
 	padding: 10px 12px;
 	border: 1px solid var(--border);
-	border-left: 2px solid var(--amber);
 	border-radius: 8px;
 	background: var(--bg-elev);
 	font-size: 13px;
@@ -5213,9 +5212,22 @@ input {
 	gap: 8px;
 	min-width: 0;
 }
-.question-icon {
-	flex: none;
-	color: var(--amber);
+/* The question's first line (lib/question-text.ts). It wraps; the controls
+   beside it stay on its first line. */
+.question-head:has(.question-title) {
+	align-items: flex-start;
+}
+.question-title {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 22px;
+	overflow-wrap: anywhere;
+}
+.question-title ~ .question-when {
+	line-height: 22px;
 }
 .question-who {
 	font-size: 12px;
@@ -5228,6 +5240,7 @@ input {
 	color: var(--text-dim);
 }
 .question-dismiss,
+.question-open,
 .question-fold {
 	flex: none;
 	width: 22px;
@@ -5259,6 +5272,26 @@ input {
 .question-text {
 	line-height: 1.5;
 }
+/* About three lines (a paragraph break takes some of it), then Show more:
+   the options under it stay in view. */
+.question-text.clamped {
+	max-height: 5.4em;
+	overflow: hidden;
+}
+.question-text.long {
+	mask-image: linear-gradient(#000 55%, transparent);
+}
+.question-more {
+	padding: 0;
+	font-size: 12px;
+	color: var(--text-dim);
+	background: none;
+	border: 0;
+}
+.question-more:hover {
+	color: var(--text);
+	background: none;
+}
 /* When the card is capped (the Lead's tray), the question gives up room and
    scrolls, never the options or the reply box: those keep their size as flex
    items, and only this scroller can shrink. A block, not a flex column, or the
@@ -5276,23 +5309,48 @@ input {
 .question-body > * + * {
 	margin-top: 8px;
 }
+/* A row each, not a card each: a short option beside a long one left a
+   mostly empty card, and rows fit the narrow Lead as well as the wide one. */
 .choices {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-	gap: 8px;
-}
-.choice {
 	display: flex;
 	flex-direction: column;
-	align-items: stretch;
-	gap: 6px;
-	padding: 10px;
-	text-align: left;
+	flex: none;
+	overflow: hidden;
 	background: var(--bg);
+	border: 1px solid var(--border);
 	border-radius: 8px;
 }
+/* Keep the left edge square when a row carries the recommended bar, so the
+   rounded corner never clips into the bar. */
+.choices:has(.choice.recommended) {
+	border-top-left-radius: 0;
+	border-bottom-left-radius: 0;
+}
+.choice {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	align-items: start;
+	gap: 3px 10px;
+	padding: 8px 12px;
+	text-align: left;
+	background: none;
+	border: 0;
+	border-top: 1px solid var(--border);
+	border-radius: 0;
+}
+.choice:first-child {
+	border-top: 0;
+}
+.choice > .choice-desc,
+.choice > .choice-tradeoffs {
+	grid-column: 1 / -1;
+}
+.choice > .choice-tradeoffs {
+	flex-flow: row wrap;
+	gap: 2px 14px;
+}
 .choice.recommended {
-	border-color: var(--text);
+	box-shadow: inset 2px 0 0 var(--text);
 }
 .choice-head {
 	display: flex;
@@ -5416,6 +5474,32 @@ input {
 .question-reply textarea:focus {
 	border-color: var(--border-focus);
 }
+/* On a question the field and Send are one box, like the Lead's composer. */
+.question > .question-reply {
+	gap: 0;
+	padding: 3px;
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+.question > .question-reply:focus-within {
+	border-color: var(--border-focus);
+}
+.question > .question-reply textarea {
+	padding: 3px 7px;
+	background: none;
+	border: 0;
+}
+.question-send {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border-radius: 50%;
+}
 .question-error {
 	margin: 0;
 	font-size: 12px;
@@ -5425,8 +5509,8 @@ input {
    option cards with tradeoffs run ~310px, so the old 40% left the question
    none. 60% of the Lead, and on a short window up to 460px as long as the
    thread keeps ~3 lines (the 200px is the Lead's header, composer and those
-   lines). The title stays put; the list scrolls between cards, and each card
-   is at most the list's height, so a card in view shows its options. */
+   lines). One question shows at a time, picked by the task tabs beside the
+   title; its card is at most the room left and scrolls inside itself. */
 .lead-asking {
 	display: flex;
 	flex-direction: column;
@@ -5438,17 +5522,48 @@ input {
 	margin: 0 auto;
 	padding: 16px 20px 20px;
 }
-.lead-asking-list {
+.lead-asking-list,
+.lead-asking-list > :not([hidden]) {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
 	min-height: 0;
-	overflow-y: auto;
 }
-.lead-asking-list > .question {
+.lead-asking-list .question {
+	min-height: 0;
+}
+.lead-asking-bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+/* Scrolls sideways when the tasks outnumber the room; no bar for one row. */
+.lead-asking-tabs {
+	display: flex;
+	gap: 4px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.lead-asking-tab {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 200px;
+	padding: 2px 8px;
+	font-size: 12px;
+	color: var(--text-dim);
+	background: none;
+	border-color: transparent;
+}
+.lead-asking-tab[aria-selected="true"] {
+	color: var(--text);
+	background: var(--bg-elev-2);
+	border-color: var(--border);
 }
 .lead-asking-title {
+	flex: none;
 	font-size: 11px;
 	text-transform: uppercase;
 	letter-spacing: 0.06em;
