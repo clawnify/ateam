@@ -412,22 +412,23 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
 	// Track active voice-call holds on the Mac's main Lead per caller (desktop
 	// windows and relayed fallback) so one caller hanging up never drops another's guard.
-	// Per-holder sequence numbers are assigned synchronously on arrival so an older
-	// heartbeat waiting on refresh() cannot reinstate a holder after a release arrives.
+	// Per-holder state is recorded synchronously on arrival so an older heartbeat
+	// waiting on refresh() cannot reinstate a holder after a release arrives, while
+	// an overlapping heartbeat does not release an active lease.
 	const mainCallHolders = new Map<string, number>();
-	const mainCallSeq = new Map<string, number>();
-	const nextMainCallSeq = (holder: string) => {
-		const seq = (mainCallSeq.get(holder) ?? 0) + 1;
-		mainCallSeq.delete(holder);
-		mainCallSeq.set(holder, seq);
-		if (mainCallSeq.size > 500) {
-			const oldest = mainCallSeq.keys().next().value;
-			if (oldest !== undefined) mainCallSeq.delete(oldest);
+	const mainCallState = new Map<string, { seq: number; on: boolean }>();
+	const nextMainCallSeq = (holder: string, on: boolean) => {
+		const seq = (mainCallState.get(holder)?.seq ?? 0) + 1;
+		mainCallState.delete(holder);
+		mainCallState.set(holder, { seq, on });
+		if (mainCallState.size > 500) {
+			const oldest = mainCallState.keys().next().value;
+			if (oldest !== undefined) mainCallState.delete(oldest);
 		}
 		return seq;
 	};
 	const setMainCallHolder = (holder: string, on: boolean, seq?: number) => {
-		if (seq !== undefined && mainCallSeq.get(holder) !== seq) return;
+		if (seq !== undefined && mainCallState.get(holder)?.seq !== seq) return;
 		const now = Date.now();
 		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
 		if (on) mainCallHolders.set(holder, now + 90_000);
@@ -525,14 +526,14 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const lease =
 			typeof leaseArg === "string" && leaseArg.trim() ? leaseArg.trim().slice(0, 128) : undefined;
 		const holder = lease ? `call:${lease}` : `window:${window}`;
-		const seq = nextMainCallSeq(holder);
+		const seq = nextMainCallSeq(holder, on === true);
 		if (!on) {
 			const call = callTargets.get(window);
 			callTargets.delete(window);
 			return call?.end();
 		}
 		const target = await lead(e);
-		if (mainCallSeq.get(holder) !== seq) return;
+		if (mainCallState.get(holder)?.seq !== seq) return;
 		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
 		const box = target === remote ? (remote?.box ?? null) : null;
 		const liveCallRpc = (alias: string): RpcClient | null => {
@@ -557,7 +558,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		}
 		await target.setCall(true, lease);
 		if (box) acquiredRpc = liveCallRpc(box) ?? acquiredRpc;
-		if (mainCallSeq.get(holder) !== seq) {
+		if (mainCallState.get(holder)?.on === false) {
 			await Promise.resolve(end()).catch(() => {});
 		}
 	});
@@ -790,7 +791,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					return lease ? `call:${lease}` : caller ? `relay:${alias}:${caller}` : `relay:${alias}`;
 				})()
 			: null;
-		const callSeq = callHolder ? nextMainCallSeq(callHolder) : undefined;
+		const callSeq = callHolder ? nextMainCallSeq(callHolder, args[0] === true) : undefined;
 		if (!isCallRelease) {
 			await refresh();
 			if (active !== "main") throw new Error("This Mac is not the active Lead.");

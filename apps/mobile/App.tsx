@@ -4315,7 +4315,14 @@ export default function App() {
 				{loopForm && (
 					<LoopForm
 						api={board}
-						agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
+						agents={(() => {
+							const key = loopForm.proposal
+								? loopForm.proposal.source
+								: loopForm.editing
+									? fleet.ownerOf(loopForm.editing.id)
+									: runOnKey;
+							return (key ? agentsByBox[key] : undefined) ?? [];
+						})()}
 						projectId={loopForm.proposal?.projectId ?? runOnMember?.projectId ?? null}
 						projectPicker={
 							scopeAll && projectRows.length > 1

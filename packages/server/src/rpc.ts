@@ -262,9 +262,27 @@ export function serveRpc(
 		const events = link ? BOX_EVENTS : (Object.keys(FORWARDED) as (keyof EngineEventMap)[]);
 		for (const event of events) engineSubs.push(engine.on(event, forward(event)));
 	};
+	const subscribed = new Set<RpcExtension>();
+	const subOff = new Map<RpcExtension, () => void>();
+	let confirmedMainPair: string | null = null;
+	const pendingMainPairs = new Map<string, number>();
+	const dropExtensionSub = (ext: RpcExtension) => {
+		const off = subOff.get(ext);
+		if (!off) return;
+		subOff.delete(ext);
+		subscribed.delete(ext);
+		const idx = unsubscribe.indexOf(off);
+		if (idx >= 0) unsubscribe.splice(idx, 1);
+		off();
+	};
 	const narrow = () => {
 		if (link) return;
 		link = true;
+		confirmedMainPair = null;
+		pendingMainPairs.clear();
+		for (const ext of [...subscribed]) {
+			if (ext.methods.every((m) => !BOX_METHODS.has(m))) dropExtensionSub(ext);
+		}
 		if (!admitted) return;
 		for (const u of engineSubs) u();
 		engineSubs = [];
@@ -310,10 +328,6 @@ export function serveRpc(
 		dispatcher.release(client);
 		guard?.live.remove(client);
 	};
-	const subscribed = new Set<RpcExtension>();
-	const subOff = new Map<RpcExtension, () => void>();
-	let confirmedMainPair: string | null = null;
-	const pendingMainPairs = new Map<string, number>();
 	const pairingCall = async (g: PairingGuard, method: string, args: unknown[]) => {
 		const input = (args[0] ?? {}) as Record<string, unknown>;
 		switch (method) {
@@ -423,6 +437,7 @@ export function serveRpc(
 				}
 				return;
 			}
+			let installedSub: (() => void) | null = null;
 			if (
 				opts.peerChatEvents &&
 				pairId &&
@@ -450,15 +465,25 @@ export function serveRpc(
 				if (off) {
 					if (closed || token.cancelled) off();
 					else {
-						peerChatSubs.get(pairId)?.();
-						peerChatSubs.set(pairId, () => {
+						const stop = () => {
 							token.cancelled = true;
 							off();
-						});
+						};
+						peerChatSubs.get(pairId)?.();
+						peerChatSubs.set(pairId, stop);
+						installedSub = stop;
 					}
 				}
 			}
-			return opts.peerChat(args[0], args[1], args[2]);
+			try {
+				return await opts.peerChat(args[0], args[1], args[2]);
+			} catch (err) {
+				if (installedSub && pairId && peerChatSubs.get(pairId) === installedSub) {
+					peerChatSubs.delete(pairId);
+					installedSub();
+				}
+				throw err;
+			}
 		}
 		if (
 			guard &&
@@ -504,6 +529,7 @@ export function serveRpc(
 			subscribed.add(ext);
 			const off = ext.subscribe((event, payload) => {
 				if (event === LEAD_ROLE.mainChatEvent) {
+					if (link) return;
 					const id = (payload as { id?: unknown } | null)?.id;
 					if (
 						id !== confirmedMainPair &&
@@ -521,7 +547,7 @@ export function serveRpc(
 			if (pairId) pendingMainPairs.set(pairId, (pendingMainPairs.get(pairId) ?? 0) + 1);
 			try {
 				const res = await ext.handle(method, args, client);
-				if (pairId) confirmedMainPair = pairId;
+				if (pairId && !link) confirmedMainPair = pairId;
 				return res;
 			} finally {
 				if (pairId) {
@@ -529,16 +555,7 @@ export function serveRpc(
 					if (left <= 0) pendingMainPairs.delete(pairId);
 					else pendingMainPairs.set(pairId, left);
 				}
-				if (confirmedMainPair === null && pendingMainPairs.size === 0) {
-					const off = subOff.get(ext);
-					if (off) {
-						subOff.delete(ext);
-						subscribed.delete(ext);
-						const idx = unsubscribe.indexOf(off);
-						if (idx >= 0) unsubscribe.splice(idx, 1);
-						off();
-					}
-				}
+				if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
 			}
 		}
 		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);

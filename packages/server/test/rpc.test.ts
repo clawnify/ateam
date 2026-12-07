@@ -181,4 +181,35 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		// Unsubscribing unknown pairs is a no-op and does not interfere with later valid subscriptions.
 		await rpc.call(LEAD_ROLE.peerChat, ["unknown-pair", "key-1", { op: "unsubscribe" }]);
 	});
+
+	it("stops forwarding mainChatEvent and unsubscribes when a connection narrows to a link", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let emitMain: ((event: string, payload: unknown) => void) | null = null;
+		let dropped = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: (send: (event: string, payload: unknown) => void) => {
+				emitMain = send;
+				return () => {
+					dropped++;
+				};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+		const events: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => events.push(p));
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot" }]);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: true } });
+		expect(events).toHaveLength(1);
+
+		// Narrow the same connection to a box link via hello({ link: true }).
+		await rpc.call(CH.systemHello, [{ link: true }]);
+		expect(dropped).toBe(1);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: false } });
+		expect(events).toHaveLength(1);
+	});
 });

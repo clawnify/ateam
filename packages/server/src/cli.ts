@@ -320,7 +320,10 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		);
 	};
 	peerChatEvents = async (id, key, emit) => {
-		if (!(await links.acceptsMainChat(id, key, true))) return null;
+		// Check the local secret control grant synchronously so the first relayed
+		// snapshot makes only one authority round trip (in peerChat); every event
+		// still requires a live confirmed authority grant via hasMainChatGrant.
+		if (!links.matchesMainChatGrant(id, key, true)) return null;
 		return lead.subscribe((event, payload) => {
 			if (event !== LEAD_EVENT) return;
 			if (!links.hasMainChatGrant(id, key, true)) return;
