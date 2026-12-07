@@ -280,7 +280,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		if (!(await links.acceptsMainChat(id, key, true))) return null;
 		return lead.subscribe((event, payload) => {
 			if (event !== LEAD_EVENT) return;
-			if (!links.hasMainChatGrant(id, key)) return;
+			if (!links.hasMainChatGrant(id, key, true)) return;
 			emit(payload);
 		});
 	};

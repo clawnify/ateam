@@ -307,6 +307,7 @@ export function serveRpc(
 		guard?.live.remove(client);
 	};
 	const subscribed = new Set<RpcExtension>();
+	let subscribedMainPair: string | null = null;
 	const pairingCall = async (g: PairingGuard, method: string, args: unknown[]) => {
 		const input = (args[0] ?? {}) as Record<string, unknown>;
 		switch (method) {
@@ -465,8 +466,25 @@ export function serveRpc(
 		if (!subscribed.has(ext) && !closed) {
 			subscribed.add(ext);
 			unsubscribe.push(
-				ext.subscribe((event, payload) => transport.send({ t: "evt", event, payload })),
+				ext.subscribe((event, payload) => {
+					if (
+						event === LEAD_ROLE.mainChatEvent &&
+						(payload as { id?: unknown } | null)?.id !== subscribedMainPair
+					)
+						return;
+					transport.send({ t: "evt", event, payload });
+				}),
 			);
+		}
+		if (method === LEAD_ROLE.mainChat) {
+			const prevPair = subscribedMainPair;
+			subscribedMainPair = typeof args[0] === "string" ? args[0] : null;
+			try {
+				return await ext.handle(method, args);
+			} catch (err) {
+				subscribedMainPair = prevPair;
+				throw err;
+			}
 		}
 		if (
 			guard &&

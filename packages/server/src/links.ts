@@ -85,7 +85,7 @@ interface StoredLink {
 interface LinksFile {
 	heldFallback?: true;
 	relayKey?: string;
-	mainGrant?: { pairId: string; key: string };
+	mainGrant?: { pairId: string; key: string; allowControl?: true };
 	macBrowserDevice?: string;
 	leadPair?: LeadPair;
 	version: 1;
@@ -395,8 +395,13 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	/** Synchronous check for an already-authorized box-hosted main event stream. */
-	hasMainChatGrant(id: unknown, key: unknown): boolean {
-		return !!this.mainGrant && this.mainGrant.pairId === id && this.mainGrant.key === key;
+	hasMainChatGrant(id: unknown, key: unknown, control = false): boolean {
+		return (
+			!!this.mainGrant &&
+			this.mainGrant.pairId === id &&
+			this.mainGrant.key === key &&
+			(!control || this.mainGrant.allowControl === true)
+		);
 	}
 
 	/** A box-hosted main accepts only the grant its owner's desktop installed.
@@ -404,6 +409,7 @@ export class BoxLinks implements PeerRelay {
 	async acceptsMainChat(id: unknown, key: unknown, control = false): Promise<boolean> {
 		const grant = this.mainGrant;
 		if (!grant || grant.pairId !== id || grant.key !== key) return false;
+		if (control && grant.allowControl !== true) return false;
 		const role = await this.leadStatus();
 		return (
 			grant === this.mainGrant &&
@@ -538,7 +544,7 @@ export class BoxLinks implements PeerRelay {
 				LEAD_ROLE.relayKey,
 				LEAD_ROLE.grantRelay,
 			],
-			handle: async (method, [id, arg]) => {
+			handle: async (method, [id, arg, extra]) => {
 				switch (method) {
 					case LEAD_ROLE.authority:
 						return this.authority();
@@ -551,12 +557,16 @@ export class BoxLinks implements PeerRelay {
 					case LEAD_ROLE.grantRelay: {
 						if (
 							typeof id !== "string" ||
-							(arg !== null && (typeof arg !== "string" || arg.length !== 36))
+							(arg !== null && (typeof arg !== "string" || arg.length !== 36)) ||
+							(extra !== undefined && typeof extra !== "boolean")
 						)
 							throw new Error("Invalid main chat grant.");
 						if (arg === null && this.mainGrant?.pairId !== id) return;
 						const old = this.mainGrant;
-						this.mainGrant = arg === null ? undefined : { pairId: id, key: arg };
+						this.mainGrant =
+							arg === null
+								? undefined
+								: { pairId: id, key: arg, ...(extra === true && { allowControl: true as const }) };
 						try {
 							this.write();
 						} catch (e) {
@@ -1287,7 +1297,13 @@ export class BoxLinks implements PeerRelay {
 				...(raw.heldFallback === true && { heldFallback: true }),
 				...(typeof raw.relayKey === "string" && { relayKey: raw.relayKey }),
 				...(typeof raw.mainGrant?.pairId === "string" &&
-					typeof raw.mainGrant.key === "string" && { mainGrant: raw.mainGrant }),
+					typeof raw.mainGrant.key === "string" && {
+						mainGrant: {
+							pairId: raw.mainGrant.pairId,
+							key: raw.mainGrant.key,
+							...(raw.mainGrant.allowControl === true && { allowControl: true as const }),
+						},
+					}),
 				version: 1,
 				self: typeof raw.self === "string" ? raw.self : null,
 				links,

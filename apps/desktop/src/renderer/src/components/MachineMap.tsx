@@ -317,7 +317,7 @@ export function MachineMap({
 			return refuse(`Link ${who} with ${name(leadOn)} first, so the fallback can reach the Lead.`);
 		const ok = await confirm(
 			`Use ${who} as the Lead's fallback?`,
-			`While ${name(leadOn)} sleeps or can't be reached, the Lead on ${who} takes your messages. While ${name(leadOn)} is awake, ${who} can also relay your phone's messages and history to ${name(leadOn)}.${fallbackOn ? ` It replaces ${name(fallbackOn)} as the fallback.` : ""}`,
+			`While ${name(leadOn)} sleeps or can't be reached, the Lead on ${who} takes your messages. While ${name(leadOn)} is awake, ${who} can also relay messages, resets, permission answers, and live chat history from your phone to ${name(leadOn)}.${fallbackOn ? ` It replaces ${name(fallbackOn)} as the fallback.` : ""}`,
 		);
 		if (!ok) return;
 		await run("Setting the fallback…", async () => {

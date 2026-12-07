@@ -4170,11 +4170,18 @@ export default function App() {
 						onClose={() => setProposalSheet(null)}
 						onStart={async (input) => {
 							const c = link.conn(proposalSheet.source);
-							if (!c) throw new Error("Reconnect the box that proposed this task.");
+							if (!c) throw new Error("Reconnect the box that owns this project.");
+							const relayConn = proposalSheet.relayId
+								? proposalSheet.relaySource
+									? link.conn(proposalSheet.relaySource)
+									: null
+								: null;
+							if (proposalSheet.relayId && !relayConn)
+								throw new Error("Reconnect the fallback box before starting this proposal.");
 							const agentId = agentsByBox[proposalSheet.source]?.length
 								? input.agentId
 								: taskAgentOnBox(input.agentId, c.info.agents);
-							// The proposal is the Lead box's, and so is its project: the board routes there.
+							// The proposal's project lives on `proposalSheet.source`: the board routes there.
 							const task = await board.tasks.create({
 								projectId: input.projectId,
 								name: input.name,
@@ -4191,15 +4198,28 @@ export default function App() {
 							if (input.effort && input.effort !== started.effort) {
 								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
 							}
-							const relayConn =
-								proposalSheet.relayId && proposalSheet.relaySource
+							if (proposalSheet.relayId) {
+								const liveRelay = proposalSheet.relaySource
 									? link.conn(proposalSheet.relaySource)
 									: null;
-							const proposalLead =
-								proposalSheet.relayId && relayConn
-									? mainChatClient(relayConn.rpc, proposalSheet.relayId)
-									: c.lead;
-							void proposalLead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+								if (!liveRelay) {
+									Alert.alert(
+										"Task started",
+										"The task started, but the fallback disconnected before the main Lead could mark the proposal as accepted.",
+									);
+								} else {
+									void mainChatClient(liveRelay.rpc, proposalSheet.relayId)
+										.proposalCreated(proposalSheet.id, task.id)
+										.catch(() => {
+											Alert.alert(
+												"Task started",
+												"The task started, but the main Lead could not be notified that this proposal was accepted.",
+											);
+										});
+								}
+							} else {
+								void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+							}
 							setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
 							setProposalSheet(null);
 							const card = cards.find((k) =>
@@ -4236,12 +4256,25 @@ export default function App() {
 						onSaved={() => {
 							const from = loopForm.proposal;
 							if (from) {
-								const c = link.conn(from.relaySource ?? from.source);
-								if (c) {
-									const proposalLead = from.relayId
-										? mainChatClient(c.rpc, from.relayId)
-										: c.lead;
-									void proposalLead.proposalCreated(from.id).catch(() => {});
+								if (from.relayId) {
+									const relayConn = from.relaySource ? link.conn(from.relaySource) : null;
+									if (!relayConn) {
+										Alert.alert(
+											"Loop saved",
+											"The loop was saved, but the fallback disconnected before the main Lead could mark the proposal as accepted.",
+										);
+									} else {
+										void mainChatClient(relayConn.rpc, from.relayId)
+											.proposalCreated(from.id)
+											.catch(() => {
+												Alert.alert(
+													"Loop saved",
+													"The loop was saved, but the main Lead could not be notified that this proposal was accepted.",
+												);
+											});
+									}
+								} else {
+									void link.conn(from.source)?.lead.proposalCreated(from.id).catch(() => {});
 								}
 							}
 							setLoopForm(null);

@@ -123,11 +123,24 @@ export function useBoxActions(load: () => Promise<void>, confirm: Confirm) {
 		codes,
 		leadBox: leadHome.role?.active === null ? null : leadHome.box,
 		role: leadHome.role,
-		setFallback: (row: BoxRow, enable: boolean) =>
-			act(row.alias, "Updating Lead…", async () => {
+		setFallback: async (row: BoxRow, enable: boolean) => {
+			if (enable) {
+				const upgrading = leadHome.role?.pair.fallback === row.alias;
+				const ok = await confirm(
+					upgrading
+						? `Allow ${row.title} to relay remote control?`
+						: `Use ${row.title} as the Lead's fallback?`,
+					upgrading
+						? `${row.title} will be able to relay messages, resets, permission answers, and live chat history from your phone to the main Lead while it is awake.`
+						: `While the main Lead sleeps or can't be reached, the Lead on ${row.title} takes your messages. While the main Lead is awake, ${row.title} can also relay messages, resets, permission answers, and live chat history from your phone.`,
+				);
+				if (!ok) return;
+			}
+			await act(row.alias, "Updating Lead…", async () => {
 				await window.ateamLead.setFallback(enable ? row.alias : null);
 				return null;
-			}),
+			});
+		},
 		setCode: (alias: string, code: string) => setCodes((c) => ({ ...c, [alias]: code })),
 
 		connect: (row: BoxRow) =>
@@ -558,7 +571,7 @@ export function BoxPage({
 								variant="outline"
 								onClick={() => void actions.setFallback(row, true)}
 							>
-								Use as fallback and share main history
+								Use as fallback (with remote control & history)
 							</Button>
 						)}
 					</div>

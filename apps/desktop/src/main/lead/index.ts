@@ -230,7 +230,12 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	let held = false;
 	let historyVersion: string | undefined;
 	let canReadMain = false;
-	let relayGrant: { id: string; primary: object; fallback: object } | null = null;
+	let relayGrant: {
+		id: string;
+		primary: object;
+		fallback: object;
+		allowControl: boolean;
+	} | null = null;
 	const chatHome = (): LeadHome =>
 		remote
 			? {
@@ -345,7 +350,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				primary?.supportsMainChat &&
 				(relayGrant?.id !== target.id ||
 					relayGrant.primary !== primary ||
-					relayGrant.fallback !== link)
+					relayGrant.fallback !== link ||
+					relayGrant.allowControl !== (target.allowControl === true))
 			) {
 				try {
 					const key = await withTimeout(
@@ -354,12 +360,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 						target.fallback,
 					);
 					if (disposed || pair !== target || deps.boxes.boxLink(target.main) !== primary) return;
+					const allowControl = target.allowControl === true;
 					await withTimeout(
-						primary.rpc.call(LEAD_ROLE.grantRelay, [target.id, key]),
+						primary.rpc.call(LEAD_ROLE.grantRelay, [target.id, key, allowControl]),
 						4_000,
 						target.main,
 					);
-					relayGrant = { id: target.id, primary, fallback: link };
+					relayGrant = { id: target.id, primary, fallback: link, allowControl };
 				} catch {
 					/* Keep the direct chat available and retry on the next role check. */
 				}

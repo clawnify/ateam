@@ -984,6 +984,16 @@ describe("the active Lead on paired machines", () => {
 			});
 			expect(await f.handle(LEAD_ROLE.status, [])).not.toHaveProperty("relayControl");
 			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot" }])).toBe("history");
+			// Local grant without allowControl stays read-only even if the fallback claims allowControl.
+			fallback.configureLead({ ...pair, allowControl: true }, pair.id);
+			await tick();
+			expect(await main.acceptsMainChat(pair.id, key, false)).toBe(true);
+			expect(await main.acceptsMainChat(pair.id, key, true)).toBe(false);
+			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(false);
+			// Explicit control grant from the owner's desktop enables control on the main box.
+			await m.handle(LEAD_ROLE.grantRelay, [pair.id, key, true]);
+			expect(await main.acceptsMainChat(pair.id, key, true)).toBe(true);
+			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(true);
 			expect(await main.acceptsMainChat(pair.id, "unrelated")).toBe(false);
 			await f.handle(LEAD_ROLE.control, [pair.id, "fallback"]);
 			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
@@ -1302,6 +1312,11 @@ describe("the active Lead on paired machines", () => {
 			const bystanderEvents: unknown[] = [];
 			client.on(LEAD_ROLE.mainChatEvent, (p) => phoneEvents.push(p));
 			quietClient.on(LEAD_ROLE.mainChatEvent, (p) => bystanderEvents.push(p));
+
+			// A rejected mainChat request for a stale pair ID must not subscribe the client to the active pair.
+			await expect(
+				quietClient.call(LEAD_ROLE.mainChat, ["stale-pair", { op: "snapshot", count: 20 }]),
+			).rejects.toThrow("changed");
 
 			// Opening mainChat subscribes the phone, then sending triggers a live event from Mac -> Fallback -> Phone.
 			await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]);
