@@ -756,10 +756,6 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			if (active !== "main") throw new Error("This Mac is not the active Lead.");
 		}
 		switch (method) {
-			case LEAD_CH.settings:
-				return preferences.snapshot();
-			case LEAD_CH.updateSettings:
-				return preferences.update(args[0] as Partial<ChatSettings>);
 			case LEAD_CH.snapshot: {
 				const tail = (args[0] as { tail?: unknown } | undefined)?.tail;
 				return main.snapshot(typeof tail === "number" && tail >= 0 ? tail : undefined);

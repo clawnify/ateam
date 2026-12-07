@@ -1353,6 +1353,14 @@ describe("the active Lead on paired machines", () => {
 			expect(phoneEvents).toEqual([{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } }]);
 			expect(bystanderEvents).toEqual([]);
 
+			// Machine-wide Chat settings are outside the main-chat conversation relay.
+			await expect(
+				client.call(LEAD_ROLE.mainChat, [
+					pair.id,
+					{ op: "rpc", method: LEAD_CH.updateSettings, args: [{ agent: "codex" }] },
+				]),
+			).rejects.toThrow("Unknown Lead method");
+
 			// Handing control to fallback refuses relayed writes while still allowing callActive(false) cleanup and history reads.
 			await client.call(LEAD_ROLE.control, [pair.id, "fallback"]);
 			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");

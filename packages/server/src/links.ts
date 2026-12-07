@@ -31,8 +31,8 @@ import {
 	isLeadPair,
 	isLeadRole,
 	LEAD_CH,
+	LEAD_CHAT_RELAY_RPC,
 	LEAD_ROLE,
-	LEAD_RPC,
 	type LeadPair,
 	type LeadRole,
 	pairingClient,
@@ -364,6 +364,14 @@ export class BoxLinks implements PeerRelay {
 			throw error;
 		}
 		this.monitorMain();
+		if (old && (!pair || pair.id !== old.id) && this.mainChatEventListeners.size > 0) {
+			const prevMain = this.primaryLink(old);
+			if (prevMain?.rpc && prevMain.supportsMainChatControl) {
+				void prevMain.rpc
+					.call(LEAD_ROLE.peerChat, [old.id, oldKey, { op: "unsubscribe" }])
+					.catch(() => {});
+			}
+		}
 		for (const cb of this.authorityListeners) cb(pair);
 		return this.authority();
 	}
@@ -531,7 +539,10 @@ export class BoxLinks implements PeerRelay {
 				throw new Error(
 					`The Lead is now on ${pair.fallback}. Return control to ${pair.main} to send.`,
 				);
-			if (typeof req?.method !== "string" || !(LEAD_RPC as readonly string[]).includes(req.method))
+			if (
+				typeof req?.method !== "string" ||
+				!(LEAD_CHAT_RELAY_RPC as readonly string[]).includes(req.method)
+			)
 				throw new Error("Unknown Lead method.");
 		} else if (op !== "snapshot" && op !== "older") {
 			throw new Error("Main history is read-only.");

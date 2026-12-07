@@ -1,15 +1,15 @@
 import {
 	LEAD_CH,
+	LEAD_CHAT_RELAY_RPC,
 	LEAD_EVENT,
 	LEAD_ROLE,
-	LEAD_RPC,
 	type LeadSnapshot,
 	leadClient,
 	type RpcClient,
 	withTimeout,
 } from "@ateam/protocol";
 
-const RPC_METHODS = new Set<string>(LEAD_RPC);
+const RPC_METHODS = new Set<string>(LEAD_CHAT_RELAY_RPC);
 
 /** Access to the main Lead through the selected fallback. */
 export function mainChatClient(rpc: RpcClient, id: string) {

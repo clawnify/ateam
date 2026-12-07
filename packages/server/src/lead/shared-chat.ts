@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { LEAD_RPC, type LeadItem, type LeadSnapshot } from "@ateam/protocol";
+import { LEAD_CHAT_RELAY_RPC, type LeadItem, type LeadSnapshot } from "@ateam/protocol";
 
-const RPC_METHODS = new Set<string>(LEAD_RPC);
+const RPC_METHODS = new Set<string>(LEAD_CHAT_RELAY_RPC);
 
 interface Conversation {
 	snapshot(tail: number): LeadSnapshot | Promise<LeadSnapshot>;
