@@ -3593,6 +3593,36 @@ export default function App() {
 	);
 	useEffect(() => leadCall.answerWith(answerTaskQuestion), [answerTaskQuestion]);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
+	const relayCanControl = useCallback(
+		(relay?: string, relaySource?: string) =>
+			!!relay &&
+			shared?.relay === relay &&
+			shared?.readOnly !== true &&
+			shared?.key === relaySource,
+		[shared],
+	);
+	useEffect(() => {
+		if (
+			proposalSheet?.relayId &&
+			!relayCanControl(proposalSheet.relayId, proposalSheet.relaySource)
+		) {
+			setProposalSheet(null);
+			Alert.alert(
+				"Lead connection changed",
+				"The main Lead connection changed, so reopen this proposal if it is still active.",
+			);
+		}
+		if (
+			loopForm?.proposal?.relayId &&
+			!relayCanControl(loopForm.proposal.relayId, loopForm.proposal.relaySource)
+		) {
+			setLoopForm(null);
+			Alert.alert(
+				"Lead connection changed",
+				"The main Lead connection changed, so reopen this loop proposal if it is still active.",
+			);
+		}
+	}, [proposalSheet, loopForm, relayCanControl]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
 	// Green only while every box that should be up is: one offline behind a green
 	// dot read as connected while its tasks couldn't be opened or started.
@@ -4215,6 +4245,13 @@ export default function App() {
 						onStart={async (input) => {
 							const c = link.conn(proposalSheet.source);
 							if (!c) throw new Error("Reconnect the box that owns this project.");
+							if (
+								proposalSheet.relayId &&
+								!relayCanControl(proposalSheet.relayId, proposalSheet.relaySource)
+							)
+								throw new Error(
+									"The main Lead connection changed, so reopen this proposal if it is still active.",
+								);
 							const relayConn = proposalSheet.relayId
 								? proposalSheet.relaySource
 									? link.conn(proposalSheet.relaySource)

@@ -290,7 +290,9 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 			callHolder = lease ? `call:${lease}` : caller ? `relay:${caller}` : "relay";
 			callSeq = nextPeerCallSeq(callHolder);
 		}
-		if (!(await links.acceptsMainChat(id, key, isRpc, requireActive)))
+		const access = await links.mainChatAccess(id, key);
+		const allowed = access.read && (!isRpc || access.control) && (!requireActive || access.active);
+		if (!allowed)
 			throw new Error(
 				requireActive
 					? "This box is not the active Lead or does not have remote control access."
@@ -299,7 +301,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						: "This fallback does not have access to the main chat.",
 			);
 		if (callHolder && peerCallSeq.get(callHolder) !== callSeq) return;
-		const canControl = isRpc || (op === "probe" && (await links.acceptsMainChat(id, key, true)));
+		const canControl = isRpc || (op === "probe" && access.control);
 		return shared.handle(
 			{
 				snapshot: (tail) => lead.handle(LEAD_CH.snapshot, [{ tail }]) as Promise<LeadSnapshot>,

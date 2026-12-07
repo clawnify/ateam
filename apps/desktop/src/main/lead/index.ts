@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+	boxSupports,
 	type ChatSettings,
 	isLeadPair,
 	isLeadRole,
@@ -29,6 +30,7 @@ import {
 	type LeadSnapshot,
 	leadClient,
 	linksClient,
+	type RpcClient,
 	type TaskDTO,
 	withTimeout,
 } from "@ateam/protocol";
@@ -532,17 +534,32 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const target = await lead(e);
 		if (mainCallSeq.get(holder) !== seq) return;
 		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
-		callTargets.set(window, {
-			box: target === remote ? (remote?.box ?? null) : null,
-			end: isMainLocal
-				? () => setMainCallHolder(holder, false)
-				: () => target.setCall(false, lease),
-		});
+		const box = target === remote ? (remote?.box ?? null) : null;
+		const liveCallRpc = (alias: string): RpcClient | null => {
+			const live = deps.boxes.boxLink(alias);
+			return live && boxSupports("leadCall", live.version) ? live.rpc : null;
+		};
+		let acquiredRpc: RpcClient | null = box ? liveCallRpc(box) : null;
+		const end = isMainLocal
+			? () => setMainCallHolder(holder, false)
+			: box
+				? () => {
+						const rpc = liveCallRpc(box) ?? acquiredRpc;
+						return rpc
+							? rpc.call(LEAD_CH.callActive, [false, ...(lease ? [lease] : [])])
+							: target.setCall(false, lease);
+					}
+				: () => target.setCall(false, lease);
+		callTargets.set(window, { box, end });
 		if (isMainLocal) {
 			setMainCallHolder(holder, true, seq);
 			return;
 		}
-		return target.setCall(true, lease);
+		await target.setCall(true, lease);
+		if (box) acquiredRpc = liveCallRpc(box) ?? acquiredRpc;
+		if (mainCallSeq.get(holder) !== seq) {
+			await Promise.resolve(end()).catch(() => {});
+		}
 	});
 	// The user created a proposal from its dialog, or dismissed it.
 	ipcMain.handle(

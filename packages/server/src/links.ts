@@ -461,6 +461,30 @@ export class BoxLinks implements PeerRelay {
 		);
 	}
 
+	/** Evaluate read, control, and active-main access in a single authority round trip. */
+	async mainChatAccess(
+		id: unknown,
+		key: unknown,
+	): Promise<{ read: boolean; control: boolean; active: boolean }> {
+		const grant = this.mainGrant;
+		if (!this.matchesMainChatGrant(id, key, false))
+			return { read: false, control: false, active: false };
+		const role = await this.leadStatus();
+		if (
+			!role ||
+			grant !== this.mainGrant ||
+			role.pair.id !== id ||
+			role.pair.shareHistory !== true ||
+			!role.active ||
+			role.offline ||
+			role.pair.mac ||
+			role.self !== role.pair.main
+		)
+			return { read: false, control: false, active: false };
+		const control = grant?.allowControl === true && role.pair.allowControl === true;
+		return { read: true, control, active: role.active === "main" };
+	}
+
 	/** A box-hosted main accepts only the grant its owner's desktop installed.
 	 * Role reports (visible to every linked box) never contain this key. */
 	async acceptsMainChat(
@@ -469,20 +493,9 @@ export class BoxLinks implements PeerRelay {
 		control = false,
 		requireActive = false,
 	): Promise<boolean> {
-		const grant = this.mainGrant;
 		if (!this.matchesMainChatGrant(id, key, control)) return false;
-		const role = await this.leadStatus();
-		if (!role) return false;
-		return (
-			grant === this.mainGrant &&
-			role.pair.id === id &&
-			role.pair.shareHistory === true &&
-			(!control || role.pair.allowControl === true) &&
-			(requireActive ? role.active === "main" : !!role.active) &&
-			!role.offline &&
-			!role.pair.mac &&
-			role.self === role.pair.main
-		);
+		const access = await this.mainChatAccess(id, key);
+		return access.read && (!control || access.control) && (!requireActive || access.active);
 	}
 
 	private async controlLead(id: unknown, target: unknown) {

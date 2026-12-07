@@ -987,15 +987,30 @@ describe("the active Lead on paired machines", () => {
 			// Local grant without allowControl stays read-only even if the fallback claims allowControl.
 			fallback.configureLead({ ...pair, allowControl: true }, pair.id);
 			await tick();
+			expect(await main.mainChatAccess(pair.id, key)).toEqual({
+				read: true,
+				control: false,
+				active: true,
+			});
 			expect(await main.acceptsMainChat(pair.id, key, false)).toBe(true);
 			expect(await main.acceptsMainChat(pair.id, key, true)).toBe(false);
 			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(false);
 			// Explicit control grant from the owner's desktop enables control on the main box.
 			await m.handle(LEAD_ROLE.grantRelay, [pair.id, key, true]);
+			expect(await main.mainChatAccess(pair.id, key)).toEqual({
+				read: true,
+				control: true,
+				active: true,
+			});
 			expect(await main.acceptsMainChat(pair.id, key, true)).toBe(true);
 			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(true);
 			expect(await main.acceptsMainChat(pair.id, "unrelated")).toBe(false);
 			await f.handle(LEAD_ROLE.control, [pair.id, "fallback"]);
+			expect(await main.mainChatAccess(pair.id, key)).toEqual({
+				read: true,
+				control: true,
+				active: false,
+			});
 			expect(await main.acceptsMainChat(pair.id, key, true, true)).toBe(false);
 			expect(await main.acceptsMainChat(pair.id, key, true, false)).toBe(true);
 			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
