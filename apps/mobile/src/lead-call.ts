@@ -68,10 +68,11 @@ export function setCallTarget(
 	lead: CallLead | null,
 	name: string,
 	session?: string,
+	readOnly = false,
 ): void {
-	if (leadCall.state !== "off" && (box !== linked.box || !lead)) {
-		// The old connection may have just dropped or become read-only. Its last
-		// client can still receive the best-effort hangup, and closing the mic is local.
+	if (leadCall.state !== "off" && (box !== linked.box || readOnly)) {
+		// The Lead moved or remote control became read-only. The last client can
+		// still receive the best-effort hangup, and closing the mic is local.
 		target.lead = linked.lead;
 		leadCall.hangUp(
 			box !== linked.box
@@ -79,12 +80,12 @@ export function setCallTarget(
 				: "Remote control of the Lead ended, so the call ended.",
 		);
 	}
-	target = { box, lead, name };
+	target = { box, lead: readOnly ? null : lead, name };
 	if (leadCall.state === "off") {
-		linked = { box, lead, session };
+		linked = { box, lead: readOnly ? null : lead, session };
 		return;
 	}
-	if (lead && (lead !== linked.lead || (session && session !== linked.session))) {
+	if (lead && !readOnly && (lead !== linked.lead || (session && session !== linked.session))) {
 		linked = { box, lead, session };
 		leadCall.relink();
 	}

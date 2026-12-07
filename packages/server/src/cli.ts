@@ -256,13 +256,20 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	const shared = sharedMainChat();
 	lead.subscribe(() => shared.changed());
 	peerChat = async (id, key, request) => {
-		const op = (request as { op?: unknown } | null)?.op;
+		const req = request as { op?: unknown; method?: unknown; args?: unknown } | null;
+		const op = req?.op;
 		const isRpc = op === "rpc";
-		if (!(await links.acceptsMainChat(id, key, isRpc)))
+		const isCallRelease =
+			isRpc && req?.method === LEAD_CH.callActive && Array.isArray(req.args) && req.args[0] === false;
+		const isReadOnlyRpc = isRpc && (req?.method === LEAD_CH.snapshot || req?.method === LEAD_CH.older);
+		const requireActive = isRpc && !isCallRelease && !isReadOnlyRpc;
+		if (!(await links.acceptsMainChat(id, key, isRpc, requireActive)))
 			throw new Error(
-				isRpc
-					? "This fallback does not have remote control access to the main chat."
-					: "This fallback does not have access to the main chat.",
+				requireActive
+					? "This box is not the active Lead or does not have remote control access."
+					: isRpc
+						? "This fallback does not have remote control access to the main chat."
+						: "This fallback does not have access to the main chat.",
 			);
 		const canControl = isRpc || (op === "probe" && (await links.acceptsMainChat(id, key, true)));
 		return shared.handle(

@@ -435,7 +435,12 @@ export class BoxLinks implements PeerRelay {
 
 	/** A box-hosted main accepts only the grant its owner's desktop installed.
 	 * Role reports (visible to every linked box) never contain this key. */
-	async acceptsMainChat(id: unknown, key: unknown, control = false): Promise<boolean> {
+	async acceptsMainChat(
+		id: unknown,
+		key: unknown,
+		control = false,
+		requireActive = false,
+	): Promise<boolean> {
 		const grant = this.mainGrant;
 		if (!grant || grant.pairId !== id || grant.key !== key) return false;
 		if (control && grant.allowControl !== true) return false;
@@ -445,7 +450,7 @@ export class BoxLinks implements PeerRelay {
 			role?.pair.id === id &&
 			role.pair.shareHistory === true &&
 			(!control || role.pair.allowControl === true) &&
-			!!role.active &&
+			(requireActive ? role.active === "main" : !!role.active) &&
 			!role.offline &&
 			!role.pair.mac &&
 			role.self === role.pair.main

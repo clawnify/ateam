@@ -729,6 +729,12 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		return v;
 	};
 	const handleMainRpc = async (method: string, args: unknown[]) => {
+		const isCallRelease = method === LEAD_CH.callActive && args[0] === false;
+		const isReadOnly = method === LEAD_CH.snapshot || method === LEAD_CH.older;
+		if (!isCallRelease && !isReadOnly) {
+			await refresh();
+			if (active !== "main") throw new Error("This Mac is not the active Lead.");
+		}
 		switch (method) {
 			case LEAD_CH.settings:
 				return preferences.snapshot();

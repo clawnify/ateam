@@ -996,6 +996,8 @@ describe("the active Lead on paired machines", () => {
 			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(true);
 			expect(await main.acceptsMainChat(pair.id, "unrelated")).toBe(false);
 			await f.handle(LEAD_ROLE.control, [pair.id, "fallback"]);
+			expect(await main.acceptsMainChat(pair.id, key, true, true)).toBe(false);
+			expect(await main.acceptsMainChat(pair.id, key, true, false)).toBe(true);
 			expect(await fc.handle(LEAD_ROLE.mainChat, [pair.id, { op: "older" }])).toBe("history");
 			connected = false;
 			disconnect?.();

@@ -313,6 +313,10 @@ export function MachineMap({
 		const row = rowOf(member);
 		if (row?.state !== "connected" || !row.supportsLeadRole)
 			return refuse(`Connect and update ${who} before it can be the fallback.`);
+		if (!row.supportsMainChatControl)
+			return refuse(`Update ${who} first to enable remote control.`);
+		if (leadOn !== MAC && !rowOf(leadOn)?.supportsMainChatControl)
+			return refuse(`Update ${name(leadOn)} first to enable remote control.`);
 		if (!boxIn(member) || (leadOn === MAC && !macIn))
 			return refuse(`Link ${who} with ${name(leadOn)} first, so the fallback can reach the Lead.`);
 		const ok = await confirm(
