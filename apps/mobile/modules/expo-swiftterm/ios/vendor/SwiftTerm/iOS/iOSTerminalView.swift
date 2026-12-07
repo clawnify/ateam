@@ -1976,7 +1976,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return true
     }
 
-    private func sendKittyTextInput(_ text: String, applyModifiers: Bool) {
+    // ATEAM PATCH (re-apply on SwiftTerm bump): internal so iOSTextInput.replace can
+    // route autocorrect tail writes through Kitty encoding when enabled.
+    func sendKittyTextInput(_ text: String, applyModifiers: Bool) {
         let flags = terminal.keyboardEnhancementFlags
         let controlActive = applyModifiers && (terminalAccessory?.controlModifier ?? controlModifier ?? false)
         let metaActive = applyModifiers && metaModifier
@@ -2036,7 +2038,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         _ = sendKittyEvent(event)
     }
 
-    private func sendBackspaceKey() {
+    // ATEAM PATCH (re-apply on SwiftTerm bump): internal so iOSTextInput.replace uses
+    // Kitty-aware backspace encoding instead of raw 0x7f.
+    func sendBackspaceKey() {
         if terminal.keyboardEnhancementFlags.isEmpty {
             send([backspaceSendsControlH ? 8 : 0x7f])
             return

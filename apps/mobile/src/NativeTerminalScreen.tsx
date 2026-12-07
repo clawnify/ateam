@@ -96,6 +96,7 @@ export function NativeTerminalScreen({
 			open={open}
 			onClose={onClose}
 			autoFocus={autoFocus}
+			autoCorrect={hasAgent && !shellOn}
 			backIcon={backIcon}
 			reconnectStatus={reconnectStatus}
 			wakeError={wakeError}
@@ -165,6 +166,7 @@ export function NativeTerminal({
 	strip,
 	onClose,
 	autoFocus = false,
+	autoCorrect = false,
 	backIcon,
 	reconnectStatus,
 	wakeError,
@@ -179,6 +181,8 @@ export function NativeTerminal({
 	onClose: () => void;
 	/** Bring the keyboard up as soon as the terminal is ready. */
 	autoFocus?: boolean;
+	/** Enable Apple autocorrect and QuickType (for agent prompts, not shells). */
+	autoCorrect?: boolean;
 	/** Icon for the KeyBar button that closes back to the section we came from. */
 	backIcon?: ReactNode;
 	reconnectStatus?: string | null;
@@ -239,12 +243,17 @@ export function NativeTerminal({
 		};
 	}, [api, terminalId]);
 
+	useEffect(() => {
+		if (terminalId) termRef.current?.resetInputBuffer();
+	}, [terminalId]);
+
 	// Shortcut-bar key → write bytes. Only keys that start typing (like `/`) open a closed
 	// keyboard; control and navigation keys (`esc`, `⏎`, arrows, `^C`, `⇧tab`, `PgUp`/`PgDn`)
 	// leave the keyboard as-is (if already up, keyboardShouldPersistTaps keeps it up).
 	const send = useCallback(
 		(bytes: string, focus?: boolean) => {
 			if (!api || !terminalId) return;
+			termRef.current?.resetInputBuffer();
 			api.pty.write(terminalId, bytes);
 			if (focus) termRef.current?.focusKeyboard();
 		},
@@ -263,7 +272,10 @@ export function NativeTerminal({
 			if (!picked.files.length) return;
 			setAttaching(true);
 			const paths = await filesToBox(api, picked.files);
-			if (paths.length) api.pty.write(id, `${paths.map(escapeShellPath).join(" ")} `);
+			if (paths.length) {
+				termRef.current?.resetInputBuffer();
+				api.pty.write(id, `${paths.map(escapeShellPath).join(" ")} `);
+			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "couldn't attach file";
 			setDetail(msg);
@@ -275,7 +287,7 @@ export function NativeTerminal({
 
 	return (
 		// Full-height terminal container (under the status bar safe area).
-		<View style={styles.root}>
+		<View style={[styles.root, showTerminal && styles.rootTerminal]}>
 			{strip}
 			{api && browserTaskId && (
 				<BoxBrowser
@@ -291,6 +303,7 @@ export function NativeTerminal({
 					<View style={styles.termWrap}>
 						<SwiftTermView
 							style={styles.term}
+							autoCorrect={autoCorrect}
 							onInput={onInput}
 							onSizeChange={onSizeChange}
 							onOpenLink={openTappedLink}
@@ -390,7 +403,8 @@ export function NativeTerminal({
 
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: C.bg },
-	termWrap: { flex: 1, position: "relative", overflow: "hidden" },
+	rootTerminal: { backgroundColor: "#000" },
+	termWrap: { flex: 1, position: "relative", overflow: "hidden", backgroundColor: "#000" },
 	term: { flex: 1, backgroundColor: "#000" },
 	blurOverlay: {
 		...StyleSheet.absoluteFillObject,

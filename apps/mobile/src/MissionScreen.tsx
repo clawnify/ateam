@@ -66,6 +66,7 @@ interface TileControl {
 	write: Writer;
 	focusKeyboard: () => void;
 	blurKeyboard: () => void;
+	resetInputBuffer: () => void;
 }
 
 /** Kept by Shell while a terminal covers Mission Control, separately per scope. */
@@ -80,10 +81,12 @@ export interface MissionViewState {
 function LiveTerminal({
 	api,
 	terminalId,
+	autoCorrect = false,
 	register,
 }: {
 	api: AteamApi;
 	terminalId: string;
+	autoCorrect?: boolean;
 	register: (ctrl: TileControl | null) => void;
 }) {
 	const termRef = useRef<SwiftTermHandle>(null);
@@ -95,6 +98,7 @@ function LiveTerminal({
 			write: pty.write,
 			focusKeyboard: () => termRef.current?.focusKeyboard(),
 			blurKeyboard: () => termRef.current?.blurKeyboard(),
+			resetInputBuffer: () => termRef.current?.resetInputBuffer(),
 		});
 		return () => register(null);
 	}, [pty.write, register]);
@@ -105,6 +109,7 @@ function LiveTerminal({
 					ref={termRef}
 					style={styles.term}
 					fontSize={MC_NATIVE_FONT_SIZE}
+					autoCorrect={autoCorrect}
 					onInput={pty.write}
 					onSizeChange={pty.onSizeChange}
 				/>
@@ -144,6 +149,8 @@ function Tile({
 		activeTerminal(sessions, memory.sessions[task.id] ?? null),
 	);
 	const shown = activeTerminal(sessions, picked);
+	const shownSession = sessions.find((s) => s.terminalId === shown);
+	const isAgentSession = Boolean(shownSession?.agentId && shownSession.agentId !== "shell");
 	useEffect(() => {
 		if (shown !== picked) setPicked(shown);
 	}, [shown, picked]);
@@ -197,7 +204,15 @@ function Tile({
 				accessibilityLabel={`Select ${task.name}`}
 				accessibilityState={{ selected: focused }}
 			>
-				{shown && <LiveTerminal key={shown} api={api} terminalId={shown} register={register} />}
+				{shown && (
+					<LiveTerminal
+						key={shown}
+						api={api}
+						terminalId={shown}
+						autoCorrect={isAgentSession}
+						register={register}
+					/>
+				)}
 			</Pressable>
 		</View>
 	);
@@ -430,6 +445,7 @@ export function MissionScreen({
 			if (!activeId) return;
 			const ctrl = controls.current.get(activeId);
 			if (!ctrl) return;
+			ctrl.resetInputBuffer();
 			ctrl.write(bytes);
 			if (focus) ctrl.focusKeyboard();
 		},
@@ -450,7 +466,10 @@ export function MissionScreen({
 			if (!picked.files.length) return;
 			setAttaching(true);
 			const paths = await filesToBox(boxApi, picked.files);
-			if (paths.length) ctrl.write(`${paths.map(escapeShellPath).join(" ")} `);
+			if (paths.length) {
+				ctrl.resetInputBuffer();
+				ctrl.write(`${paths.map(escapeShellPath).join(" ")} `);
+			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "couldn't attach file";
 			Alert.alert("Couldn't attach", msg);
@@ -743,11 +762,9 @@ const styles = StyleSheet.create({
 		justifyContent: "center",
 		gap: 6,
 		paddingHorizontal: 8,
-		paddingTop: 10,
+		paddingTop: 2,
 		paddingBottom: 28,
 		backgroundColor: "#000",
-		borderTopWidth: StyleSheet.hairlineWidth,
-		borderTopColor: "rgba(255,255,255,0.08)",
 	},
 	modeTrack: {
 		flexDirection: "row",
@@ -837,7 +854,7 @@ const styles = StyleSheet.create({
 	pagerCtl: {
 		position: "absolute",
 		right: 12,
-		bottom: 12,
+		bottom: 22,
 		alignItems: "center",
 		backgroundColor: C.surface,
 		borderWidth: 1,

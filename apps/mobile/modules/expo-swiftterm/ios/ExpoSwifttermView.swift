@@ -22,6 +22,17 @@ class ExpoSwifttermView: ExpoView {
   private let noKeyboard = UIView(frame: .zero)
   private(set) var keyboardShown = false
 
+  // Paces consecutive backspaces by 12ms (matching desktop Terminal.tsx) so TUIs
+  // like Claude Code / Ink never misread an autocorrect burst as text. Single
+  // keystrokes and normal text chunks still emit with zero delay.
+  private var sendQueue: [String] = []
+  private var sendTimer: DispatchWorkItem?
+  private var lastBackspaceTime: CFTimeInterval = 0
+
+  deinit {
+    sendTimer?.cancel()
+  }
+
   required init(appContext: AppContext? = nil) {
     terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
     defaultFont = terminal.font
@@ -86,13 +97,70 @@ class ExpoSwifttermView: ExpoView {
     terminal.font = UIFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
   }
 
+  func setAutoCorrect(_ enabled: Bool) {
+    let target: UITextAutocorrectionType = enabled ? .yes : .no
+    let spell: UITextSpellCheckingType = enabled ? .yes : .no
+    guard terminal.autocorrectionType != target || terminal.spellCheckingType != spell else { return }
+    terminal.autocorrectionType = target
+    terminal.spellCheckingType = spell
+    if keyboardShown {
+      terminal.reloadInputViews()
+    }
+  }
+
+  func resetInputBuffer() {
+    terminal.resetInputBuffer()
+  }
+
+  private static func isBackspaceChunk(_ chunk: String) -> Bool {
+    chunk == "\u{7f}" || chunk == "\u{08}" || chunk.hasPrefix("\u{1b}[127")
+  }
+
+  private func enqueueInput(_ chunk: String) {
+    sendQueue.append(chunk)
+    if sendTimer == nil {
+      drainSendQueue()
+    }
+  }
+
+  private func drainSendQueue() {
+    guard !sendQueue.isEmpty else {
+      sendTimer = nil
+      return
+    }
+    let now = CACurrentMediaTime()
+    let elapsed = now - lastBackspaceTime
+    if lastBackspaceTime > 0 && elapsed < 0.012 {
+      let delayMs = max(1, Int(ceil((0.012 - elapsed) * 1000)))
+      let item = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.sendTimer = nil
+        self.drainSendQueue()
+      }
+      sendTimer = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+      return
+    }
+    let chunk = sendQueue.removeFirst()
+    onInput(["data": chunk])
+    lastBackspaceTime = Self.isBackspaceChunk(chunk) ? CACurrentMediaTime() : 0
+    drainSendQueue()
+  }
+
   var cols: Int { terminal.getTerminal().cols }
   var rows: Int { terminal.getTerminal().rows }
 }
 
 extension ExpoSwifttermView: TerminalViewDelegate {
   func send(source: TerminalView, data: ArraySlice<UInt8>) {
-    onInput(["data": String(decoding: data, as: UTF8.self)])
+    let chunk = String(decoding: data, as: UTF8.self)
+    if Thread.isMainThread {
+      enqueueInput(chunk)
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.enqueueInput(chunk)
+      }
+    }
   }
   func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
     onSizeChange(["cols": newCols, "rows": newRows])
