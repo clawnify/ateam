@@ -149,38 +149,24 @@ extension TerminalView: UITextInput {
             replacementText = normalized
         }
 
-        let caretAtEnd = _selectedTextRange.isEmpty && _selectedTextRange.endPosition.offset == oldStorage.count
-        let replacesBeforeCaret = _selectedTextRange.isEmpty && r.endPosition.offset == _selectedTextRange.endPosition.offset
-        guard caretAtEnd || replacesBeforeCaret else {
-            // Range is disconnected from a mid-buffer caret; skip mutating PTY or storage
-            // so we never delete past the caret or silently desync.
+        // Only rewrite when UIKit's selection ends at the end of textInputStorage (including
+        // a selected suffix word). UIKit's selectedTextRange setter does not move the PTY
+        // cursor, so mid-buffer replacements cannot safely assume PTY cursor alignment.
+        guard _selectedTextRange.endPosition.offset == oldStorage.count else {
             return
         }
 
         var newStorage = oldStorage
         newStorage.replaceSubrange(fullRange, with: replacementText)
 
-        let backspaces: Int
-        let tail: String
-        if caretAtEnd {
-            let oldChars = Array(oldStorage)
-            let newChars = Array(newStorage)
-            var same = 0
-            while same < oldChars.count && same < newChars.count && oldChars[same] == newChars[same] {
-                same += 1
-            }
-            backspaces = oldChars.count - same
-            tail = String(newChars[same...])
-        } else {
-            let oldChars = Array(oldText)
-            let newChars = Array(replacementText)
-            var same = 0
-            while same < oldChars.count && same < newChars.count && oldChars[same] == newChars[same] {
-                same += 1
-            }
-            backspaces = oldChars.count - same
-            tail = String(newChars[same...])
+        let oldChars = Array(oldStorage)
+        let newChars = Array(newStorage)
+        var same = 0
+        while same < oldChars.count && same < newChars.count && oldChars[same] == newChars[same] {
+            same += 1
         }
+        let backspaces = oldChars.count - same
+        let tail = String(newChars[same...])
 
         beginTextInputEdit()
 
@@ -206,7 +192,13 @@ extension TerminalView: UITextInput {
         }
         if !tail.isEmpty {
             if !terminal.keyboardEnhancementFlags.isEmpty {
-                sendKittyTextInput(tail, applyModifiers: false)
+                if terminal.keyboardEnhancementFlags.contains(.reportText) || tail.unicodeScalars.count == 1 {
+                    sendKittyTextInput(tail, applyModifiers: false)
+                } else {
+                    for ch in tail {
+                        sendKittyTextInput(String(ch), applyModifiers: false)
+                    }
+                }
             } else if tail == "\n" {
                 resetInputBuffer()
                 self.send(data: returnByteSequence[0...])

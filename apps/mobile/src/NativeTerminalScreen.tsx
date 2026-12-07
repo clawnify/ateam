@@ -254,10 +254,10 @@ export function NativeTerminal({
 		(bytes: string, focus?: boolean) => {
 			if (!api || !terminalId) return;
 			termRef.current?.resetInputBuffer();
-			api.pty.write(terminalId, bytes);
+			onInput(bytes);
 			if (focus) termRef.current?.focusKeyboard();
 		},
-		[api, terminalId],
+		[api, terminalId, onInput],
 	);
 
 	// Attach photos or files (from Files) to the agent: pick → stage bytes on the box
@@ -274,7 +274,7 @@ export function NativeTerminal({
 			const paths = await filesToBox(api, picked.files);
 			if (paths.length) {
 				termRef.current?.resetInputBuffer();
-				api.pty.write(id, `${paths.map(escapeShellPath).join(" ")} `);
+				onInput(`${paths.map(escapeShellPath).join(" ")} `);
 			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "couldn't attach file";
@@ -283,7 +283,7 @@ export function NativeTerminal({
 		} finally {
 			setAttaching(false);
 		}
-	}, [api, terminalId, attaching]);
+	}, [api, terminalId, attaching, onInput]);
 
 	return (
 		// Full-height terminal container (under the status bar safe area).

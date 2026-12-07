@@ -90,6 +90,9 @@ export function usePty({
 	const snapped = useRef(false);
 	const lastSize = useRef({ cols: 0, rows: 0 });
 	const generation = useRef(0);
+	const writeQueue = useRef<string[]>([]);
+	const writeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastBackspaceAt = useRef(0);
 
 	const applySnapshot = useCallback(
 		async (activeApi: AteamApi, id: string, cols: number, rows: number, current: number) => {
@@ -223,11 +226,61 @@ export function usePty({
 		[api, terminalId, applySnapshot],
 	);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: flush queued writes whenever the bound api or terminalId changes.
+	useEffect(() => {
+		// Discard any queued keystrokes from a previous PTY session (e.g. agent <-> shell switch).
+		writeQueue.current = [];
+		if (writeTimer.current) {
+			clearTimeout(writeTimer.current);
+			writeTimer.current = null;
+		}
+		lastBackspaceAt.current = 0;
+		return () => {
+			writeQueue.current = [];
+			if (writeTimer.current) {
+				clearTimeout(writeTimer.current);
+				writeTimer.current = null;
+			}
+			lastBackspaceAt.current = 0;
+		};
+	}, [api, terminalId]);
+
+	const drainWriteQueue = useCallback(() => {
+		if (!api || !terminalId) {
+			writeQueue.current = [];
+			writeTimer.current = null;
+			return;
+		}
+		while (writeQueue.current.length > 0) {
+			const now = Date.now();
+			const elapsed = now - lastBackspaceAt.current;
+			if (lastBackspaceAt.current > 0 && elapsed < 12) {
+				if (!writeTimer.current) {
+					writeTimer.current = setTimeout(() => {
+						writeTimer.current = null;
+						drainWriteQueue();
+					}, 12 - elapsed);
+				}
+				return;
+			}
+			const chunk = writeQueue.current.shift();
+			if (chunk === undefined) return;
+			api.pty.write(terminalId, chunk);
+			const isBs = chunk === "\x7f" || chunk === "\b" || chunk.startsWith("\x1b[127");
+			lastBackspaceAt.current = isBs ? Date.now() : 0;
+		}
+	}, [api, terminalId]);
+
+	// Ordered FIFO write path shared by keyboard input, KeyBar, and attachments.
+	// Paces consecutive backspaces by 12ms (matching desktop Terminal.tsx) so TUIs
+	// like Ink never misread an autocorrect burst as text; normal keystrokes flush immediately.
 	const write = useCallback(
 		(data: string) => {
-			if (api && terminalId) api.pty.write(terminalId, data);
+			if (!api || !terminalId) return;
+			writeQueue.current.push(data);
+			if (!writeTimer.current) drainWriteQueue();
 		},
-		[api, terminalId],
+		[api, terminalId, drainWriteQueue],
 	);
 
 	return { terminalId, mounted, status, detail, lastSize, onSizeChange, write };
