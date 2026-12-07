@@ -17,12 +17,14 @@ import { C } from "./theme";
 export function BoxBrowser({
 	api,
 	taskId,
+	terminalId,
 	host,
 	expanded,
 	onExpanded,
 }: {
 	api: AteamApi;
 	taskId: string;
+	terminalId: string;
 	host?: string;
 	/** Above the terminal (true) or a miniature over its top right (false). */
 	expanded: boolean;
@@ -31,7 +33,7 @@ export function BoxBrowser({
 	const [url, setUrl] = useState<string | null>(null);
 
 	// Hidden until the box answers, however long that takes (load-browser-view.ts).
-	useEffect(() => loadBrowserView(api, taskId, setUrl), [api, taskId]);
+	useEffect(() => loadBrowserView(api, taskId, terminalId, setUrl), [api, taskId, terminalId]);
 
 	if (!url) return null;
 	return (

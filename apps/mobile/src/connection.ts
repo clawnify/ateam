@@ -244,8 +244,8 @@ export async function connect(
 	// this socket dialed, so the engine's port is all it takes to reach it.
 	const native: NativeClientApi = {
 		...mobileNative,
-		browserView: async (taskId) => {
-			let view = (await rpc.call(CH.browserView, [taskId, true])) as
+		browserView: async (taskId, terminalId) => {
+			let view = (await rpc.call(CH.browserView, [taskId, true, terminalId])) as
 				| BrowserViewDTO
 				| { host: string };
 			if ("host" in view) {

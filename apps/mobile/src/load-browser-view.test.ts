@@ -37,16 +37,17 @@ describe("a task's browser view", () => {
 	test("keeps asking past several misses, and warns once for them", async () => {
 		const { api, view } = box(4);
 		const urls: string[] = [];
-		loadBrowserView(api, "task", (u) => urls.push(u), [1]);
+		loadBrowserView(api, "task", "terminal", (u) => urls.push(u), [1]);
 		await waitFor(() => urls.length > 0);
 		expect(urls).toEqual([VIEW]);
 		expect(view).toHaveBeenCalledTimes(5);
+		expect(view).toHaveBeenCalledWith("task", "terminal");
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
 
 	test("stops asking once the terminal closes", async () => {
 		const { api, view } = box(Number.POSITIVE_INFINITY);
-		const stop = loadBrowserView(api, "task", () => {}, [1]);
+		const stop = loadBrowserView(api, "task", "terminal", () => {}, [1]);
 		await waitFor(() => view.mock.calls.length >= 3);
 		stop();
 		const asked = view.mock.calls.length;
@@ -58,8 +59,11 @@ describe("a task's browser view", () => {
 		let answer: (v: { url: string }) => void = () => {};
 		const view = mock(() => new Promise<{ url: string }>((r) => (answer = r)));
 		const urls: string[] = [];
-		const stop = loadBrowserView({ browser: { view } } as unknown as AteamApi, "task", (u) =>
-			urls.push(u),
+		const stop = loadBrowserView(
+			{ browser: { view } } as unknown as AteamApi,
+			"task",
+			"terminal",
+			(u) => urls.push(u),
 		);
 		stop();
 		answer({ url: VIEW });
