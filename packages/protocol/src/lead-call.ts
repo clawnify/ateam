@@ -667,6 +667,8 @@ export class LeadCall {
 
 	/** Bumped by hangUp: a start still on its way stops where it is. */
 	private gen = 0;
+	/** Stable per-call lease ID kept across reconnects and route switches. */
+	private lease = "";
 
 	/** From a click: the mic asks for permission now. */
 	async start(): Promise<void> {
@@ -679,7 +681,8 @@ export class LeadCall {
 		try {
 			// First: a chat that can't hold its Lead's messages for a tap (a box
 			// too old) gets no call at all.
-			await this.lead().callActive(true);
+			this.lease = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+			await this.lead().callActive(true, this.lease);
 			if (hungUp()) return;
 			this.beatAt = Date.now();
 			const snap = await this.lead().snapshot({ tail: SNAPSHOT_TAIL });
@@ -720,7 +723,7 @@ export class LeadCall {
 		if (this.state !== "off") {
 			try {
 				void this.lead()
-					.callActive(false)
+					.callActive(false, this.lease || undefined)
 					.catch(() => {});
 			} catch {
 				/* Keep cleaning up the local mic and session even if the Lead target is gone. */
@@ -779,7 +782,7 @@ export class LeadCall {
 		// guard lapses without a beat.
 		this.beatAt = Date.now();
 		void this.lead()
-			.callActive(true)
+			.callActive(true, this.lease || undefined)
 			.catch(() => {});
 		void this.lead()
 			.snapshot({ tail: SNAPSHOT_TAIL })
@@ -1368,7 +1371,7 @@ export class LeadCall {
 		if (this.state !== "off" && now - this.beatAt >= CALL_BEAT_MS) {
 			this.beatAt = now;
 			void this.lead()
-				.callActive(true)
+				.callActive(true, this.lease || undefined)
 				.catch(() => {});
 		}
 		if (this.view.voiceWakePaused && now >= this.voiceWakeOffUntil)

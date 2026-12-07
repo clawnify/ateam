@@ -86,8 +86,6 @@ export function setCallTarget(
 		return;
 	}
 	if (lead && !readOnly && (lead !== linked.lead || (session && session !== linked.session))) {
-		const prevLead = linked.lead;
-		if (prevLead && prevLead !== lead) void prevLead.callActive(false).catch(() => {});
 		linked = { box, lead, session };
 		leadCall.relink();
 	}

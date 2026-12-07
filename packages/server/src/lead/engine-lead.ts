@@ -235,7 +235,9 @@ export function engineLead(
 				case LEAD_CH.callActive: {
 					const now = Date.now();
 					for (const [k, exp] of callHolders) if (exp <= now) callHolders.delete(k);
-					const holder = callerId || "default";
+					const lease =
+						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
+					const holder = lease ? `call:${lease}` : callerId || "default";
 					if (args[0] === true) callHolders.set(holder, now + 90_000);
 					else callHolders.delete(holder);
 					return l.setCall(callHolders.size > 0);

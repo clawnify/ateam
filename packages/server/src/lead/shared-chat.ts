@@ -10,6 +10,8 @@ interface Conversation {
 		limit: number,
 	): { items: LeadItem[]; more: boolean } | Promise<{ items: LeadItem[]; more: boolean }>;
 	rpc?(method: string, args: unknown[], caller?: string): unknown | Promise<unknown>;
+	/** Increments when the host's authority link reconnects, so clients resync after any gap. */
+	epoch?(): number;
 }
 
 /** Shared access to the main Lead for the configured fallback. */
@@ -38,7 +40,11 @@ export function sharedMainChat() {
 				case "version":
 					return [boot, revision].join("/");
 				case "probe":
-					return { version: [boot, revision].join("/"), control: typeof chat.rpc === "function" };
+					return {
+						version: [boot, revision].join("/"),
+						control: typeof chat.rpc === "function",
+						...(chat.epoch && { epoch: chat.epoch() }),
+					};
 				case "snapshot": {
 					const version = [boot, revision, count].join("/");
 					return {

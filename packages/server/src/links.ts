@@ -160,6 +160,8 @@ export class BoxLinks implements PeerRelay {
 	private offlineMain: string | null = null;
 	private relayKey?: string;
 	private mainGrant?: LinksFile["mainGrant"];
+	/** Increments whenever an authority link confirms after (re)connecting. */
+	private authEpoch = 0;
 	// Role readers share a lightweight version check. A new link or pair never
 	// inherits a previous connection’s confirmation.
 	private historyProbe?: {
@@ -168,6 +170,7 @@ export class BoxLinks implements PeerRelay {
 		at: number;
 		version: string | null;
 		control: boolean;
+		epoch: number;
 		pending?: Promise<void>;
 	};
 	private mainProbe?: ReturnType<typeof setInterval>;
@@ -250,7 +253,7 @@ export class BoxLinks implements PeerRelay {
 		if (!pair.shareHistory || !rpc || !main.supportsMainChat || (!pair.mac && !this.relayKey))
 			return this.authority();
 		if (this.historyProbe?.rpc !== rpc || this.historyProbe.pair !== pair)
-			this.historyProbe = { rpc, pair, at: 0, version: null, control: false };
+			this.historyProbe = { rpc, pair, at: 0, version: null, control: false, epoch: 0 };
 		const probe = this.historyProbe;
 		if (!probe.pending && Date.now() - probe.at >= 1000) {
 			probe.at = Date.now();
@@ -267,12 +270,14 @@ export class BoxLinks implements PeerRelay {
 				.then(
 					(value) => {
 						if (checkControl && value && typeof value === "object") {
-							const v = value as { version?: unknown; control?: unknown };
+							const v = value as { version?: unknown; control?: unknown; epoch?: unknown };
 							probe.version = typeof v.version === "string" ? v.version : null;
 							probe.control = v.control === true;
+							probe.epoch = typeof v.epoch === "number" && Number.isFinite(v.epoch) ? v.epoch : 0;
 						} else {
 							probe.version = typeof value === "string" ? value : null;
 							probe.control = false;
+							probe.epoch = 0;
 						}
 					},
 					() => {
@@ -300,7 +305,9 @@ export class BoxLinks implements PeerRelay {
 					relay: true,
 					...(canControl && {
 						relayControl: true as const,
-						...(main.connectedId && { relaySession: main.connectedId }),
+						...(main.connectedId && {
+							relaySession: probe.epoch ? `${main.connectedId}:${probe.epoch}` : main.connectedId,
+						}),
 					}),
 					historyVersion: probe.version,
 				}
@@ -417,6 +424,10 @@ export class BoxLinks implements PeerRelay {
 		} catch {
 			return unknown;
 		}
+	}
+
+	authorityEpoch(): number {
+		return this.authEpoch;
 	}
 
 	/** Synchronous check for an already-authorized box-hosted main event stream.
@@ -668,7 +679,10 @@ export class BoxLinks implements PeerRelay {
 		const remember = (pair: unknown) => {
 			if (l.rpc !== rpc || l.stopped) return;
 			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
-			l.authorityConfirmed = true;
+			if (!l.authorityConfirmed) {
+				l.authorityConfirmed = true;
+				this.authEpoch++;
+			}
 			if (
 				l.stored.leadPair?.id === pair?.id &&
 				l.stored.leadPair?.shareHistory === pair?.shareHistory &&

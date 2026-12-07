@@ -298,26 +298,8 @@ export function serveRpc(
 					: { state: "needed" };
 
 	const peerChatSubs = new Map<string, () => void>();
-	let activeCallExt: RpcExtension | null = null;
-	let activeRelayCall: { ext: RpcExtension; pairId: string } | null = null;
 	const dispose = () => {
 		closed = true;
-		if (activeCallExt) {
-			const ext = activeCallExt;
-			activeCallExt = null;
-			void ext.handle(LEAD_CH.callActive, [false], client).catch(() => {});
-		}
-		if (activeRelayCall) {
-			const call = activeRelayCall;
-			activeRelayCall = null;
-			void call.ext
-				.handle(
-					LEAD_ROLE.mainChat,
-					[call.pairId, { op: "rpc", method: LEAD_CH.callActive, args: [false] }],
-					client,
-				)
-				.catch(() => {});
-		}
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
 		for (const u of peerChatSubs.values()) u();
@@ -520,24 +502,6 @@ export function serveRpc(
 			try {
 				const res = await ext.handle(method, args, client);
 				if (pairId) confirmedMainPair = pairId;
-				const req = args[1] as { op?: unknown; method?: unknown; args?: unknown } | null;
-				if (req?.op === "rpc" && req.method === LEAD_CH.callActive && Array.isArray(req.args)) {
-					if (req.args[0] === true && pairId) {
-						if (closed) {
-							void ext
-								.handle(
-									LEAD_ROLE.mainChat,
-									[pairId, { op: "rpc", method: LEAD_CH.callActive, args: [false] }],
-									client,
-								)
-								.catch(() => {});
-						} else {
-							activeRelayCall = { ext, pairId };
-						}
-					} else if (req.args[0] === false && activeRelayCall?.pairId === pairId) {
-						activeRelayCall = null;
-					}
-				}
 				return res;
 			} finally {
 				if (pairId) {
@@ -557,16 +521,7 @@ export function serveRpc(
 				}
 			}
 		}
-		if (method === LEAD_CH.callActive) {
-			const res = await ext.handle(method, args, client);
-			if (args[0] === true) {
-				if (closed) void ext.handle(LEAD_CH.callActive, [false], client).catch(() => {});
-				else activeCallExt = ext;
-			} else {
-				activeCallExt = null;
-			}
-			return res;
-		}
+		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);
 		if (
 			guard &&
 			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)

@@ -283,6 +283,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 					rpc: (method, args, caller) =>
 						lead.handle(method, args, caller ? `relay:${caller}` : "relay"),
 				}),
+				epoch: () => links.authorityEpoch(),
 			},
 			request,
 		);

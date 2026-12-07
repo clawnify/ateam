@@ -504,8 +504,10 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		(await lead(e)).permission(String(id), answer),
 	);
 	ipcMain.handle(LEAD_CH.setAuto, async (e, on: boolean) => (await lead(e)).setAuto(on === true));
-	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean) => {
+	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean, leaseArg?: unknown) => {
 		const window = e.sender.id;
+		const lease =
+			typeof leaseArg === "string" && leaseArg.trim() ? leaseArg.trim().slice(0, 128) : undefined;
 		if (!on) {
 			const call = callTargets.get(window);
 			callTargets.delete(window);
@@ -514,11 +516,11 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const target = await lead(e);
 		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
 		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
-		const holder = `window:${window}`;
+		const holder = lease ? `call:${lease}` : `window:${window}`;
 		callTargets.set(window, {
 			box: target === remote ? (remote?.box ?? null) : null,
 			end: rpc
-				? () => rpc.call(LEAD_CH.callActive, [false])
+				? () => rpc.call(LEAD_CH.callActive, [false, ...(lease ? [lease] : [])])
 				: isMainLocal
 					? () => setMainCallHolder(holder, false)
 					: () => target.setCall(false),
@@ -527,6 +529,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			setMainCallHolder(holder, true);
 			return;
 		}
+		if (rpc && lease) return rpc.call(LEAD_CH.callActive, [true, lease]);
 		return target.setCall(true);
 	});
 	// The user created a proposal from its dialog, or dismissed it.
@@ -786,9 +789,17 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				if (!PERMISSION_ANSWERS.has(answer)) throw new Error(`Unknown answer: ${answer}`);
 				return main.permission(str(args[0], "The request"), answer as LeadPermissionAnswer);
 			}
-			case LEAD_CH.callActive:
-				setMainCallHolder(caller ? `relay:${alias}:${caller}` : `relay:${alias}`, args[0] === true);
+			case LEAD_CH.callActive: {
+				const lease =
+					typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
+				const holder = lease
+					? `call:${lease}`
+					: caller
+						? `relay:${alias}:${caller}`
+						: `relay:${alias}`;
+				setMainCallHolder(holder, args[0] === true);
 				return;
+			}
 			case LEAD_CH.callStart:
 				return startCall(
 					str(args[0], "The connection offer"),

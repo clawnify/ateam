@@ -3548,12 +3548,13 @@ export default function App() {
 	const answerTaskQuestion = useCallback(
 		async (input: { taskId: string; questionId: string; answer: string | string[] | null }) => {
 			if (!leadClient) throw new Error("Reconnect to the Lead box to answer this question.");
-			// A box-hosted main reached only via relay cannot answer questions on other
-			// boxes (its linked boxes forbid tasks:answerQuestion), and every task in
-			// mobile's fleet belongs to another box. Route those directly to the owner;
-			// a Mac-hosted main records/follows via Lead.answer, falling back only when
-			// the Mac doesn't hold a phone-only box (Task not found before any write).
-			if (mainChat && !shared?.relayMac) {
+			const owner = fleet.ownerOf(input.taskId);
+			// A box-hosted main reached via relay cannot answer questions on another
+			// live box connected to the phone (box links forbid tasks:answerQuestion),
+			// whereas main's own last-seen tasks (where the phone lost its direct link)
+			// must go through mainChat.answer. Mac-hosted mains reach all held boxes and
+			// record/follow via Lead.answer, falling back only on Task not found.
+			if (mainChat && !shared?.relayMac && owner && link.conn(owner)) {
 				await board.tasks.answerQuestion({ ...input, via: "lead" });
 				return;
 			}
@@ -3564,7 +3565,8 @@ export default function App() {
 					mainChat &&
 					err instanceof Error &&
 					err.message.includes(`Task not found: ${input.taskId}`) &&
-					fleet.ownerOf(input.taskId)
+					owner &&
+					link.conn(owner)
 				) {
 					await board.tasks.answerQuestion({ ...input, via: "lead" });
 					return;
@@ -3572,7 +3574,7 @@ export default function App() {
 				throw err;
 			}
 		},
-		[leadClient, mainChat, shared?.relayMac, fleet, board],
+		[leadClient, mainChat, shared?.relayMac, fleet, link, board],
 	);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
