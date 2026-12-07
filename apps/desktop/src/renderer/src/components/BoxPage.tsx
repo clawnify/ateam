@@ -507,15 +507,18 @@ export function BoxPage({
 									? `${actions.role.pair[actions.role.active]} is active.`
 									: "Active Lead unknown."}
 						</span>
-						{actions.role.pair.fallback === row.alias && !actions.role.pair.shareHistory && (
-							<Button
-								size="xs"
-								variant="outline"
-								onClick={() => void actions.setFallback(row, true)}
-							>
-								Share main history
-							</Button>
-						)}
+						{actions.role.pair.fallback === row.alias &&
+							(!actions.role.pair.shareHistory || !actions.role.pair.allowControl) && (
+								<Button
+									size="xs"
+									variant="outline"
+									onClick={() => void actions.setFallback(row, true)}
+								>
+									{actions.role.pair.shareHistory
+										? "Allow remote control"
+										: "Allow remote control & history"}
+								</Button>
+							)}
 						{actions.role.pair.fallback === row.alias && (
 							<Button
 								size="xs"

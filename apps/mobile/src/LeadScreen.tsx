@@ -536,6 +536,7 @@ export function LeadScreen({
 	readOnly,
 	historyToggle,
 	historyVersion,
+	relaySession,
 	mainChat,
 	chatKey,
 	lead,
@@ -554,6 +555,7 @@ export function LeadScreen({
 	readOnly?: boolean;
 	historyToggle?: { label: string; run(): void };
 	historyVersion?: string;
+	relaySession?: string;
 	control?: { label: string; run(): Promise<void> };
 	mainChat?: ReturnType<typeof mainChatClient> | null;
 	chatKey: string;
@@ -620,6 +622,31 @@ export function LeadScreen({
 			off();
 		};
 	}, [lead, supported, reload, mainChat, readOnly]);
+
+	const lastRelaySession = useRef<string | undefined>(relaySession);
+	useEffect(() => {
+		const prev = lastRelaySession.current;
+		lastRelaySession.current = relaySession;
+		if (!mainChat || readOnly || !supported || !relaySession || !prev || prev === relaySession)
+			return;
+		let live = true;
+		// Upstream main reconnected to the fallback: re-read the tail so we
+		// re-subscribe live events and reconcile anything emitted during the gap.
+		void mainChat.snapshot({ tail: PAGE }).then(
+			(next) => {
+				if (live) {
+					setSnap((cur) => mergeLeadTail(cur, next));
+					setLoadError(null);
+				}
+			},
+			(error) => {
+				if (live) setLoadError(cleanError(error));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [mainChat, readOnly, supported, relaySession]);
 
 	// Read-only main history has no live event stream: refresh when role
 	// discovery reports a new main revision while retaining paged history.

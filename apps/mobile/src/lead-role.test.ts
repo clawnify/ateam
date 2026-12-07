@@ -85,7 +85,7 @@ describe("the phone's shared Lead", () => {
 			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
 		]);
 	});
-	it("enables full control when the fallback reports relayControl", () => {
+	it("enables full control and forwards relaySession when the fallback reports relayControl", () => {
 		const writable = {
 			key: fallbackKey,
 			role: {
@@ -94,10 +94,11 @@ describe("the phone's shared Lead", () => {
 				active: "main" as const,
 				relay: true as const,
 				relayControl: true as const,
+				relaySession: "session-1",
 			},
 		};
 		const target = resolveLeadRole([writable], keys, null).target;
-		expect(target).toMatchObject({ key: fallbackKey, relay: pair.id });
+		expect(target).toMatchObject({ key: fallbackKey, relay: pair.id, relaySession: "session-1" });
 		expect(target?.readOnly).toBeUndefined();
 	});
 	it("keeps a main conversation's draft key across direct, relayed and offline reads", () => {

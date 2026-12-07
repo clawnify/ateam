@@ -1082,6 +1082,7 @@ function Shell({
 	leadControl,
 	leadHistoryToggle,
 	historyVersion,
+	relaySession,
 	leadReadOnly,
 	mainChat,
 	leadChatKey,
@@ -1175,6 +1176,7 @@ function Shell({
 	leadControl?: { label: string; run(): Promise<void> };
 	leadHistoryToggle?: { label: string; run(): void };
 	historyVersion?: string;
+	relaySession?: string;
 	leadReadOnly?: boolean;
 	mainChat?: ReturnType<typeof mainChatClient> | null;
 	leadChatKey: string | null;
@@ -1790,6 +1792,7 @@ function Shell({
 									control={leadControl}
 									historyToggle={leadHistoryToggle}
 									historyVersion={historyVersion}
+									relaySession={relaySession}
 									readOnly={leadReadOnly}
 									mainChat={mainChat}
 									lead={lead}
@@ -1974,6 +1977,7 @@ export default function App() {
 		proposal?: {
 			id: string;
 			source: string;
+			relaySource?: string;
 			relayId?: string;
 			projectId: string;
 			draft: LoopDraft;
@@ -1981,7 +1985,7 @@ export default function App() {
 	} | null>(null);
 	// A task the Lead proposed, open in its New task sheet.
 	const [proposalSheet, setProposalSheet] = useState<
-		(ProposalItem & { source: string; relayId?: string }) | null
+		(ProposalItem & { source: string; relaySource?: string; relayId?: string }) | null
 	>(null);
 	// The form: the box being added or edited.
 	const [host, setHost] = useState("");
@@ -3522,7 +3526,7 @@ export default function App() {
 		leadClient,
 		leadConn ? chatKey : null,
 		leadOnScreen,
-		shared?.readOnly ? shared.historyVersion : undefined,
+		shared?.readOnly ? shared.historyVersion : shared?.relaySession,
 	);
 	// A task's question waits in the chat's "Waiting on you" tray, which the phone
 	// only shows inside the chat: outside it the dot goes amber and a new question
@@ -4059,6 +4063,7 @@ export default function App() {
 					mainChat={mainChat}
 					leadReadOnly={shared?.readOnly}
 					historyVersion={shared?.historyVersion}
+					relaySession={shared?.relaySession}
 					leadHistoryToggle={
 						viewingHistory || history
 							? {
@@ -4114,19 +4119,34 @@ export default function App() {
 					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
+						const ownerKey = relayId ? fleet.ownerOf(item.projectId) : leadKey;
+						if (!ownerKey) {
+							Alert.alert(
+								"Open on the main machine",
+								"This project lives on the main machine and is not connected directly to your phone. Open Ateam there to start this proposal.",
+							);
+							return;
+						}
+						if (relayId && item.proposal.kind === "task" && (item.files?.length ?? 0) > 0) {
+							Alert.alert(
+								"Open on the main machine",
+								"This proposal includes files stored on the main machine. Open Ateam there to start it.",
+							);
+							return;
+						}
 						if (item.proposal.kind === "task")
 							return setProposalSheet({
 								...item,
-								source: leadKey,
-								...(relayId && { relayId }),
+								source: ownerKey,
+								...(relayId && { relaySource: leadKey, relayId }),
 							});
 						const p = item.proposal;
 						setLoopForm({
 							editing: null,
 							proposal: {
 								id: item.id,
-								source: leadKey,
-								...(relayId && { relayId }),
+								source: ownerKey,
+								...(relayId && { relaySource: leadKey, relayId }),
 								projectId: item.projectId,
 								draft: {
 									name: p.name,
@@ -4171,9 +4191,14 @@ export default function App() {
 							if (input.effort && input.effort !== started.effort) {
 								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
 							}
-							const proposalLead = proposalSheet.relayId
-								? mainChatClient(c.rpc, proposalSheet.relayId)
-								: c.lead;
+							const relayConn =
+								proposalSheet.relayId && proposalSheet.relaySource
+									? link.conn(proposalSheet.relaySource)
+									: null;
+							const proposalLead =
+								proposalSheet.relayId && relayConn
+									? mainChatClient(relayConn.rpc, proposalSheet.relayId)
+									: c.lead;
 							void proposalLead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
 							setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
 							setProposalSheet(null);
@@ -4211,7 +4236,7 @@ export default function App() {
 						onSaved={() => {
 							const from = loopForm.proposal;
 							if (from) {
-								const c = link.conn(from.source);
+								const c = link.conn(from.relaySource ?? from.source);
 								if (c) {
 									const proposalLead = from.relayId
 										? mainChatClient(c.rpc, from.relayId)

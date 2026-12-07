@@ -30,6 +30,7 @@ import {
 	createRpcClient,
 	isLeadPair,
 	isLeadRole,
+	LEAD_CH,
 	LEAD_ROLE,
 	LEAD_RPC,
 	type LeadPair,
@@ -101,6 +102,8 @@ interface Live {
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
 	supportsMainChatControl?: true;
+	/** Fresh per connection to this peer, so clients resync after an upstream reconnect. */
+	connectedId?: string;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
@@ -270,12 +273,18 @@ export class BoxLinks implements PeerRelay {
 		if (probe.pending && !probe.version)
 			await withTimeout(probe.pending, 150, "main history").catch(() => {});
 		const role = this.authority();
+		const canControl =
+			role?.active === "main" &&
+			pair.allowControl === true &&
+			main.supportsMainChatControl === true;
 		return role && this.pair === pair && main.rpc === rpc && probe.version
 			? {
 					...role,
 					relay: true,
-					...(role.active === "main" &&
-						main.supportsMainChatControl === true && { relayControl: true as const }),
+					...(canControl && {
+						relayControl: true as const,
+						...(main.connectedId && { relaySession: main.connectedId }),
+					}),
 					historyVersion: probe.version,
 				}
 			: role;
@@ -392,7 +401,7 @@ export class BoxLinks implements PeerRelay {
 
 	/** A box-hosted main accepts only the grant its owner's desktop installed.
 	 * Role reports (visible to every linked box) never contain this key. */
-	async acceptsMainChat(id: unknown, key: unknown): Promise<boolean> {
+	async acceptsMainChat(id: unknown, key: unknown, control = false): Promise<boolean> {
 		const grant = this.mainGrant;
 		if (!grant || grant.pairId !== id || grant.key !== key) return false;
 		const role = await this.leadStatus();
@@ -400,6 +409,7 @@ export class BoxLinks implements PeerRelay {
 			grant === this.mainGrant &&
 			role?.pair.id === id &&
 			role.pair.shareHistory === true &&
+			(!control || role.pair.allowControl === true) &&
 			!!role.active &&
 			!role.offline &&
 			!role.pair.mac &&
@@ -449,7 +459,15 @@ export class BoxLinks implements PeerRelay {
 	private forwardMainChatEvent(rpc: RpcClient, payload: unknown): void {
 		const pair = this.pair;
 		const p = payload as { id?: unknown; event?: unknown } | null;
-		if (!pair || !pair.shareHistory || !p || p.id !== pair.id || p.event === undefined) return;
+		if (
+			!pair ||
+			!pair.shareHistory ||
+			!pair.allowControl ||
+			!p ||
+			p.id !== pair.id ||
+			p.event === undefined
+		)
+			return;
 		if (this.primaryLink(pair)?.rpc !== rpc) return;
 		const out = { id: pair.id, event: p.event };
 		for (const cb of this.mainChatEventListeners) cb(out);
@@ -460,6 +478,7 @@ export class BoxLinks implements PeerRelay {
 		const req = arg as { op?: unknown; method?: unknown } | null;
 		const op = req?.op;
 		if (op === "rpc") {
+			if (!pair.allowControl) throw new Error("Main history is read-only.");
 			if (this.authority()?.active !== "main")
 				throw new Error(
 					`The Lead is now on ${pair.fallback}. Return control to ${pair.main} to send.`,
@@ -478,6 +497,16 @@ export class BoxLinks implements PeerRelay {
 			(!pair.mac && !this.relayKey)
 		)
 			throw new Error("The main chat is unavailable. Reopen the active Lead.");
+		if (op === "rpc") {
+			// Slow chat actions (like opening an OpenAI voice session) must not mark
+			// the main link silent or trigger failover: the health probe decides that.
+			const timeoutMs = req?.method === LEAD_CH.callStart ? 25_000 : 15_000;
+			return withTimeout(
+				main.rpc.call(LEAD_ROLE.peerChat, [id, this.relayKey, arg]),
+				timeoutMs,
+				"the main chat",
+			);
+		}
 		return this.ask(main, LEAD_ROLE.peerChat, [id, this.relayKey, arg], "the main chat");
 	}
 
@@ -566,7 +595,8 @@ export class BoxLinks implements PeerRelay {
 			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
 			if (
 				l.stored.leadPair?.id === pair?.id &&
-				l.stored.leadPair?.shareHistory === pair?.shareHistory
+				l.stored.leadPair?.shareHistory === pair?.shareHistory &&
+				l.stored.leadPair?.allowControl === pair?.allowControl
 			)
 				return;
 			if (pair) l.stored.leadPair = pair;
@@ -828,6 +858,7 @@ export class BoxLinks implements PeerRelay {
 		}
 		const held = l;
 		held.rpc = rpc;
+		held.connectedId = randomUUID();
 		held.supportsMainChat = mainChat ? true : undefined;
 		held.supportsMainChatControl = mainChat && mainChatControl ? true : undefined;
 		held.quiet = null;
@@ -1191,6 +1222,7 @@ export class BoxLinks implements PeerRelay {
 			if (l.close !== conn.close || l.stopped) return;
 			if (!code) this.restrictBrowser(l, hello.browserAccess);
 			l.rpc = rpc;
+			l.connectedId = randomUUID();
 			l.state = "connected";
 			l.reason = undefined;
 			l.attempt = 0;

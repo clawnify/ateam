@@ -1218,6 +1218,7 @@ describe("the active Lead on paired machines", () => {
 			fallback: "fallback",
 			mac: true,
 			shareHistory: true as const,
+			allowControl: true as const,
 		};
 		const mac = fakeBox([]);
 		const shared = sharedMainChat();
@@ -1266,15 +1267,34 @@ describe("the active Lead on paired machines", () => {
 				{ code: bystanderCode, label: "bystander", kind: "phone" },
 			]);
 			await linksClient(rpc).offer("laptop");
-			await rpc.call(LEAD_ROLE.configure, [pair, null]);
-
-			// Fallback advertises relayControl only because main exposed supportsMainChatControl.
+			// Existing read-only shareHistory pair stays read-only until allowControl is granted.
+			await rpc.call(LEAD_ROLE.configure, [{ ...pair, allowControl: undefined }, null]);
 			expect(await client.call(LEAD_ROLE.status)).toMatchObject({
+				control: true,
+				relay: true,
+				active: "main",
+			});
+			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");
+			await expect(
+				client.call(LEAD_ROLE.mainChat, [
+					pair.id,
+					{ op: "rpc", method: LEAD_CH.send, args: ["before consent"] },
+				]),
+			).rejects.toThrow("read-only");
+
+			// Granting allowControl enables relayControl + relaySession and live event streaming.
+			await rpc.call(LEAD_ROLE.configure, [pair, pair.id]);
+			const grantedStatus = (await client.call(LEAD_ROLE.status)) as {
+				relayControl?: boolean;
+				relaySession?: string;
+			};
+			expect(grantedStatus).toMatchObject({
 				control: true,
 				relay: true,
 				relayControl: true,
 				active: "main",
 			});
+			expect(typeof grantedStatus.relaySession).toBe("string");
 			// Bystander checks status only, never calls LEAD_ROLE.mainChat.
 			expect(await quietClient.call(LEAD_ROLE.status)).toMatchObject({ relayControl: true });
 

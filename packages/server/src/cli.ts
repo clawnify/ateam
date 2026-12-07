@@ -256,8 +256,13 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	const shared = sharedMainChat();
 	lead.subscribe(() => shared.changed());
 	peerChat = async (id, key, request) => {
-		if (!(await links.acceptsMainChat(id, key)))
-			throw new Error("This fallback does not have access to the main chat.");
+		const isRpc = (request as { op?: unknown } | null)?.op === "rpc";
+		if (!(await links.acceptsMainChat(id, key, isRpc)))
+			throw new Error(
+				isRpc
+					? "This fallback does not have remote control access to the main chat."
+					: "This fallback does not have access to the main chat.",
+			);
 		return shared.handle(
 			{
 				snapshot: (tail) => lead.handle(LEAD_CH.snapshot, [{ tail }]) as Promise<LeadSnapshot>,
@@ -266,13 +271,13 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						items: LeadItem[];
 						more: boolean;
 					}>,
-				rpc: (method, args) => lead.handle(method, args),
+				...(isRpc && { rpc: (method, args) => lead.handle(method, args) }),
 			},
 			request,
 		);
 	};
 	peerChatEvents = async (id, key, emit) => {
-		if (!(await links.acceptsMainChat(id, key))) return null;
+		if (!(await links.acceptsMainChat(id, key, true))) return null;
 		return lead.subscribe((event, payload) => {
 			if (event !== LEAD_EVENT) return;
 			if (!links.hasMainChatGrant(id, key)) return;

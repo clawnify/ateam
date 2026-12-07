@@ -610,7 +610,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	});
 	ipcMain.handle(LEAD_CH.setFallback, async (_e, box: string | null): Promise<LeadHome> => {
 		if (changing) throw new Error("The Lead settings are being updated.");
-		if (box && pair && (box !== pair.fallback || pair.shareHistory))
+		if (box && pair && (box !== pair.fallback || (pair.shareHistory && pair.allowControl)))
 			throw new Error("Remove the current fallback before choosing another.");
 		const alias = box ?? pair?.fallback;
 		if (!alias) return homeOf();
@@ -630,6 +630,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					main: mainBox ?? macLabel(),
 					mac: !mainBox,
 					shareHistory: true as const,
+					allowControl: true as const,
 				}
 			: null;
 		if (next && !isLeadPair(next))
@@ -677,7 +678,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					)) as LeadRole | null;
 					if (
 						(confirmed?.pair.id ?? null) !== (next?.id ?? null) ||
-						confirmed?.pair.shareHistory !== next?.shareHistory
+						confirmed?.pair.shareHistory !== next?.shareHistory ||
+						confirmed?.pair.allowControl !== next?.allowControl
 					) {
 						if (next) {
 							pair = previous;
@@ -798,7 +800,9 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				{
 					snapshot: (tail) => main.snapshot(tail),
 					older: (before, limit) => main.older(before, limit),
-					rpc: (method, args) => handleMainRpc(method, args),
+					...(current.allowControl && {
+						rpc: (method, args) => handleMainRpc(method, args),
+					}),
 				},
 				request,
 			);
@@ -807,7 +811,11 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			const allowed = () => {
 				const current = pair;
 				return (
-					!!current?.mac && !!current.shareHistory && current.id === id && current.fallback === alias
+					!!current?.mac &&
+					!!current.shareHistory &&
+					!!current.allowControl &&
+					current.id === id &&
+					current.fallback === alias
 				);
 			};
 			if (!allowed()) return null;

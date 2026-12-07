@@ -16,6 +16,7 @@ export interface Target {
 	notice?: string;
 	control?: { key: string; pairId: string; target: "main" | "fallback"; label: string };
 	relay?: string;
+	relaySession?: string;
 	readOnly?: true;
 	chatKey?: string;
 	historyVersion?: string;
@@ -139,7 +140,11 @@ export function resolveLeadRole(
 			chatKey: JSON.stringify([pair.id, active]),
 			...(relay && {
 				relay: pair.id,
-				...(direct?.role.relayControl !== true && { readOnly: true as const }),
+				...(direct?.role.relayControl === true
+					? direct.role.relaySession
+						? { relaySession: direct.role.relaySession }
+						: {}
+					: { readOnly: true as const }),
 				historyVersion: direct?.role.historyVersion,
 			}),
 			...(mainHistory && { mainHistory }),

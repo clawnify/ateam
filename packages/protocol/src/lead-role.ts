@@ -22,6 +22,8 @@ export interface LeadPair {
 	mac: boolean;
 	/** Set when the owner enables read-only sharing with this fallback. */
 	shareHistory?: true;
+	/** Set when the owner enables relayed control of the main Lead through this fallback. */
+	allowControl?: true;
 	fallback: string;
 }
 
@@ -37,6 +39,8 @@ export interface LeadRole {
 	relay?: true;
 	/** Fallback and main support relayed chat actions, not only read-only history. */
 	relayControl?: true;
+	/** Identifies the fallback's current connection to main, so clients resync after an upstream reconnect. */
+	relaySession?: string;
 	/** Confirmed by the main over the current relay connection. */
 	historyVersion?: string;
 	/** The user selected the fallback and it stays active until released. */
@@ -55,7 +59,8 @@ export function isLeadPair(value: unknown): value is LeadPair {
 		name(p.fallback) &&
 		p.main !== p.fallback &&
 		typeof p.mac === "boolean" &&
-		(p.shareHistory === undefined || p.shareHistory === true)
+		(p.shareHistory === undefined || p.shareHistory === true) &&
+		(p.allowControl === undefined || p.allowControl === true)
 	);
 }
 
