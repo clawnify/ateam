@@ -55,6 +55,7 @@ import type { LeadBadge } from "./lead-badge";
 import { MissionLayoutIcon } from "./MissionLayoutIcon";
 import { MC_NATIVE_FONT_SIZE, MC_NATIVE_METRICS } from "./mission-metrics";
 import { TAB_PILL_HEIGHT } from "./TabStrip";
+import { BrowserSessionChoice } from "./BrowserSessionChoice";
 import { TerminalStrip } from "./TerminalStrip";
 import { C } from "./theme";
 import { useKeyboardVisible } from "./useKeyboardVisible";
@@ -144,6 +145,7 @@ function Tile({
 		activeTerminal(sessions, memory.sessions[task.id] ?? null),
 	);
 	const shown = activeTerminal(sessions, picked);
+	const shownSession = sessions.find((s) => s.terminalId === shown);
 	useEffect(() => {
 		if (shown !== picked) setPicked(shown);
 	}, [shown, picked]);
@@ -161,10 +163,9 @@ function Tile({
 				place={place}
 				expanded={false}
 				onToggle={() => {
-					const session = sessions.find((s) => s.terminalId === shown);
-					if (session) {
-						memory.sessions[task.id] = session.terminalId;
-						onExpand(session);
+					if (shownSession) {
+						memory.sessions[task.id] = shownSession.terminalId;
+						onExpand(shownSession);
 					}
 				}}
 			/>
@@ -189,6 +190,15 @@ function Tile({
 						</Pressable>
 					))}
 				</ScrollView>
+			)}
+			{shownSession?.browserRoute && (
+				<BrowserSessionChoice
+					key={shownSession.terminalId}
+					api={api}
+					taskId={task.id}
+					terminalId={shownSession.terminalId}
+					route={shownSession.browserRoute}
+				/>
 			)}
 			<Pressable
 				style={styles.terminalHit}

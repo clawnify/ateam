@@ -14,7 +14,11 @@ import { PROTOCOL_VERSION } from "@ateam/protocol";
 import { boxHost, connect } from "./connection";
 
 /** A box that answers the handshake with whatever version the test asks for. */
-function fakeBox(protocolVersion: number, sharedHost?: string) {
+function fakeBox(
+	protocolVersion: number,
+	sharedHost?: string,
+	onCall?: (method: string, args: unknown[]) => void,
+) {
 	return Bun.serve({
 		port: 0,
 		fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("no")),
@@ -22,6 +26,7 @@ function fakeBox(protocolVersion: number, sharedHost?: string) {
 			message(ws, raw) {
 				const frame = JSON.parse(String(raw));
 				if (frame.t !== "req") return;
+				onCall?.(frame.method, frame.args);
 				const result =
 					frame.method === "system:hello"
 						? { protocolVersion, agents: ["claude"] }
@@ -93,6 +98,27 @@ describe("browser view", () => {
 			expect(url).toContain("password=pw123456");
 		} finally {
 			c.close();
+		}
+	});
+
+	test("selection and viewer both address the terminal chosen on the phone", async () => {
+		const calls: unknown[] = [];
+		const worker = fakeBox(PROTOCOL_VERSION, undefined, (method, args) => {
+			if (method.startsWith("browser:")) calls.push([method, args]);
+		});
+		const c = await connect(`ws://127.0.0.1:${worker.port}`);
+		try {
+			await c.api.browser.selectSession("task", "second-tab", "own");
+			await c.api.browser.view("task", "second-tab");
+			await c.api.browser.selectSession("task", "second-tab", "preferred");
+			expect(calls).toEqual([
+				["browser:sessionSelect", ["task", "second-tab", "own"]],
+				["browser:view", ["task", true, "second-tab"]],
+				["browser:sessionSelect", ["task", "second-tab", "preferred"]],
+			]);
+		} finally {
+			c.close();
+			worker.stop(true);
 		}
 	});
 

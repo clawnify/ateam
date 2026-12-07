@@ -182,7 +182,7 @@ export interface NativeClientApi {
 	 *  an editor surface omits it and AteamApi.editor.open rejects with guidance. */
 	editorOpen?(taskId: string): Promise<{ url: string } | { needsInstall: true }>;
 	/** Resolve a task's box browser URL, for the same reason as editorOpen. */
-	browserView?(taskId: string): Promise<{ url: string }>;
+	browserView?(taskId: string, terminalId?: string): Promise<{ url: string }>;
 	/** Pick a skill folder or SKILL.md. Optional: a client with no file dialog
 	 *  omits it and skills.pick resolves null. */
 	pickSkill?(): Promise<string | null>;

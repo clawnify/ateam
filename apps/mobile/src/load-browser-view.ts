@@ -16,6 +16,7 @@ export const VIEW_RETRY_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000];
 export function loadBrowserView(
 	api: AteamApi,
 	taskId: string,
+	terminalId: string,
 	onUrl: (url: string) => void,
 	retryMs: readonly number[] = VIEW_RETRY_MS,
 ): () => void {
@@ -23,7 +24,7 @@ export function loadBrowserView(
 	let misses = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const ask = () =>
-		api.browser.view(taskId).then(
+		api.browser.view(taskId, terminalId).then(
 			(r) => live && onUrl(r.url),
 			(err) => {
 				if (!live) return;
