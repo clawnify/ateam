@@ -1,0 +1,35 @@
+// How a question's markdown is split for its card: a short first line is the
+// card's title, and the rest is the context under it.
+
+/** The question's first line as plain text. */
+export function headline(text: string): string {
+	const line = text.split("\n").find((l) => l.trim()) ?? "";
+	return line
+		.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "")
+		.replace(/[*_`]/g, "")
+		.trim();
+}
+
+/** Longer than this and the first line is a paragraph, not a title. */
+const TITLE_MAX = 120;
+
+/**
+ * The first line as the title and what follows it, or no title when that line
+ * can't stand alone as plain text: a paragraph, a link (it would lose its
+ * target), or the start of a list, quote, table or code block.
+ */
+export function splitQuestion(text: string): { title: string | null; rest: string } {
+	const lines = text.split("\n");
+	const at = lines.findIndex((l) => l.trim());
+	const first = (lines[at] ?? "").trim();
+	if (!first || first.length > TITLE_MAX || /\]\(|^([-*>]\s|\d+\.\s|\||```)/.test(first)) {
+		return { title: null, rest: text };
+	}
+	return {
+		title: headline(first),
+		rest: lines
+			.slice(at + 1)
+			.join("\n")
+			.trim(),
+	};
+}
