@@ -4,6 +4,8 @@ public class ExpoSwifttermModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ExpoSwiftterm")
 
+    Constant("supportsAutocorrect") { true }
+
     View(ExpoSwifttermView.self) {
       Events("onInput", "onSizeChange", "onOpenLink")
 
@@ -11,6 +13,11 @@ public class ExpoSwifttermModule: Module {
       // whole agent screen fits a thumbnail; the full terminal keeps the default.
       Prop("fontSize") { (view: ExpoSwifttermView, size: Double?) in
         view.setFontSize(size)
+      }
+
+      // Apple autocorrect + QuickType for agent prompts (disabled on raw shells).
+      Prop("autoCorrect") { (view: ExpoSwifttermView, enabled: Bool) in
+        view.setAutoCorrect(enabled)
       }
 
       // Stream PTY bytes into the terminal. A view function (imperative) — not a
@@ -23,6 +30,9 @@ public class ExpoSwifttermModule: Module {
       }
       AsyncFunction("focusKeyboard") { (view: ExpoSwifttermView) in
         view.focusKeyboard()
+      }
+      AsyncFunction("resetInputBuffer") { (view: ExpoSwifttermView) in
+        view.resetInputBuffer()
       }
     }
   }
