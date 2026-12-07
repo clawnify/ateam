@@ -23,7 +23,15 @@ export function splitQuestion(text: string): { title: string | null; rest: strin
 	const lines = text.split("\n");
 	const at = lines.findIndex((l) => l.trim());
 	const first = (lines[at] ?? "").trim();
-	if (!first || first.length > TITLE_MAX || /\]\(|^([-*>]\s|\d+\.\s|\||```)/.test(first)) {
+	const second = (lines[at + 1] ?? "").trim();
+	const isTableHeader =
+		first.includes("|") && /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(second);
+	if (
+		!first ||
+		first.length > TITLE_MAX ||
+		isTableHeader ||
+		/\]\(|^([-*>]\s|\d+\.\s|\||```|~~~)/.test(first)
+	) {
 		return { title: null, rest: text };
 	}
 	// Strip only a heading prefix and wrapping bold; if backticks, underscores

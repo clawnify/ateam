@@ -22,7 +22,9 @@ test("a first line that can't be a plain title stays in the text", () => {
 		"1. one\n2. two",
 		"> quoted\nmore",
 		"```mermaid\ngraph TD\n```",
+		"~~~mermaid\ngraph TD\n~~~",
 		"| a | b |\n|---|---|",
+		"Option | Risk\n--- | ---\nA | low",
 		"Delete `build_cache/*`?",
 		"Rename user_id?",
 	]) {

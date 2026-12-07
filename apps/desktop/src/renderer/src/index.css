@@ -5224,6 +5224,7 @@ input {
 	font-size: 14px;
 	font-weight: 600;
 	line-height: 22px;
+	overflow-wrap: anywhere;
 }
 .question-title ~ .question-when {
 	line-height: 22px;

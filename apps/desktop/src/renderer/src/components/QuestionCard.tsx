@@ -30,12 +30,12 @@ function ago(at: number): string {
 }
 
 /** The context under the title: three lines of it, and the rest on request, so
- *  the options below stay in view. A diagram is never cut. */
-function QuestionText({ text }: { text: string }) {
+ *  the options below stay in view. A diagram or permission prompt is never cut. */
+function QuestionText({ text, noClamp }: { text: string; noClamp?: boolean }) {
 	const ref = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
 	const [long, setLong] = useState(false);
-	const clamp = !open && !text.includes("```mermaid");
+	const clamp = !open && !noClamp && !text.includes("```mermaid");
 	useLayoutEffect(() => {
 		const el = ref.current;
 		if (!el || !clamp) return;
@@ -293,7 +293,7 @@ export function QuestionCard({
 			    and the reply box below it always stay in view. */}
 			<div className="question-body">
 				{/* Keyed by question: the next one starts clamped again. */}
-				{context && <QuestionText key={q.id} text={context} />}
+				{context && <QuestionText key={q.id} text={context} noClamp={q.kind === "permission"} />}
 				{q.pageId && (
 					<PageFrame
 						taskId={task.id}
