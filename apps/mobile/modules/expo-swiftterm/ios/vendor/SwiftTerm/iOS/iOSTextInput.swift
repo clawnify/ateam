@@ -191,20 +191,7 @@ extension TerminalView: UITextInput {
             self.sendBackspaceKey()
         }
         if !tail.isEmpty {
-            if !terminal.keyboardEnhancementFlags.isEmpty {
-                if terminal.keyboardEnhancementFlags.contains(.reportText) || tail.unicodeScalars.count == 1 {
-                    sendKittyTextInput(tail, applyModifiers: false)
-                } else {
-                    for ch in tail {
-                        sendKittyTextInput(String(ch), applyModifiers: false)
-                    }
-                }
-            } else if tail == "\n" {
-                resetInputBuffer()
-                self.send(data: returnByteSequence[0...])
-            } else {
-                self.send(txt: tail)
-            }
+            self.sendReplacementText(tail)
         }
         queuePendingDisplay()
     }
