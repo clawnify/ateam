@@ -416,6 +416,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	// waiting on refresh() cannot reinstate a holder after a release arrives, while
 	// an overlapping heartbeat does not release an active lease.
 	const mainCallHolders = new Map<string, number>();
+	const releasedMainLeases = new Map<string, number>();
 	const mainCallState = new Map<string, { seq: number; on: boolean }>();
 	const nextMainCallSeq = (holder: string, on: boolean) => {
 		const seq = (mainCallState.get(holder)?.seq ?? 0) + 1;
@@ -431,8 +432,25 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		if (seq !== undefined && mainCallState.get(holder)?.seq !== seq) return;
 		const now = Date.now();
 		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
-		if (on) mainCallHolders.set(holder, now + 90_000);
-		else mainCallHolders.delete(holder);
+		for (const [k, exp] of releasedMainLeases) if (exp <= now) releasedMainLeases.delete(k);
+		const isLease = holder.startsWith("call:");
+		if (on) {
+			if (isLease && releasedMainLeases.has(holder)) {
+				main.setCall(mainCallHolders.size > 0);
+				return;
+			}
+			mainCallHolders.set(holder, now + 90_000);
+		} else {
+			mainCallHolders.delete(holder);
+			if (isLease) {
+				releasedMainLeases.delete(holder);
+				releasedMainLeases.set(holder, now + 90_000);
+				if (releasedMainLeases.size > 500) {
+					const oldest = releasedMainLeases.keys().next().value;
+					if (oldest !== undefined) releasedMainLeases.delete(oldest);
+				}
+			}
+		}
 		main.setCall(mainCallHolders.size > 0);
 	};
 	/** The chat of the window that called. */
@@ -781,14 +799,14 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		if (typeof v !== "string") throw new Error(`${what} must be text.`);
 		return v;
 	};
-	const handleMainRpc = async (alias: string, method: string, args: unknown[], caller?: string) => {
+	const handleMainRpc = async (alias: string, method: string, args: unknown[]) => {
 		const isCall = method === LEAD_CH.callActive;
 		const isCallRelease = isCall && args[0] === false;
 		const callHolder = isCall
 			? (() => {
 					const lease =
 						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
-					return lease ? `call:${lease}` : caller ? `relay:${alias}:${caller}` : `relay:${alias}`;
+					return lease ? `call:${lease}` : `relay:${alias}`;
 				})()
 			: null;
 		const callSeq = callHolder ? nextMainCallSeq(callHolder, args[0] === true) : undefined;
@@ -866,7 +884,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					snapshot: (tail) => main.snapshot(tail),
 					older: (before, limit) => main.older(before, limit),
 					...(current.allowControl && {
-						rpc: (method, args, caller) => handleMainRpc(alias, method, args, caller),
+						rpc: (method, args) => handleMainRpc(alias, method, args),
 					}),
 				},
 				request,

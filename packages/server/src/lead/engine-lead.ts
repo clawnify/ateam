@@ -241,7 +241,7 @@ export function engineLead(
 					for (const [k, exp] of releasedLeases) if (exp <= now) releasedLeases.delete(k);
 					const lease =
 						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
-					const holder = lease ? `call:${lease}` : callerId || "default";
+					const holder = lease ? `call:${lease}` : "legacy";
 					if (args[0] === true) {
 						if (lease && releasedLeases.has(holder)) return l.setCall(callHolders.size > 0);
 						callHolders.set(holder, now + 90_000);

@@ -285,9 +285,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				Array.isArray(req.args) && typeof req.args[1] === "string" && req.args[1].trim()
 					? req.args[1].trim().slice(0, 128)
 					: null;
-			const caller =
-				typeof req.caller === "string" && req.caller.trim() ? req.caller.slice(0, 128) : undefined;
-			callHolder = lease ? `call:${lease}` : caller ? `relay:${caller}` : "relay";
+			callHolder = lease ? `call:${lease}` : "legacy";
 			callSeq = nextPeerCallSeq(callHolder);
 		}
 		const access = await links.mainChatAccess(id, key);

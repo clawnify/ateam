@@ -34,6 +34,7 @@ import {
 	inputsAt,
 	LEAD_ROLE,
 	NEEDS_PAIRING,
+	OFFLINE_ERROR,
 	PROTOCOL_VERSION,
 	providerById,
 	sidebarTileOrder,
@@ -3564,7 +3565,8 @@ export default function App() {
 				if (
 					mainChat &&
 					err instanceof Error &&
-					err.message.includes(`Task not found: ${input.taskId}`) &&
+					(err.message.includes(`Task not found: ${input.taskId}`) ||
+						err.message.includes(OFFLINE_ERROR)) &&
 					owner &&
 					link.conn(owner)
 				) {

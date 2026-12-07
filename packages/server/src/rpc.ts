@@ -265,6 +265,7 @@ export function serveRpc(
 	const subscribed = new Set<RpcExtension>();
 	const subOff = new Map<RpcExtension, () => void>();
 	let confirmedMainPair: string | null = null;
+	let mainChatGen = 0;
 	const pendingMainPairs = new Map<string, number>();
 	const dropExtensionSub = (ext: RpcExtension) => {
 		const off = subOff.get(ext);
@@ -278,6 +279,7 @@ export function serveRpc(
 	const narrow = () => {
 		if (link) return;
 		link = true;
+		mainChatGen++;
 		confirmedMainPair = null;
 		pendingMainPairs.clear();
 		for (const ext of [...subscribed]) {
@@ -533,7 +535,10 @@ export function serveRpc(
 			(args[1] as { op?: unknown } | null)?.op === "unsubscribe"
 		) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
-			if (pairId && confirmedMainPair === pairId) confirmedMainPair = null;
+			if (pairId) {
+				mainChatGen++;
+				if (confirmedMainPair === pairId) confirmedMainPair = null;
+			}
 			if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
 			return;
 		}
@@ -558,10 +563,11 @@ export function serveRpc(
 		}
 		if (method === LEAD_ROLE.mainChat) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
+			const gen = mainChatGen;
 			if (pairId) pendingMainPairs.set(pairId, (pendingMainPairs.get(pairId) ?? 0) + 1);
 			try {
 				const res = await ext.handle(method, args, client);
-				if (pairId && !link) confirmedMainPair = pairId;
+				if (pairId && !link && mainChatGen === gen) confirmedMainPair = pairId;
 				return res;
 			} finally {
 				if (pairId) {

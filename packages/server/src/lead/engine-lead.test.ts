@@ -510,6 +510,14 @@ it("ignores a late relayed callActive heartbeat after a direct release of the sa
 		await direct.call(LEAD_CH.callActive, true, "lease-2");
 		expect(await callTool("held on next call")).toContain("Held for the user's OK");
 		await direct.call(LEAD_CH.callActive, false, "lease-2");
+
+		// Legacy clients without a lease release their hold cleanly even after reconnecting on a new socket.
+		await direct.call(LEAD_CH.callActive, true);
+		expect(await callTool("held by legacy")).toContain("Held for the user's OK");
+		const reconnected = connect(ext);
+		await reconnected.call(LEAD_CH.callActive, false);
+		expect(await callTool("sent after legacy hangup")).not.toContain("Held for the user's OK");
+		expect(sentToTasks).toHaveLength(2);
 	} finally {
 		ext.dispose();
 	}
