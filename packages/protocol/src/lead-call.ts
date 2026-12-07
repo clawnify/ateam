@@ -717,10 +717,15 @@ export class LeadCall {
 	/** End the call: the voice session, the mic, the listening. */
 	hangUp(error = ""): void {
 		this.gen++;
-		if (this.state !== "off")
-			void this.lead()
-				.callActive(false)
-				.catch(() => {});
+		if (this.state !== "off") {
+			try {
+				void this.lead()
+					.callActive(false)
+					.catch(() => {});
+			} catch {
+				/* Keep cleaning up the local mic and session even if the Lead target is gone. */
+			}
+		}
 		void this.closeSession();
 		for (const t of this.mic?.getTracks() ?? []) t.stop();
 		this.mic = null;

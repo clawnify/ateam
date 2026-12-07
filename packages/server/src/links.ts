@@ -409,13 +409,27 @@ export class BoxLinks implements PeerRelay {
 		}
 	}
 
-	/** Synchronous check for an already-authorized box-hosted main event stream. */
+	/** Synchronous check for an already-authorized box-hosted main event stream.
+	 *  Checks both the local grant AND that the fallback link still reports the
+	 *  matching pair with sharing/control enabled (so removing the pair stops
+	 *  streaming immediately even if grantRelay(null) was skipped). */
 	hasMainChatGrant(id: unknown, key: unknown, control = false): boolean {
+		if (
+			!this.mainGrant ||
+			this.mainGrant.pairId !== id ||
+			this.mainGrant.key !== key ||
+			(control && this.mainGrant.allowControl !== true)
+		)
+			return false;
+		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
+		if (sources.length !== 1) return false;
+		const pair = sources[0]?.stored.leadPair;
 		return (
-			!!this.mainGrant &&
-			this.mainGrant.pairId === id &&
-			this.mainGrant.key === key &&
-			(!control || this.mainGrant.allowControl === true)
+			pair?.id === id &&
+			pair.shareHistory === true &&
+			(!control || pair.allowControl === true) &&
+			!pair.mac &&
+			this.self === pair.main
 		);
 	}
 

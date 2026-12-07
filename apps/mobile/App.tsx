@@ -3548,24 +3548,17 @@ export default function App() {
 	const answerTaskQuestion = useCallback(
 		async (input: { taskId: string; questionId: string; answer: string | string[] | null }) => {
 			if (!leadClient) return;
-			if (!mainChat) {
-				await leadClient.answer(input);
+			// A box-hosted main reached only via relay cannot answer questions on other
+			// boxes (its linked boxes forbid tasks:answerQuestion), and every task in
+			// mobile's fleet belongs to another box. Route those directly to the owner;
+			// a Mac-hosted main reaches every box directly and records/follows via Lead.answer.
+			if (mainChat && !shared?.relayMac) {
+				await board.tasks.answerQuestion({ ...input, via: "lead" });
 				return;
 			}
-			// Prefer mainChat.answer so the main Lead records the Q&A and follows the task.
-			// Fall back to the owning box directly if a box-hosted main refuses cross-box answers.
-			try {
-				await mainChat.answer(input);
-			} catch (err) {
-				const owner = fleet.ownerOf(input.taskId);
-				if (owner && link.conn(owner)) {
-					await board.tasks.answerQuestion({ ...input, via: "lead" });
-					return;
-				}
-				throw err;
-			}
+			await leadClient.answer(input);
 		},
-		[leadClient, mainChat, fleet, link, board],
+		[leadClient, mainChat, shared?.relayMac, board],
 	);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.

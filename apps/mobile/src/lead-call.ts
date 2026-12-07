@@ -69,11 +69,15 @@ export function setCallTarget(
 	name: string,
 	session?: string,
 ): void {
-	if (leadCall.state !== "off" && box !== linked.box) {
-		// The old connection may have just dropped. Its last client can still
-		// receive the best-effort hangup, and closing the microphone is local.
+	if (leadCall.state !== "off" && (box !== linked.box || !lead)) {
+		// The old connection may have just dropped or become read-only. Its last
+		// client can still receive the best-effort hangup, and closing the mic is local.
 		target.lead = linked.lead;
-		leadCall.hangUp("The Lead moved to another machine, so the call ended.");
+		leadCall.hangUp(
+			box !== linked.box
+				? "The Lead moved to another machine, so the call ended."
+				: "Remote control of the Lead ended, so the call ended.",
+		);
 	}
 	target = { box, lead, name };
 	if (leadCall.state === "off") {

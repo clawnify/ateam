@@ -624,11 +624,15 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const link = deps.boxes.boxLink(alias);
 		if (link?.supportsLeadRole !== true)
 			throw new Error(`Connect and update ${alias} first.`);
+		if (box && link.supportsMainChatControl !== true)
+			throw new Error(`Update ${alias} first to enable remote control.`);
 		const mainBox = readSettings().settings.client.leadBox ?? null;
 		if (box && mainBox) {
 			const primary = deps.boxes.boxLink(mainBox);
 			if (primary?.supportsLeadRole !== true)
 				throw new Error(`Connect and update ${mainBox} first.`);
+			if (primary.supportsMainChatControl !== true)
+				throw new Error(`Update ${mainBox} first to enable remote control.`);
 		}
 		const next = box
 			? {

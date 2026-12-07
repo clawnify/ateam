@@ -1007,6 +1007,10 @@ describe("the active Lead on paired machines", () => {
 			for (let i = 0; i < 100 && main.status()[0]?.state !== "connected"; i++) await tick();
 			expect(await main.leadStatus()).toMatchObject({ active: "fallback" });
 			await f.handle(LEAD_ROLE.control, [pair.id, "main"]);
+			// Removing the pair on the fallback invalidates hasMainChatGrant even if grantRelay(null) is skipped.
+			fallback.configureLead(null, pair.id);
+			await tick();
+			expect(main.hasMainChatGrant(pair.id, key, true)).toBe(false);
 			await m.handle(LEAD_ROLE.grantRelay, [pair.id, null]);
 			expect(await main.acceptsMainChat(pair.id, key)).toBe(false);
 		} finally {
