@@ -16,7 +16,8 @@ const TITLE_MAX = 120;
 /**
  * The first line as the title and what follows it, or no title when that line
  * can't stand alone as plain text: a paragraph, a link (it would lose its
- * target), or the start of a list, quote, table or code block.
+ * target), inline code or literal identifiers/wildcards, or the start of a
+ * list, quote, table or code block.
  */
 export function splitQuestion(text: string): { title: string | null; rest: string } {
 	const lines = text.split("\n");
@@ -25,11 +26,21 @@ export function splitQuestion(text: string): { title: string | null; rest: strin
 	if (!first || first.length > TITLE_MAX || /\]\(|^([-*>]\s|\d+\.\s|\||```)/.test(first)) {
 		return { title: null, rest: text };
 	}
+	// Strip only a heading prefix and wrapping bold; if backticks, underscores
+	// or asterisks remain, leave the line in the body so Markdown keeps them intact.
+	const plain = first
+		.replace(/^#+\s+/, "")
+		.replace(/^\*\*(.+)\*\*$/, "$1")
+		.trim();
+	if (!plain || /[`*_]/.test(plain)) {
+		return { title: null, rest: text };
+	}
 	return {
-		title: headline(first),
+		title: plain,
 		rest: lines
 			.slice(at + 1)
 			.join("\n")
-			.trim(),
+			.replace(/^(?:[ \t]*\n)+/, "")
+			.trimEnd(),
 	};
 }

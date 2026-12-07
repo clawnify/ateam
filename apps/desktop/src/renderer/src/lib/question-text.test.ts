@@ -23,9 +23,18 @@ test("a first line that can't be a plain title stays in the text", () => {
 		"> quoted\nmore",
 		"```mermaid\ngraph TD\n```",
 		"| a | b |\n|---|---|",
+		"Delete `build_cache/*`?",
+		"Rename user_id?",
 	]) {
 		expect(splitQuestion(text)).toEqual({ title: null, rest: text });
 	}
+});
+
+test("preserves leading indentation in the context after the title", () => {
+	expect(splitQuestion("**Run this?**\n\n    rm -rf build\n")).toEqual({
+		title: "Run this?",
+		rest: "    rm -rf build",
+	});
 });
 
 test("headline strips the markdown marks", () => {

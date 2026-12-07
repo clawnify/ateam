@@ -1767,11 +1767,13 @@ export function LeadChat({
 							{asking.map((t) => (
 								<button
 									key={t.id}
+									id={`lead-ask-tab-${t.id}`}
 									type="button"
 									role="tab"
 									data-task={t.id}
 									className="lead-asking-tab"
 									aria-selected={t.id === shownAsk?.id}
+									aria-controls={`lead-ask-panel-${t.id}`}
 									tabIndex={t.id === shownAsk?.id ? 0 : -1}
 									title={t.name}
 									onClick={() => setAskSel(t.id)}
@@ -1786,8 +1788,19 @@ export function LeadChat({
 					    answer being typed, the ticks and a page keep their state. */}
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<div key={t.id} role="tabpanel" hidden={t.id !== shownAsk?.id}>
-								<QuestionCard task={t} onOpenTask={onOpenTask} onAnswer={answerTask} />
+							<div
+								key={t.id}
+								id={`lead-ask-panel-${t.id}`}
+								role="tabpanel"
+								aria-labelledby={`lead-ask-tab-${t.id}`}
+								hidden={t.id !== shownAsk?.id}
+							>
+								<QuestionCard
+									key={t.question?.id}
+									task={t}
+									onOpenTask={onOpenTask}
+									onAnswer={answerTask}
+								/>
 							</div>
 						))}
 					</div>
