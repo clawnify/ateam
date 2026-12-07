@@ -31,6 +31,7 @@ import {
 	isLeadPair,
 	isLeadRole,
 	LEAD_ROLE,
+	LEAD_RPC,
 	type LeadPair,
 	type LeadRole,
 	pairingClient,
@@ -266,7 +267,12 @@ export class BoxLinks implements PeerRelay {
 			await withTimeout(probe.pending, 150, "main history").catch(() => {});
 		const role = this.authority();
 		return role && this.pair === pair && main.rpc === rpc && probe.version
-			? { ...role, relay: true, historyVersion: probe.version }
+			? {
+					...role,
+					relay: true,
+					...(role.active === "main" && { relayControl: true as const }),
+					historyVersion: probe.version,
+				}
 			: role;
 	}
 
@@ -482,8 +488,18 @@ export class BoxLinks implements PeerRelay {
 						return this.relayKey;
 					case LEAD_ROLE.mainChat: {
 						const pair = this.requirePair(id);
-						const op = (arg as { op?: unknown } | null)?.op;
-						if (op !== "snapshot" && op !== "older") throw new Error("Main history is read-only.");
+						const req = arg as { op?: unknown; method?: unknown } | null;
+						const op = req?.op;
+						if (op === "rpc") {
+							if (this.authority()?.active !== "main")
+								throw new Error(
+									`The Lead is now on ${pair.fallback}. Return control to ${pair.main} to send.`,
+								);
+							if (typeof req?.method !== "string" || !(LEAD_RPC as readonly string[]).includes(req.method))
+								throw new Error("Unknown Lead method.");
+						} else if (op !== "snapshot" && op !== "older") {
+							throw new Error("Main history is read-only.");
+						}
 						const main = this.primaryLink(pair);
 						if (
 							!pair.shareHistory ||

@@ -700,12 +700,98 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			tellHome();
 		}
 	});
+	const PERMISSION_ANSWERS = new Set(["allow", "always", "deny"]);
+	const str = (v: unknown, what: string): string => {
+		if (typeof v !== "string") throw new Error(`${what} must be text.`);
+		return v;
+	};
+	const handleMainRpc = async (method: string, args: unknown[]) => {
+		switch (method) {
+			case LEAD_CH.settings:
+				return preferences.snapshot();
+			case LEAD_CH.updateSettings:
+				return preferences.update(args[0] as Partial<ChatSettings>);
+			case LEAD_CH.snapshot: {
+				const tail = (args[0] as { tail?: unknown } | undefined)?.tail;
+				return main.snapshot(typeof tail === "number" && tail >= 0 ? tail : undefined);
+			}
+			case LEAD_CH.older: {
+				const limit = typeof args[1] === "number" && args[1] > 0 ? Math.min(args[1], 500) : 100;
+				return main.older(str(args[0], "The item"), limit);
+			}
+			case LEAD_CH.send: {
+				const paths = Array.isArray(args[1]) ? args[1].map(String) : [];
+				return main.send(
+					str(args[0] ?? "", "The message"),
+					paths,
+					args[2] === undefined ? undefined : str(args[2], "The submission ID"),
+				);
+			}
+			case LEAD_CH.interrupt:
+				return main.interrupt();
+			case LEAD_CH.reset:
+				return main.reset();
+			case LEAD_CH.reply:
+				return main.reply(str(args[0], "The task"), str(args[1], "The reply"));
+			case LEAD_CH.react:
+				return main.react(str(args[0], "The reply"), str(args[1], "The emoji"));
+			case LEAD_CH.answer: {
+				const input = (args[0] ?? {}) as Record<string, unknown>;
+				const a = input.answer;
+				const answer = a == null ? null : Array.isArray(a) ? a.map(String) : str(a, "The answer");
+				return main.answer({
+					taskId: str(input.taskId, "The task"),
+					questionId: str(input.questionId, "The question"),
+					answer,
+				});
+			}
+			case LEAD_CH.permission: {
+				const answer = str(args[1], "The answer");
+				if (!PERMISSION_ANSWERS.has(answer)) throw new Error(`Unknown answer: ${answer}`);
+				return main.permission(str(args[0], "The request"), answer as LeadPermissionAnswer);
+			}
+			case LEAD_CH.setAuto:
+				return main.setAuto(args[0] === true);
+			case LEAD_CH.callActive:
+				return main.setCall(args[0] === true);
+			case LEAD_CH.callStart:
+				return startCall(
+					str(args[0], "The connection offer"),
+					Array.isArray(args[1]) ? (args[1] as LeadCallTurn[]) : [],
+				);
+			case LEAD_CH.callJudge:
+				return judgeCall(args[0], args[1], args[2]);
+			case LEAD_CH.callNudge:
+				return nudgeFor(args[0], args[1]);
+			case LEAD_CH.attachBytes: {
+				const name = str(args[0], "The file name");
+				const base64 = str(args[1], "The file");
+				if (Math.floor((base64.length * 3) / 4) > 10 * 1024 * 1024 + 2)
+					throw new Error(`${name} is over 10 MB, too big to attach.`);
+				return main.attachBytes(name, new Uint8Array(Buffer.from(base64, "base64")));
+			}
+			case LEAD_CH.proposal: {
+				const outcome = args[1] === "created" ? "created" : "dismissed";
+				const taskId = typeof args[2] === "string" ? args[2] : undefined;
+				return main.proposal(str(args[0], "The proposal"), outcome, taskId);
+			}
+			default:
+				throw new Error(`Unknown method: ${method}`);
+		}
+	};
 	return {
 		mainChat: async (alias, id, request) => {
 			const current = pair;
 			if (!current?.mac || !current.shareHistory || current.id !== id || current.fallback !== alias)
 				throw new Error("This box is not the configured fallback.");
-			return shared.handle(main, request);
+			return shared.handle(
+				{
+					snapshot: (tail) => main.snapshot(tail),
+					older: (before, limit) => main.older(before, limit),
+					rpc: (method, args) => handleMainRpc(method, args),
+				},
+				request,
+			);
 		},
 		role: async () => {
 			await refresh();

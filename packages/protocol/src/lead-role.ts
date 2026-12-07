@@ -33,6 +33,8 @@ export interface LeadRole {
 	control?: true;
 	/** Main offers its chat through the fallback. */
 	relay?: true;
+	/** Fallback and main support relayed chat actions, not only read-only history. */
+	relayControl?: true;
 	/** Confirmed by the main over the current relay connection. */
 	historyVersion?: string;
 	/** The user selected the fallback and it stays active until released. */

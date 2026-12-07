@@ -621,27 +621,31 @@ export function LeadScreen({
 		};
 	}, [lead, supported, reload, mainChat]);
 
-	// Role discovery already verifies the main revision. Refresh only when
-	// it changes, including after reconnecting, while retaining paged history.
+	// Role discovery already verifies the main revision. Refresh when
+	// it changes, and poll while a relayed turn is running so replies stream in.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reload and historyVersion intentionally trigger a refresh
 	useEffect(() => {
 		if (!mainChat || !supported) return;
 		let live = true;
-		void mainChat.snapshot({ tail: PAGE }).then(
-			(next) => {
-				if (live) {
-					setSnap((prev) => mergeLeadTail(prev, next));
-					setLoadError(null);
-				}
-			},
-			(error) => {
-				if (live) setLoadError(cleanError(error));
-			},
-		);
+		const pull = () =>
+			void mainChat.snapshot({ tail: PAGE }).then(
+				(next) => {
+					if (live) {
+						setSnap((prev) => mergeLeadTail(prev, next));
+						setLoadError(null);
+					}
+				},
+				(error) => {
+					if (live) setLoadError(cleanError(error));
+				},
+			);
+		pull();
+		const timer = snap?.busy ? setInterval(pull, 1_500) : null;
 		return () => {
 			live = false;
+			if (timer) clearInterval(timer);
 		};
-	}, [mainChat, supported, reload, historyVersion]);
+	}, [mainChat, supported, reload, historyVersion, snap?.busy]);
 
 	const openTask = useCallback(
 		(ref: string) => {
@@ -660,9 +664,9 @@ export function LeadScreen({
 				if (t) onOpenTask(t);
 			},
 			knowsLink: (ref, label) => findLinkedTask(tasks, ref, label) != null,
-			startProposal: mainChat || readOnly ? undefined : onStartProposal,
+			startProposal: readOnly ? undefined : onStartProposal,
 		}),
-		[tasks, openTask, onOpenTask, onStartProposal, mainChat, readOnly],
+		[tasks, openTask, onOpenTask, onStartProposal, readOnly],
 	);
 	const blocks = useMemo(() => (snap ? toLeadBlocks(snap.items) : []), [snap]);
 	// Scrolled back to the oldest item held: the page before it, if the box has one.
@@ -761,8 +765,7 @@ export function LeadScreen({
 	const hasContent = text.trim().length > 0 || files.length > 0;
 	const last = blocks[blocks.length - 1];
 	const toolRunning = last?.kind === "tools" && last.tools.some((t) => t.result === undefined);
-	const canSend =
-		hasContent && !attaching && !sending && !readOnly && snap !== null && !(mainChat && busy);
+	const canSend = hasContent && !attaching && !sending && !readOnly && snap !== null;
 
 	const send = async (body = text, attach = files) => {
 		if (admitting.current || readOnly || (!body.trim() && !attach.length)) return;
@@ -784,6 +787,7 @@ export function LeadScreen({
 				setText("");
 				setFiles([]);
 			}
+			if (mainChat) setReload((n) => n + 1);
 		} catch (e) {
 			setNote(cleanError(e));
 		} finally {
@@ -817,7 +821,7 @@ export function LeadScreen({
 				<Text style={styles.eyebrow} numberOfLines={1}>
 					Lead · {boxLabel ?? "this box"}
 				</Text>
-				{!mainChat && !readOnly && (
+				{!readOnly && (
 					<View style={styles.headActions}>
 						<Pressable
 							onPress={newConversation}
@@ -854,7 +858,7 @@ export function LeadScreen({
 				<ScrollView contentContainerStyle={styles.empty} keyboardShouldPersistTaps="handled">
 					<Text style={styles.centerTitle}>{readOnly ? "No messages yet" : "Ask the Lead"}</Text>
 					<Text style={styles.centerText}>
-						{mainChat
+						{mainChat && readOnly
 							? "Messages sent to the main Lead appear here."
 							: "Ask about this box's tasks, or tell their agents what to do."}
 					</Text>
@@ -875,7 +879,7 @@ export function LeadScreen({
 					keyExtractor={(b) => (b.kind === "item" ? b.item.id : b.id)}
 					renderItem={({ item }) => (
 						<View style={styles.row}>
-							<Block block={item} ctx={ctx} lead={mainChat || readOnly ? null : lead} />
+							<Block block={item} ctx={ctx} lead={readOnly ? null : lead} />
 						</View>
 					)}
 					// The top of an inverted list is its end: what streams in now.
@@ -908,13 +912,13 @@ export function LeadScreen({
 				/>
 			)}
 
-			{!mainChat && !readOnly && asking.length > 0 && (
+			{!readOnly && asking.length > 0 && (
 				<Waiting tasks={asking} ctx={ctx} onAnswer={lead.answer} />
 			)}
 
 			{!readOnly && (
 				<View style={[styles.composer, !kbVisible && styles.composerResting]}>
-					{!mainChat && <CallBar />}
+					<CallBar />
 					{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
 					<AttachmentStrip
 						files={files}
@@ -927,22 +931,20 @@ export function LeadScreen({
 						{GLASS && (
 							<GlassPill pointerEvents="none" style={StyleSheet.absoluteFill} hidden={pillTall} />
 						)}
-						{!mainChat && (
-							<Pressable
-								onPress={() => void attach()}
-								disabled={attaching}
-								hitSlop={6}
-								style={styles.circleBtn}
-								accessibilityRole="button"
-								accessibilityLabel="Attach photos or files"
-							>
-								{attaching ? (
-									<ActivityIndicator size="small" color={C.muted} />
-								) : (
-									<Feather name="plus" size={20} color={C.ink} />
-								)}
-							</Pressable>
-						)}
+						<Pressable
+							onPress={() => void attach()}
+							disabled={attaching}
+							hitSlop={6}
+							style={styles.circleBtn}
+							accessibilityRole="button"
+							accessibilityLabel="Attach photos or files"
+						>
+							{attaching ? (
+								<ActivityIndicator size="small" color={C.muted} />
+							) : (
+								<Feather name="plus" size={20} color={C.ink} />
+							)}
+						</Pressable>
 						<TextInput
 							style={styles.input}
 							value={text}
@@ -952,33 +954,44 @@ export function LeadScreen({
 							multiline
 							accessibilityLabel="Message the Lead"
 						/>
-						{!mainChat && (
-							/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
-							   once, mid-turn included, and stays on for the next conversation. */
-							<Pressable
-								onPress={() =>
-									snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
-								}
-								disabled={!snap}
-								hitSlop={6}
-								style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
-								accessibilityRole="switch"
-								accessibilityLabel="Auto mode"
-								accessibilityState={{ checked: snap?.auto === true }}
-							>
-								<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
-							</Pressable>
-						)}
-						{busy && !mainChat ? (
+						{/* The ⚡ a new task gets, for the Lead's own Claude: it applies at
+						   once, mid-turn included, and stays on for the next conversation. */}
+						<Pressable
+							onPress={() =>
+								snap &&
+								void lead
+									.setAuto(!snap.auto)
+									.then(() => {
+										if (mainChat) setReload((n) => n + 1);
+									})
+									.catch((e) => setNote(cleanError(e)))
+							}
+							disabled={!snap}
+							hitSlop={6}
+							style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
+							accessibilityRole="switch"
+							accessibilityLabel="Auto mode"
+							accessibilityState={{ checked: snap?.auto === true }}
+						>
+							<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
+						</Pressable>
+						{busy ? (
 							<Pressable
 								style={styles.sendBtn}
-								onPress={() => void lead.interrupt().catch(() => {})}
+								onPress={() =>
+									void lead
+										.interrupt()
+										.then(() => {
+											if (mainChat) setReload((n) => n + 1);
+										})
+										.catch(() => {})
+								}
 								accessibilityRole="button"
 								accessibilityLabel="Stop"
 							>
 								<Feather name="square" size={13} color={INK_ON_WHITE} />
 							</Pressable>
-						) : !hasContent && !mainChat && callsOk ? (
+						) : !hasContent && callsOk ? (
 							<CallButton
 								variant="pill"
 								boxLabel={boxLabel}

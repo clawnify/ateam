@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { LeadItem, LeadSnapshot } from "@ateam/protocol";
+import { LEAD_RPC, type LeadItem, type LeadSnapshot } from "@ateam/protocol";
+
+const RPC_METHODS = new Set<string>(LEAD_RPC);
 
 interface Conversation {
 	snapshot(tail: number): LeadSnapshot | Promise<LeadSnapshot>;
@@ -7,9 +9,10 @@ interface Conversation {
 		before: string,
 		limit: number,
 	): { items: LeadItem[]; more: boolean } | Promise<{ items: LeadItem[]; more: boolean }>;
+	rpc?(method: string, args: unknown[]): unknown | Promise<unknown>;
 }
 
-/** Read-only access for the configured fallback. */
+/** Shared access to the main Lead for the configured fallback. */
 export function sharedMainChat() {
 	const boot = randomUUID();
 	let revision = 0;
@@ -23,6 +26,8 @@ export function sharedMainChat() {
 				version?: unknown;
 				count?: unknown;
 				before?: unknown;
+				method?: unknown;
+				args?: unknown;
 			} | null;
 			const count =
 				typeof request?.count === "number" && Number.isSafeInteger(request.count)
@@ -40,6 +45,12 @@ export function sharedMainChat() {
 				}
 				case "older":
 					if (typeof request.before === "string") return chat.older(request.before, count);
+					break;
+				case "rpc":
+					if (typeof request.method === "string" && RPC_METHODS.has(request.method)) {
+						if (!chat.rpc) throw new Error("Main history is read-only.");
+						return chat.rpc(request.method, Array.isArray(request.args) ? request.args : []);
+					}
 					break;
 			}
 			throw new Error("Invalid shared chat request.");

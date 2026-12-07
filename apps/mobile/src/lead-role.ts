@@ -137,7 +137,11 @@ export function resolveLeadRole(
 			key,
 			label,
 			chatKey: JSON.stringify([pair.id, active]),
-			...(relay && { relay: pair.id, readOnly: true, historyVersion: direct?.role.historyVersion }),
+			...(relay && {
+				relay: pair.id,
+				...(direct?.role.relayControl !== true && { readOnly: true as const }),
+				historyVersion: direct?.role.historyVersion,
+			}),
 			...(mainHistory && { mainHistory }),
 			...(control && { control }),
 			...(!key && {

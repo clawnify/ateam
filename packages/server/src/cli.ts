@@ -264,6 +264,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						items: LeadItem[];
 						more: boolean;
 					}>,
+				rpc: (method, args) => lead.handle(method, args),
 			},
 			request,
 		);

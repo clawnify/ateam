@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { LEAD_ROLE, type LeadRole, type RpcClient } from "@ateam/protocol";
+import { LEAD_CH, LEAD_ROLE, type LeadRole, type RpcClient } from "@ateam/protocol";
 import { mainChatClient } from "./main-chat";
 import { resolveLeadRole } from "./lead-role";
 
@@ -53,7 +53,7 @@ describe("the phone's shared Lead", () => {
 		expect(own?.relay).toBeUndefined();
 		expect(own?.control?.target).toBe("main");
 	});
-	it("limits the relayed conversation to reading, including when a stale composer tries to send", async () => {
+	it("relays chat actions and history reads through the fallback", async () => {
 		const calls: unknown[] = [];
 		const rpc: RpcClient = {
 			call: async (method, args) => {
@@ -62,12 +62,32 @@ describe("the phone's shared Lead", () => {
 			on: () => () => {},
 		};
 		const chat = mainChatClient(rpc, pair.id);
-		await expect(chat.send("For the main")).rejects.toThrow("main machine");
-		await expect(chat.send("Files", ["/box/file"])).rejects.toThrow("main machine");
+		await chat.send("For the main");
+		await chat.interrupt();
 		await chat.older("first", 20);
 		expect(calls).toEqual([
+			[
+				LEAD_ROLE.mainChat,
+				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []] }],
+			],
+			[LEAD_ROLE.mainChat, [pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [] }]],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
 		]);
+	});
+	it("enables full control when the fallback reports relayControl", () => {
+		const writable = {
+			key: fallbackKey,
+			role: {
+				pair,
+				self: pair.fallback,
+				active: "main" as const,
+				relay: true as const,
+				relayControl: true as const,
+			},
+		};
+		const target = resolveLeadRole([writable], keys, null).target;
+		expect(target).toMatchObject({ key: fallbackKey, relay: pair.id });
+		expect(target?.readOnly).toBeUndefined();
 	});
 	it("keeps a main conversation's draft key across direct, relayed and offline reads", () => {
 		const boxPair = { ...pair, mac: false };

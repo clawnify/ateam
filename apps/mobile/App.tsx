@@ -3536,8 +3536,8 @@ export default function App() {
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
 	useEffect(
-		() => setCallTarget(chatKey, mainChat || shared?.readOnly ? null : leadClient, callName),
-		[chatKey, mainChat, shared?.readOnly, leadClient, callName],
+		() => setCallTarget(chatKey, shared?.readOnly ? null : leadClient, callName),
+		[chatKey, shared?.readOnly, leadClient, callName],
 	);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
