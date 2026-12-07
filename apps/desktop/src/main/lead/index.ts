@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+	boxSupports,
 	type ChatSettings,
 	isLeadPair,
 	isLeadRole,
@@ -20,6 +21,7 @@ import {
 	LEAD_ROLE,
 	type LeadAttachResult,
 	type LeadCallTurn,
+	type LeadEvent,
 	type LeadFile,
 	type LeadHome,
 	type LeadItem,
@@ -28,6 +30,7 @@ import {
 	type LeadSnapshot,
 	leadClient,
 	linksClient,
+	type RpcClient,
 	type TaskDTO,
 	withTimeout,
 } from "@ateam/protocol";
@@ -74,6 +77,11 @@ export interface LeadDeps {
 
 export interface Lead {
 	mainChat(alias: string, pairId: unknown, request: unknown): Promise<unknown>;
+	onMainChatEvent(
+		alias: string,
+		pairId: unknown,
+		emit: (event: LeadEvent) => void,
+	): (() => void) | null;
 	role(): Promise<LeadRole | null>;
 	/** Feed every engine's taskUpdated here: followed tasks report back. */
 	onTaskUpdated(task: TaskDTO): void;
@@ -95,7 +103,7 @@ interface Chat {
 	reset(): void | Promise<void>;
 	permission(id: string, answer: LeadPermissionAnswer): void | Promise<void>;
 	setAuto(on: boolean): void | Promise<void>;
-	setCall(on: boolean): void | Promise<void>;
+	setCall(on: boolean, lease?: string): void | Promise<void>;
 	proposal(id: string, outcome: "created" | "dismissed", taskId?: string): Promise<void>;
 	reply(taskId: string, text: string): Promise<void>;
 	react(id: string, emoji: string): Promise<void>;
@@ -166,6 +174,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	const projectsDir = join(deps.dir, "projects");
 	const preferences = chatPreferences(deps.dir);
 	const shared = sharedMainChat();
+	const mainEventListeners = new Set<(e: LeadEvent) => void>();
 	// Every chat by project ("" = the main one), started once and kept until
 	// quit: a project chat's followed tasks keep reporting back with its window
 	// closed, and its agent stops itself when idle.
@@ -186,7 +195,10 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				deliver: (ownerId, paths) => deliverFiles(deps.router, ownerId, paths),
 				// The main chat's events reach the main window only while it shows them.
 				emit: (e) => {
-					if (!project) shared.changed();
+					if (!project) {
+						shared.changed();
+						for (const cb of mainEventListeners) cb(e);
+					}
 					if (project || !remote) deps.sendTo(project, LEAD_CH.evtEvent, e);
 				},
 				...(project
@@ -220,7 +232,12 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	let held = false;
 	let historyVersion: string | undefined;
 	let canReadMain = false;
-	let relayGrant: { id: string; primary: object; fallback: object } | null = null;
+	let relayGrant: {
+		id: string;
+		primary: object;
+		fallback: object;
+		allowControl: boolean;
+	} | null = null;
 	const chatHome = (): LeadHome =>
 		remote
 			? {
@@ -335,7 +352,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				primary?.supportsMainChat &&
 				(relayGrant?.id !== target.id ||
 					relayGrant.primary !== primary ||
-					relayGrant.fallback !== link)
+					relayGrant.fallback !== link ||
+					relayGrant.allowControl !== (target.allowControl === true))
 			) {
 				try {
 					const key = await withTimeout(
@@ -344,12 +362,13 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 						target.fallback,
 					);
 					if (disposed || pair !== target || deps.boxes.boxLink(target.main) !== primary) return;
+					const allowControl = target.allowControl === true;
 					await withTimeout(
-						primary.rpc.call(LEAD_ROLE.grantRelay, [target.id, key]),
+						primary.rpc.call(LEAD_ROLE.grantRelay, [target.id, key, allowControl]),
 						4_000,
 						target.main,
 					);
-					relayGrant = { id: target.id, primary, fallback: link };
+					relayGrant = { id: target.id, primary, fallback: link, allowControl };
 				} catch {
 					/* Keep the direct chat available and retry on the next role check. */
 				}
@@ -391,6 +410,49 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			if (FOLDER_ID.test(id))
 				chat(id).catch((err) => console.error(`[ateam] Lead chat for ${id} failed:`, err));
 	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
+	// Track active voice-call holds on the Mac's main Lead per caller (desktop
+	// windows and relayed fallback) so one caller hanging up never drops another's guard.
+	// Per-holder state is recorded synchronously on arrival so an older heartbeat
+	// waiting on refresh() cannot reinstate a holder after a release arrives, while
+	// an overlapping heartbeat does not release an active lease.
+	const mainCallHolders = new Map<string, number>();
+	const releasedMainLeases = new Map<string, number>();
+	const mainCallState = new Map<string, { seq: number; on: boolean }>();
+	const nextMainCallSeq = (holder: string, on: boolean) => {
+		const seq = (mainCallState.get(holder)?.seq ?? 0) + 1;
+		mainCallState.delete(holder);
+		mainCallState.set(holder, { seq, on });
+		if (mainCallState.size > 500) {
+			const oldest = mainCallState.keys().next().value;
+			if (oldest !== undefined) mainCallState.delete(oldest);
+		}
+		return seq;
+	};
+	const setMainCallHolder = (holder: string, on: boolean, seq?: number) => {
+		if (seq !== undefined && mainCallState.get(holder)?.seq !== seq) return;
+		const now = Date.now();
+		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
+		for (const [k, exp] of releasedMainLeases) if (exp <= now) releasedMainLeases.delete(k);
+		const isLease = holder.startsWith("call:");
+		if (on) {
+			if (isLease && releasedMainLeases.has(holder)) {
+				main.setCall(mainCallHolders.size > 0);
+				return;
+			}
+			mainCallHolders.set(holder, now + 90_000);
+		} else {
+			mainCallHolders.delete(holder);
+			if (isLease) {
+				releasedMainLeases.delete(holder);
+				releasedMainLeases.set(holder, now + 90_000);
+				if (releasedMainLeases.size > 500) {
+					const oldest = releasedMainLeases.keys().next().value;
+					if (oldest !== undefined) releasedMainLeases.delete(oldest);
+				}
+			}
+		}
+		main.setCall(mainCallHolders.size > 0);
+	};
 	/** The chat of the window that called. */
 	const lead = async (
 		e: IpcMainInvokeEvent,
@@ -477,20 +539,46 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		(await lead(e)).permission(String(id), answer),
 	);
 	ipcMain.handle(LEAD_CH.setAuto, async (e, on: boolean) => (await lead(e)).setAuto(on === true));
-	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean) => {
+	ipcMain.handle(LEAD_CH.callActive, async (e, on: boolean, leaseArg?: unknown) => {
 		const window = e.sender.id;
+		const lease =
+			typeof leaseArg === "string" && leaseArg.trim() ? leaseArg.trim().slice(0, 128) : undefined;
+		const holder = lease ? `call:${lease}` : `window:${window}`;
+		const seq = nextMainCallSeq(holder, on === true);
 		if (!on) {
 			const call = callTargets.get(window);
 			callTargets.delete(window);
 			return call?.end();
 		}
 		const target = await lead(e);
-		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
-		callTargets.set(window, {
-			box: target === remote ? (remote?.box ?? null) : null,
-			end: rpc ? () => rpc.call(LEAD_CH.callActive, [false]) : () => target.setCall(false),
-		});
-		return target.setCall(true);
+		if (mainCallState.get(holder)?.seq !== seq) return;
+		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
+		const box = target === remote ? (remote?.box ?? null) : null;
+		const liveCallRpc = (alias: string): RpcClient | null => {
+			const live = deps.boxes.boxLink(alias);
+			return live && boxSupports("leadCall", live.version) ? live.rpc : null;
+		};
+		let acquiredRpc: RpcClient | null = box ? liveCallRpc(box) : null;
+		const end = isMainLocal
+			? () => setMainCallHolder(holder, false)
+			: box
+				? () => {
+						const rpc = liveCallRpc(box) ?? acquiredRpc;
+						return rpc
+							? rpc.call(LEAD_CH.callActive, [false, ...(lease ? [lease] : [])])
+							: target.setCall(false, lease);
+					}
+				: () => target.setCall(false, lease);
+		callTargets.set(window, { box, end });
+		if (isMainLocal) {
+			setMainCallHolder(holder, true, seq);
+			return;
+		}
+		await target.setCall(true, lease);
+		if (box) acquiredRpc = liveCallRpc(box) ?? acquiredRpc;
+		if (mainCallState.get(holder)?.on === false) {
+			await Promise.resolve(end()).catch(() => {});
+		}
 	});
 	// The user created a proposal from its dialog, or dismissed it.
 	ipcMain.handle(
@@ -600,18 +688,22 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	});
 	ipcMain.handle(LEAD_CH.setFallback, async (_e, box: string | null): Promise<LeadHome> => {
 		if (changing) throw new Error("The Lead settings are being updated.");
-		if (box && pair && (box !== pair.fallback || pair.shareHistory))
+		if (box && pair && (box !== pair.fallback || (pair.shareHistory && pair.allowControl)))
 			throw new Error("Remove the current fallback before choosing another.");
 		const alias = box ?? pair?.fallback;
 		if (!alias) return homeOf();
 		const link = deps.boxes.boxLink(alias);
 		if (link?.supportsLeadRole !== true)
 			throw new Error(`Connect and update ${alias} first.`);
+		if (box && link.supportsMainChatControl !== true)
+			throw new Error(`Update ${alias} first to enable remote control.`);
 		const mainBox = readSettings().settings.client.leadBox ?? null;
 		if (box && mainBox) {
 			const primary = deps.boxes.boxLink(mainBox);
 			if (primary?.supportsLeadRole !== true)
 				throw new Error(`Connect and update ${mainBox} first.`);
+			if (primary.supportsMainChatControl !== true)
+				throw new Error(`Update ${mainBox} first to enable remote control.`);
 		}
 		const next = box
 			? {
@@ -620,6 +712,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					main: mainBox ?? macLabel(),
 					mac: !mainBox,
 					shareHistory: true as const,
+					allowControl: true as const,
 				}
 			: null;
 		if (next && !isLeadPair(next))
@@ -667,7 +760,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					)) as LeadRole | null;
 					if (
 						(confirmed?.pair.id ?? null) !== (next?.id ?? null) ||
-						confirmed?.pair.shareHistory !== next?.shareHistory
+						confirmed?.pair.shareHistory !== next?.shareHistory ||
+						confirmed?.pair.allowControl !== next?.allowControl
 					) {
 						if (next) {
 							pair = previous;
@@ -700,12 +794,121 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			tellHome();
 		}
 	});
+	const PERMISSION_ANSWERS = new Set(["allow", "always", "deny"]);
+	const str = (v: unknown, what: string): string => {
+		if (typeof v !== "string") throw new Error(`${what} must be text.`);
+		return v;
+	};
+	const handleMainRpc = async (alias: string, method: string, args: unknown[]) => {
+		const isCall = method === LEAD_CH.callActive;
+		const isCallRelease = isCall && args[0] === false;
+		const callHolder = isCall
+			? (() => {
+					const lease =
+						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
+					return lease ? `call:${lease}` : `relay:${alias}`;
+				})()
+			: null;
+		const callSeq = callHolder ? nextMainCallSeq(callHolder, args[0] === true) : undefined;
+		if (!isCallRelease) {
+			await refresh();
+			if (active !== "main") throw new Error("This Mac is not the active Lead.");
+		}
+		switch (method) {
+			case LEAD_CH.send: {
+				const paths = Array.isArray(args[1]) ? args[1].map(String) : [];
+				return main.send(
+					str(args[0] ?? "", "The message"),
+					paths,
+					args[2] === undefined ? undefined : str(args[2], "The submission ID"),
+				);
+			}
+			case LEAD_CH.interrupt:
+				return main.interrupt();
+			case LEAD_CH.reset:
+				return main.reset();
+			case LEAD_CH.reply:
+				return main.reply(str(args[0], "The task"), str(args[1], "The reply"));
+			case LEAD_CH.react:
+				return main.react(str(args[0], "The reply"), str(args[1], "The emoji"));
+			case LEAD_CH.answer: {
+				const input = (args[0] ?? {}) as Record<string, unknown>;
+				const a = input.answer;
+				const answer = a == null ? null : Array.isArray(a) ? a.map(String) : str(a, "The answer");
+				return main.answer({
+					taskId: str(input.taskId, "The task"),
+					questionId: str(input.questionId, "The question"),
+					answer,
+				});
+			}
+			case LEAD_CH.permission: {
+				const answer = str(args[1], "The answer");
+				if (!PERMISSION_ANSWERS.has(answer)) throw new Error(`Unknown answer: ${answer}`);
+				return main.permission(str(args[0], "The request"), answer as LeadPermissionAnswer);
+			}
+			case LEAD_CH.callActive:
+				setMainCallHolder(callHolder!, args[0] === true, callSeq);
+				return;
+			case LEAD_CH.callStart:
+				return startCall(
+					str(args[0], "The connection offer"),
+					Array.isArray(args[1]) ? (args[1] as LeadCallTurn[]) : [],
+				);
+			case LEAD_CH.callJudge:
+				return judgeCall(args[0], args[1], args[2]);
+			case LEAD_CH.callNudge:
+				return nudgeFor(args[0], args[1]);
+			case LEAD_CH.attachBytes: {
+				const name = str(args[0], "The file name");
+				const base64 = str(args[1], "The file");
+				if (Math.floor((base64.length * 3) / 4) > 10 * 1024 * 1024 + 2)
+					throw new Error(`${name} is over 10 MB, too big to attach.`);
+				return main.attachBytes(name, new Uint8Array(Buffer.from(base64, "base64")));
+			}
+			case LEAD_CH.proposal: {
+				const outcome = args[1] === "created" ? "created" : "dismissed";
+				const taskId = typeof args[2] === "string" ? args[2] : undefined;
+				return main.proposal(str(args[0], "The proposal"), outcome, taskId);
+			}
+			default:
+				throw new Error(`Unknown method: ${method}`);
+		}
+	};
 	return {
 		mainChat: async (alias, id, request) => {
 			const current = pair;
 			if (!current?.mac || !current.shareHistory || current.id !== id || current.fallback !== alias)
 				throw new Error("This box is not the configured fallback.");
-			return shared.handle(main, request);
+			return shared.handle(
+				{
+					snapshot: (tail) => main.snapshot(tail),
+					older: (before, limit) => main.older(before, limit),
+					...(current.allowControl && {
+						rpc: (method, args) => handleMainRpc(alias, method, args),
+					}),
+				},
+				request,
+			);
+		},
+		onMainChatEvent: (alias, id, emit) => {
+			const allowed = () => {
+				const current = pair;
+				return (
+					!!current?.mac &&
+					!!current.shareHistory &&
+					!!current.allowControl &&
+					current.id === id &&
+					current.fallback === alias
+				);
+			};
+			if (!allowed()) return null;
+			const cb = (e: LeadEvent) => {
+				if (allowed()) emit(e);
+			};
+			mainEventListeners.add(cb);
+			return () => {
+				mainEventListeners.delete(cb);
+			};
 		},
 		role: async () => {
 			await refresh();

@@ -34,6 +34,7 @@ import {
 	inputsAt,
 	LEAD_ROLE,
 	NEEDS_PAIRING,
+	OFFLINE_ERROR,
 	PROTOCOL_VERSION,
 	providerById,
 	sidebarTileOrder,
@@ -1082,6 +1083,7 @@ function Shell({
 	leadControl,
 	leadHistoryToggle,
 	historyVersion,
+	relaySession,
 	leadReadOnly,
 	mainChat,
 	leadChatKey,
@@ -1095,6 +1097,7 @@ function Shell({
 	onAddCallKey,
 	updatingLeadBox,
 	onStartProposal,
+	onAnswerQuestion,
 }: {
 	sidebarCollapsed: boolean;
 	onToggleSidebar: () => void;
@@ -1175,6 +1178,7 @@ function Shell({
 	leadControl?: { label: string; run(): Promise<void> };
 	leadHistoryToggle?: { label: string; run(): void };
 	historyVersion?: string;
+	relaySession?: string;
 	leadReadOnly?: boolean;
 	mainChat?: ReturnType<typeof mainChatClient> | null;
 	leadChatKey: string | null;
@@ -1194,6 +1198,7 @@ function Shell({
 	updatingLeadBox: boolean;
 	/** "Start it" on one of the Lead's proposals. */
 	onStartProposal: (item: ProposalItem) => void;
+	onAnswerQuestion?: LeadClient["answer"];
 }) {
 	const { width } = useWindowDimensions();
 	const wide = width >= SIDEBAR_MIN_WINDOW;
@@ -1790,6 +1795,7 @@ function Shell({
 									control={leadControl}
 									historyToggle={leadHistoryToggle}
 									historyVersion={historyVersion}
+									relaySession={relaySession}
 									readOnly={leadReadOnly}
 									mainChat={mainChat}
 									lead={lead}
@@ -1801,6 +1807,7 @@ function Shell({
 									onUpdateBox={onUpdateLeadBox}
 									updating={updatingLeadBox}
 									onStartProposal={onStartProposal}
+									onAnswerQuestion={onAnswerQuestion}
 									callKeyMissing={callKeyMissing}
 									onAddCallKey={onAddCallKey}
 								/>
@@ -1971,12 +1978,19 @@ export default function App() {
 	const [loopForm, setLoopForm] = useState<{
 		editing: LoopDTO | null;
 		/** Opened from one of the Lead's proposals: filled in, and marked created on save. */
-		proposal?: { id: string; source: string; projectId: string; draft: LoopDraft };
+		proposal?: {
+			id: string;
+			source: string;
+			relaySource?: string;
+			relayId?: string;
+			projectId: string;
+			draft: LoopDraft;
+		};
 	} | null>(null);
 	// A task the Lead proposed, open in its New task sheet.
-	const [proposalSheet, setProposalSheet] = useState<(ProposalItem & { source: string }) | null>(
-		null,
-	);
+	const [proposalSheet, setProposalSheet] = useState<
+		(ProposalItem & { source: string; relaySource?: string; relayId?: string }) | null
+	>(null);
 	// The form: the box being added or edited.
 	const [host, setHost] = useState("");
 	const [port, setPort] = useState("8787");
@@ -3516,7 +3530,7 @@ export default function App() {
 		leadClient,
 		leadConn ? chatKey : null,
 		leadOnScreen,
-		shared?.historyVersion,
+		shared?.readOnly ? shared.historyVersion : shared?.relaySession,
 	);
 	// A task's question waits in the chat's "Waiting on you" tray, which the phone
 	// only shows inside the chat: outside it the dot goes amber and a new question
@@ -3532,14 +3546,85 @@ export default function App() {
 	useEffect(() => {
 		if (leadOnScreen) setAsked(null);
 	}, [leadOnScreen]);
+	const answerTaskQuestion = useCallback(
+		async (input: { taskId: string; questionId: string; answer: string | string[] | null }) => {
+			if (!leadClient) throw new Error("Reconnect to the Lead box to answer this question.");
+			const owner = fleet.ownerOf(input.taskId);
+			// A box-hosted main reached via relay cannot answer questions on another
+			// live box connected to the phone (box links forbid tasks:answerQuestion),
+			// whereas main's own last-seen tasks (where the phone lost its direct link)
+			// must go through mainChat.answer. Mac-hosted mains reach all held boxes and
+			// record/follow via Lead.answer, falling back only on Task not found.
+			if (mainChat && !shared?.relayMac && owner && link.conn(owner)) {
+				await board.tasks.answerQuestion({ ...input, via: "lead" });
+				return;
+			}
+			try {
+				await leadClient.answer(input);
+			} catch (err) {
+				if (
+					mainChat &&
+					err instanceof Error &&
+					(err.message.includes(`Task not found: ${input.taskId}`) ||
+						err.message.includes(OFFLINE_ERROR)) &&
+					owner &&
+					link.conn(owner)
+				) {
+					await board.tasks.answerQuestion({ ...input, via: "lead" });
+					return;
+				}
+				throw err;
+			}
+		},
+		[leadClient, mainChat, shared?.relayMac, fleet, link, board],
+	);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
 	useEffect(
-		() => setCallTarget(chatKey, mainChat || shared?.readOnly ? null : leadClient, callName),
-		[chatKey, mainChat, shared?.readOnly, leadClient, callName],
+		() =>
+			setCallTarget(
+				chatKey,
+				leadClient,
+				callName,
+				shared?.relaySession,
+				shared?.readOnly === true,
+				shared != null && !shared.key,
+			),
+		[chatKey, shared, leadClient, callName],
 	);
+	useEffect(() => leadCall.answerWith(answerTaskQuestion), [answerTaskQuestion]);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
+	const relayCanControl = useCallback(
+		(relay?: string, relaySource?: string) =>
+			!!relay &&
+			shared?.relay === relay &&
+			shared?.readOnly !== true &&
+			shared?.key === relaySource,
+		[shared],
+	);
+	useEffect(() => {
+		if (
+			proposalSheet?.relayId &&
+			!relayCanControl(proposalSheet.relayId, proposalSheet.relaySource)
+		) {
+			setProposalSheet(null);
+			Alert.alert(
+				"Lead connection changed",
+				"The main Lead connection changed, so reopen this proposal if it is still active.",
+			);
+		}
+		if (
+			loopForm?.proposal?.relayId &&
+			!relayCanControl(loopForm.proposal.relayId, loopForm.proposal.relaySource)
+		) {
+			setLoopForm(null);
+			Alert.alert(
+				"Lead connection changed",
+				"The main Lead connection changed, so reopen this loop proposal if it is still active.",
+			);
+		}
+	}, [proposalSheet, loopForm, relayCanControl]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
 	// Green only while every box that should be up is: one offline behind a green
 	// dot read as connected while its tasks couldn't be opened or started.
@@ -4053,6 +4138,7 @@ export default function App() {
 					mainChat={mainChat}
 					leadReadOnly={shared?.readOnly}
 					historyVersion={shared?.historyVersion}
+					relaySession={shared?.relaySession}
 					leadHistoryToggle={
 						viewingHistory || history
 							? {
@@ -4098,24 +4184,45 @@ export default function App() {
 					// The call's session is opened with the Lead box's own key (lead:callStart).
 					// A box too old to say (no `openAi` status) is left to the call to explain.
 					callKeyMissing={
-						leadConn && !demo.current
+						leadConn && !mainChat && !demo.current
 							? async () => {
 									const keys = await leadConn.api.credentials.get();
 									return keys.openAi !== undefined && !keys.openAi.set;
 								}
 							: undefined
 					}
-					onAddCallKey={leadKey && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onAnswerQuestion={mainChat ? answerTaskQuestion : undefined}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
+						const ownerKey = relayId ? fleet.ownerOf(item.projectId) : leadKey;
+						if (!ownerKey) {
+							Alert.alert(
+								"Open on the main machine",
+								"This project lives on the main machine and is not connected directly to your phone. Open Ateam there to start this proposal.",
+							);
+							return;
+						}
+						if (relayId && item.proposal.kind === "task" && (item.files?.length ?? 0) > 0) {
+							Alert.alert(
+								"Open on the main machine",
+								"This proposal includes files stored on the main machine. Open Ateam there to start it.",
+							);
+							return;
+						}
 						if (item.proposal.kind === "task")
-							return setProposalSheet({ ...item, source: leadKey });
+							return setProposalSheet({
+								...item,
+								source: ownerKey,
+								...(relayId && { relaySource: leadKey, relayId }),
+							});
 						const p = item.proposal;
 						setLoopForm({
 							editing: null,
 							proposal: {
 								id: item.id,
-								source: leadKey,
+								source: ownerKey,
+								...(relayId && { relaySource: leadKey, relayId }),
 								projectId: item.projectId,
 								draft: {
 									name: p.name,
@@ -4139,11 +4246,25 @@ export default function App() {
 						onClose={() => setProposalSheet(null)}
 						onStart={async (input) => {
 							const c = link.conn(proposalSheet.source);
-							if (!c) throw new Error("Reconnect the box that proposed this task.");
+							if (!c) throw new Error("Reconnect the box that owns this project.");
+							if (
+								proposalSheet.relayId &&
+								!relayCanControl(proposalSheet.relayId, proposalSheet.relaySource)
+							)
+								throw new Error(
+									"The main Lead connection changed, so reopen this proposal if it is still active.",
+								);
+							const relayConn = proposalSheet.relayId
+								? proposalSheet.relaySource
+									? link.conn(proposalSheet.relaySource)
+									: null
+								: null;
+							if (proposalSheet.relayId && !relayConn)
+								throw new Error("Reconnect the fallback box before starting this proposal.");
 							const agentId = agentsByBox[proposalSheet.source]?.length
 								? input.agentId
 								: taskAgentOnBox(input.agentId, c.info.agents);
-							// The proposal is the Lead box's, and so is its project: the board routes there.
+							// The proposal's project lives on `proposalSheet.source`: the board routes there.
 							const task = await board.tasks.create({
 								projectId: input.projectId,
 								name: input.name,
@@ -4160,7 +4281,28 @@ export default function App() {
 							if (input.effort && input.effort !== started.effort) {
 								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
 							}
-							void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+							if (proposalSheet.relayId) {
+								const liveRelay = proposalSheet.relaySource
+									? link.conn(proposalSheet.relaySource)
+									: null;
+								if (!liveRelay) {
+									Alert.alert(
+										"Task started",
+										"The task started, but the fallback disconnected before the main Lead could mark the proposal as accepted.",
+									);
+								} else {
+									void mainChatClient(liveRelay.rpc, proposalSheet.relayId)
+										.proposalCreated(proposalSheet.id, task.id)
+										.catch(() => {
+											Alert.alert(
+												"Task started",
+												"The task started, but the main Lead could not be notified that this proposal was accepted.",
+											);
+										});
+								}
+							} else {
+								void c.lead.proposalCreated(proposalSheet.id, task.id).catch(() => {});
+							}
 							setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
 							setProposalSheet(null);
 							const card = cards.find((k) =>
@@ -4175,7 +4317,14 @@ export default function App() {
 				{loopForm && (
 					<LoopForm
 						api={board}
-						agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
+						agents={(() => {
+							const key = loopForm.proposal
+								? loopForm.proposal.source
+								: loopForm.editing
+									? fleet.ownerOf(loopForm.editing.id)
+									: runOnKey;
+							return (key ? agentsByBox[key] : undefined) ?? [];
+						})()}
 						projectId={loopForm.proposal?.projectId ?? runOnMember?.projectId ?? null}
 						projectPicker={
 							scopeAll && projectRows.length > 1
@@ -4196,11 +4345,28 @@ export default function App() {
 						onClose={() => setLoopForm(null)}
 						onSaved={() => {
 							const from = loopForm.proposal;
-							if (from)
-								void link
-									.conn(from.source)
-									?.lead.proposalCreated(from.id)
-									.catch(() => {});
+							if (from) {
+								if (from.relayId) {
+									const relayConn = from.relaySource ? link.conn(from.relaySource) : null;
+									if (!relayConn) {
+										Alert.alert(
+											"Loop saved",
+											"The loop was saved, but the fallback disconnected before the main Lead could mark the proposal as accepted.",
+										);
+									} else {
+										void mainChatClient(relayConn.rpc, from.relayId)
+											.proposalCreated(from.id)
+											.catch(() => {
+												Alert.alert(
+													"Loop saved",
+													"The loop was saved, but the main Lead could not be notified that this proposal was accepted.",
+												);
+											});
+									}
+								} else {
+									void link.conn(from.source)?.lead.proposalCreated(from.id).catch(() => {});
+								}
+							}
 							setLoopForm(null);
 							void refreshLoops();
 						}}

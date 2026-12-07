@@ -291,6 +291,7 @@ export interface BoxLink {
 	rpc: RpcClient;
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
+	supportsMainChatControl?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
@@ -716,6 +717,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			rpc,
 			supportsLeadRole: info.supportsLeadRole,
 			supportsMainChat: info.supportsMainChat,
+			supportsMainChatControl: info.supportsMainChatControl,
 			version: info.protocolVersion,
 			identity: info.installationId ?? info.pairing?.device,
 			supportsSharedBrowser: info.supportsSharedBrowser,

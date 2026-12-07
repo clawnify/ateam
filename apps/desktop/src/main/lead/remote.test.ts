@@ -202,4 +202,17 @@ describe("the desktop's Lead on a box", () => {
 			["p2", "dismissed"],
 		]);
 	});
+
+	it("preserves the call lease when waking a disconnected box and hanging up", async () => {
+		const t = setup({ version: 33 });
+		const box = fakeBox();
+		t.onConnect(() => t.hold(box));
+		await t.lead.setCall(true, "lease-abc");
+		await t.lead.setCall(false, "lease-abc");
+		expect(t.connects()).toBe(1);
+		expect(box.calls.filter((c) => c.method === LEAD_CH.callActive).map((c) => c.args)).toEqual([
+			[true, "lease-abc"],
+			[false, "lease-abc"],
+		]);
+	});
 });

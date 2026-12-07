@@ -331,7 +331,7 @@ const lead: AteamLead = {
 	callStart: (sdp, input) => ipcRenderer.invoke(LEAD_CH.callStart, sdp, input),
 	callJudge: (pieces, context, opts) =>
 		ipcRenderer.invoke(LEAD_CH.callJudge, pieces, context, opts),
-	callActive: (on) => ipcRenderer.invoke(LEAD_CH.callActive, on),
+	callActive: (on, lease) => ipcRenderer.invoke(LEAD_CH.callActive, on, lease),
 	callNudge: (task, reply) => ipcRenderer.invoke(LEAD_CH.callNudge, task, reply),
 };
 contextBridge.exposeInMainWorld("ateamLead", lead);

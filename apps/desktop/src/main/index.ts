@@ -399,6 +399,10 @@ app
 				if (!lead) throw new Error("The main Lead is starting.");
 				return lead.mainChat(alias, id, request);
 			},
+			async (alias, id, emit) => {
+				if (!lead) return null;
+				return lead.onMainChatEvent(alias, id, emit);
+			},
 		);
 		const boardUrl = new URL(
 			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),
