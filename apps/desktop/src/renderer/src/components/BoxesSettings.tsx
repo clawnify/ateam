@@ -35,8 +35,13 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 	const { rows, github, canUpdateSsh, load } = useBoxes();
 	const { ui: promptUi, confirm } = usePrompt();
 	const actions = useBoxActions(load, confirm);
-	// The box whose page is open; null shows the list, PHONE_PAGE Pair your iPhone.
+	// The box whose page is open; null shows the list, PHONE_PAGE Pair a phone.
 	const [page, setPage] = useState<string | null>(null);
+	const [pairAlias, setPairAlias] = useState<string | undefined>(undefined);
+	const openPhonePairing = (alias?: string) => {
+		setPairAlias(alias);
+		setPage(PHONE_PAGE);
+	};
 	const setups = useSetups();
 
 	const heading = (
@@ -80,8 +85,13 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 	if (page === PHONE_PAGE) {
 		return (
 			<>
-				{crumbs("Pair your iPhone")}
-				<PhonePairingPage rows={rows} onOpenBox={setPage} />
+				{crumbs("Pair a phone")}
+				<PhonePairingPage
+					key={pairAlias ?? "all"}
+					rows={rows}
+					initialAlias={pairAlias}
+					onOpenBox={setPage}
+				/>
 			</>
 		);
 	}
@@ -111,6 +121,7 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 						canUpdateSsh={canUpdateSsh}
 						actions={actions}
 						confirm={confirm}
+						onPairPhone={() => openPhonePairing(open.alias)}
 						onBack={() => setPage(null)}
 					/>
 				</div>
@@ -133,8 +144,8 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 							: "Machines that run your agents."}
 					</span>
 					<span className="box-list-actions">
-						<Button size="xs" variant="outline" onClick={() => setPage(PHONE_PAGE)}>
-							Pair your iPhone
+						<Button size="xs" variant="outline" onClick={() => openPhonePairing()}>
+							Pair a phone
 						</Button>
 						<EnvironmentPicker
 							addOnly

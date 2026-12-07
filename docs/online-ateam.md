@@ -281,7 +281,10 @@ the dialog says what stays behind.
 > shows the box's own skill folders (`~/.claude/skills`, `~/.agents/skills` and
 > the agents' others there), not your Mac's. **Add skill…** links a folder on
 > this Mac, so it is offered on local tasks only: for a box, put the skill in
-> the box's folders. A box on an Ateam older than the skills menu says so in the
+> the box's folders. For Antigravity, a project skill goes in
+> `.agents/skills/<name>/SKILL.md` inside the worktree. To share a skill
+> stored elsewhere, link its folder under `~/.agents/skills` on the box.
+> A box on an Ateam older than the skills menu says so in the
 > menu and takes the next release first.
 
 ### A browser for the box's agents
@@ -684,7 +687,10 @@ Every box in **Leads** or **Workers** is linked to every other one:
   sees the sending task and box. When both engines support tab replies, the message
   also names the sending tab and gives a reply address. Copying that address into
   `send_message` reaches the same conversation even if its tab number changes.
-  An older engine can provide a task-wide reply address.
+  An older engine can provide a task-wide reply address. Within one task, an agent can
+  use `list_sessions` to find its sibling tabs and pass a tab’s address to `send_message`.
+  In OpenCode, that address follows the conversation selected in the session picker.
+  Messages wait while it is busy and count as delivered once OpenCode accepts them.
 - **A Lead that runs on a box sees them all:** its board covers every linked box, and it
   can message their tasks. There its message is weighed as a colleague's request, not
   as your own words, and it can't answer an agent's question for you: answer those from

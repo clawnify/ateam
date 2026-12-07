@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { BoxLinkDTO } from "@ateam/protocol";
-import { linkUrlOf, pairLinkOf, phonePairLinkOf, planLinks } from "./cross-box-plan";
+import {
+	friendlyBoxName,
+	linkUrlOf,
+	pairLinkOf,
+	phonePairLinkOf,
+	planLinks,
+} from "./cross-box-plan";
 
 const v30 = (alias: string, wsAddr: string | null = null) => ({ alias, version: 30, wsAddr });
 const link = (name: string, url: string): BoxLinkDTO => ({
@@ -68,6 +74,29 @@ describe("the QR that puts every box on a phone", () => {
 			"ateamgo://pair?b=100.64.0.10%2C8787%2C",
 		);
 		expect(phonePairLinkOf([{ ...v30("hetzner"), code: null }]).link).toBeNull();
+	});
+
+	it("carries optional friendly names in separate query params without changing b=", () => {
+		expect(
+			pairLinkOf(
+				{ ...v30("ateam-probe.boxd", "100.81.40.73:8787"), name: "ateam-probe" },
+				"FC8HQGMZ",
+			),
+		).toBe("ateamgo://pair?host=100.81.40.73&port=8787&code=FC8HQGMZ&name=ateam-probe");
+		expect(
+			phonePairLinkOf([
+				{ ...v30("100.64.0.10:8787"), code: "FC8HQGMZ", name: friendlyBoxName("100.64.0.10:8787") },
+				{ ...v30("sprite-box", "100.64.0.11:8787"), code: null, name: "sprite-box" },
+			]).link,
+		).toBe(
+			"ateamgo://pair?b=100.64.0.10%2C8787%2CFC8HQGMZ&b=100.64.0.11%2C8787%2C&n=&n=sprite-box",
+		);
+		expect(friendlyBoxName("ateam-c5s2:8787")).toBe("ateam-c5s2");
+		expect(friendlyBoxName("db")).toBe("db");
+		expect(friendlyBoxName("cafe:8787")).toBe("cafe");
+		expect(friendlyBoxName("100.115.71.94:8787")).toBeUndefined();
+		expect(friendlyBoxName("::1")).toBeUndefined();
+		expect(friendlyBoxName("fd7a:115c:a1e0::1")).toBeUndefined();
 	});
 });
 

@@ -13,33 +13,60 @@ import {
 	mcShapeRects,
 } from "@ateam/panes";
 import {
-	activeTerminal,
 	type AgentDTO,
 	type AteamApi,
+	activeTerminal,
 	holdMcTile,
 	orderMcTiles,
-	sessionTabs,
 	type SessionDTO,
+	sessionTabs,
 	type TaskDTO,
 	tileSessions,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import {
+	ActivityIndicator,
+	Alert,
+	Keyboard,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Text,
+	View,
+} from "react-native";
 import {
 	type SwiftTermHandle,
 	SwiftTermView,
 } from "../modules/expo-swiftterm/src/ExpoSwifttermView";
-import { KeyBar } from "./KeyBar";
-import { MC_NATIVE_FONT_SIZE, MC_NATIVE_METRICS } from "./mission-metrics";
+import { chooseAttachments, escapeShellPath, filesToBox } from "./attach";
+import { GlassPill } from "./GlassPill";
+import { KeyBar, KeyboardIcon, keyStyles } from "./KeyBar";
+import type { LeadBadge } from "./lead-badge";
 import { MissionLayoutIcon } from "./MissionLayoutIcon";
+import { MC_NATIVE_FONT_SIZE, MC_NATIVE_METRICS } from "./mission-metrics";
+import { TAB_PILL_HEIGHT } from "./TabStrip";
 import { TerminalStrip } from "./TerminalStrip";
 import { C } from "./theme";
+import { useKeyboardVisible } from "./useKeyboardVisible";
 import { usePty } from "./useTaskPty";
 
 type LiveTile = { task: TaskDTO; sessions: SessionDTO[] };
 type Writer = (data: string) => void;
+interface TileControl {
+	write: Writer;
+	focusKeyboard: () => void;
+	blurKeyboard: () => void;
+}
 
 /** Kept by Shell while a terminal covers Mission Control, separately per scope. */
 export interface MissionViewState {
@@ -57,14 +84,18 @@ function LiveTerminal({
 }: {
 	api: AteamApi;
 	terminalId: string;
-	register: (write: Writer | null) => void;
+	register: (ctrl: TileControl | null) => void;
 }) {
 	const termRef = useRef<SwiftTermHandle>(null);
 	const feed = useCallback((data: string) => termRef.current?.feed(data), []);
 	const open = useCallback(async () => terminalId, [terminalId]);
 	const pty = usePty({ api, open, feed, resizePty: true });
 	useEffect(() => {
-		register(pty.write);
+		register({
+			write: pty.write,
+			focusKeyboard: () => termRef.current?.focusKeyboard(),
+			blurKeyboard: () => termRef.current?.blurKeyboard(),
+		});
 		return () => register(null);
 	}, [pty.write, register]);
 	return (
@@ -74,6 +105,7 @@ function LiveTerminal({
 					ref={termRef}
 					style={styles.term}
 					fontSize={MC_NATIVE_FONT_SIZE}
+					onInput={pty.write}
 					onSizeChange={pty.onSizeChange}
 				/>
 			) : (
@@ -86,22 +118,25 @@ function LiveTerminal({
 function Tile({
 	api,
 	task,
+	place,
 	sessions,
 	agents,
 	focused,
 	onFocus,
 	onExpand,
-	writers,
+	controls,
 	memory,
 }: {
 	api: AteamApi;
 	task: TaskDTO;
+	/** Owning project name, shown on the tile strip while browsing All projects. */
+	place?: string | null;
 	sessions: SessionDTO[];
 	agents: AgentDTO[];
 	focused: boolean;
 	onFocus: () => void;
 	onExpand: (session: SessionDTO) => void;
-	writers: Map<string, Writer>;
+	controls: Map<string, TileControl>;
 	memory: MissionViewState;
 }) {
 	// Hold the arrival's tab: activity on another session must not switch it.
@@ -113,16 +148,17 @@ function Tile({
 		if (shown !== picked) setPicked(shown);
 	}, [shown, picked]);
 	const register = useCallback(
-		(write: Writer | null) => {
-			if (write) writers.set(task.id, write);
-			else writers.delete(task.id);
+		(ctrl: TileControl | null) => {
+			if (ctrl) controls.set(task.id, ctrl);
+			else controls.delete(task.id);
 		},
-		[writers, task.id],
+		[controls, task.id],
 	);
 	return (
 		<View style={[styles.tile, focused && styles.tileFocused]}>
 			<TerminalStrip
 				task={task}
+				place={place}
 				expanded={false}
 				onToggle={() => {
 					const session = sessions.find((s) => s.terminalId === shown);
@@ -169,23 +205,45 @@ function Tile({
 
 export function MissionScreen({
 	api,
+	apiForTask,
+	projectName,
 	tasks,
 	agents,
 	scope,
 	mode,
 	onMode,
 	onExpand,
+	onClose,
+	backIcon,
+	onNewTask,
+	onNewLoop,
+	onOpenLead,
+	onCall = false,
+	leadBadge = null,
 	jump,
 	onJumpMissing,
 	memory,
 }: {
 	api: AteamApi;
+	/** Owning box API for a task, used to upload attachments to the focused tile's box. */
+	apiForTask?: (taskId: string) => AteamApi | null;
+	/** Owning project name for a task, shown on tile strips while browsing All projects. */
+	projectName?: (projectId: string) => string | null;
 	tasks: TaskDTO[];
 	agents: AgentDTO[];
 	scope: string;
 	mode: "tasks" | "loops";
 	onMode: (mode: "tasks" | "loops") => void;
 	onExpand: (task: TaskDTO, session: SessionDTO) => void;
+	/** Return to the section Mission Control was opened from. */
+	onClose: () => void;
+	/** Icon for the KeyBar button returning to the previous section. */
+	backIcon?: ReactNode;
+	onNewTask: () => void;
+	onNewLoop: () => void;
+	onOpenLead?: () => void;
+	onCall?: boolean;
+	leadBadge?: LeadBadge;
 	jump: { id: string; seq: number } | null;
 	onJumpMissing: (taskId: string) => void;
 	memory: MissionViewState;
@@ -199,7 +257,9 @@ export function MissionScreen({
 	const [error, setError] = useState<string | null>(null);
 	const [syncSeq, setSyncSeq] = useState(0);
 	const [focusedId, setFocusedId] = useState<string | null>(memory.focusedId ?? null);
-	const writers = useRef(new Map<string, Writer>());
+	const [attaching, setAttaching] = useState(false);
+	const keyboardUp = useKeyboardVisible();
+	const controls = useRef(new Map<string, TileControl>());
 	const pagerRef = useRef<ScrollView>(null);
 	const layoutChosen = useRef(false);
 	const layoutKey = `ateam.mcLayout.${scope}.${mode}`;
@@ -355,6 +415,49 @@ export function MissionScreen({
 
 	const visible = tiles.slice(current * pageSize, (current + 1) * pageSize);
 	const focusedVisible = visible.some((t) => t.task.id === focusedId);
+	const activeId = focusedVisible ? focusedId : (visible[0]?.task.id ?? null);
+	const blurAllKeyboards = useCallback(() => {
+		for (const ctrl of controls.current.values()) ctrl.blurKeyboard();
+		Keyboard.dismiss();
+	}, []);
+	const selectTile = (id: string) => {
+		if (activeId && activeId !== id) controls.current.get(activeId)?.blurKeyboard();
+		setFocusedId(id);
+		if (keyboardUp) controls.current.get(id)?.focusKeyboard();
+	};
+	const sendKey = useCallback(
+		(bytes: string, focus?: boolean) => {
+			if (!activeId) return;
+			const ctrl = controls.current.get(activeId);
+			if (!ctrl) return;
+			ctrl.write(bytes);
+			if (focus) ctrl.focusKeyboard();
+		},
+		[activeId],
+	);
+	const attachFiles = useCallback(async () => {
+		if (!activeId || attaching) return;
+		const ctrl = controls.current.get(activeId);
+		const boxApi = apiForTask?.(activeId) ?? null;
+		if (!ctrl || !boxApi) {
+			Alert.alert("Couldn't attach", "This task's box is offline.");
+			return;
+		}
+		try {
+			blurAllKeyboards();
+			const picked = await chooseAttachments();
+			if (picked.note) Alert.alert("Attachment", picked.note);
+			if (!picked.files.length) return;
+			setAttaching(true);
+			const paths = await filesToBox(boxApi, picked.files);
+			if (paths.length) ctrl.write(`${paths.map(escapeShellPath).join(" ")} `);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "couldn't attach file";
+			Alert.alert("Couldn't attach", msg);
+		} finally {
+			setAttaching(false);
+		}
+	}, [activeId, apiForTask, attaching, blurAllKeyboards]);
 	const cycleLayout = () => {
 		const index = MC_CHOICES.findIndex((c) => c.value === layout);
 		const next = MC_CHOICES[(index + 1) % MC_CHOICES.length]?.value ?? "auto";
@@ -371,43 +474,6 @@ export function MissionScreen({
 	const rects = mcShapeRects(shape, size);
 	return (
 		<View style={styles.root}>
-			<View style={styles.controls}>
-				{(["tasks", "loops"] as const).map((m) => (
-					<Pressable
-						key={m}
-						style={styles.control}
-						onPress={() => onMode(m)}
-						accessibilityRole="button"
-						accessibilityLabel={`Mission Control ${m}`}
-						accessibilityState={{ selected: mode === m }}
-					>
-						<Text style={[styles.controlText, mode === m && styles.selected]}>
-							{m === "tasks" ? "Tasks" : "Loops"}
-						</Text>
-					</Pressable>
-				))}
-				<View style={styles.spacer} />
-				<Pressable
-					style={styles.control}
-					onPress={cycleLayout}
-					accessibilityRole="button"
-					accessibilityLabel={`Mission Control layout: ${MC_CHOICES.find((c) => c.value === layout)?.label}`}
-					accessibilityHint="Tap to switch to the next layout"
-				>
-					<MissionLayoutIcon layout={layout} color={C.ink} />
-				</Pressable>
-				<Pressable
-					style={styles.control}
-					onPress={() => {
-						resetOrder.current = true;
-						setSyncSeq((s) => s + 1);
-					}}
-					accessibilityRole="button"
-					accessibilityLabel="Refresh Mission Control"
-				>
-					<Feather name="refresh-cw" size={16} color={C.ink} />
-				</Pressable>
-			</View>
 			{error && <Text style={styles.note}>{error}</Text>}
 			<View
 				style={styles.pagerWrap}
@@ -452,12 +518,16 @@ export function MissionScreen({
 												<Tile
 													api={api}
 													task={task}
+													place={projectName?.(task.projectId)}
 													sessions={sessions}
 													agents={agents}
-													focused={task.id === focusedId}
-													onFocus={() => setFocusedId(task.id)}
-													onExpand={(session) => onExpand(task, session)}
-													writers={writers.current}
+													focused={task.id === activeId}
+													onFocus={() => selectTile(task.id)}
+													onExpand={(session) => {
+														blurAllKeyboards();
+														onExpand(task, session);
+													}}
+													controls={controls.current}
 													memory={memory}
 												/>
 											</View>
@@ -499,43 +569,259 @@ export function MissionScreen({
 					</View>
 				)}
 			</View>
-			<View
-				style={focusedVisible ? undefined : styles.keysOff}
-				pointerEvents={focusedVisible ? "auto" : "none"}
-			>
-				<KeyBar
-					keyboardUp={false}
-					onKey={(bytes) => {
-						if (focusedVisible && focusedId) writers.current.get(focusedId)?.(bytes);
-					}}
-				/>
-			</View>
+			{/* Compact bottom padding always: either the floating dock or the soft keyboard sits below KeyBar. */}
+			<KeyBar
+				keyboardUp
+				disabled={!activeId}
+				onKey={sendKey}
+				leading={
+					<Pressable
+						style={[keyStyles.key, (!activeId || attaching) && keyStyles.keyDisabled]}
+						onPress={() => void attachFiles()}
+						disabled={!activeId || attaching}
+						hitSlop={4}
+						accessibilityRole="button"
+						accessibilityLabel="Attach photos or files"
+					>
+						{attaching ? (
+							<ActivityIndicator color={C.ink} size="small" />
+						) : (
+							<Feather name="paperclip" size={16} color={C.ink} />
+						)}
+					</Pressable>
+				}
+				trailing={
+					<Pressable
+						style={[
+							keyStyles.key,
+							keyboardUp && keyStyles.keyActive,
+							!activeId && !keyboardUp && keyStyles.keyDisabled,
+						]}
+						disabled={!activeId && !keyboardUp}
+						onPress={() => {
+							if (keyboardUp) blurAllKeyboards();
+							else if (activeId) controls.current.get(activeId)?.focusKeyboard();
+						}}
+						hitSlop={4}
+						accessibilityRole="button"
+						accessibilityLabel={keyboardUp ? "Hide keyboard" : "Show keyboard"}
+						accessibilityState={{ selected: keyboardUp }}
+					>
+						<KeyboardIcon size={18} color={keyboardUp ? "#15151a" : C.ink} />
+					</Pressable>
+				}
+			/>
+			{!keyboardUp && (
+				<View style={styles.bottomDock}>
+					<GlassPill style={styles.circleBubble}>
+						<Pressable
+							style={styles.circleHit}
+							onPress={() => {
+								blurAllKeyboards();
+								onClose();
+							}}
+							hitSlop={6}
+							accessibilityRole="button"
+							accessibilityLabel="Back to previous section"
+						>
+							{backIcon ?? <Feather name="home" size={18} color={C.ink} />}
+						</Pressable>
+					</GlassPill>
+					<GlassPill style={styles.modeTrack}>
+						{(["tasks", "loops"] as const).map((m) => {
+							const active = mode === m;
+							return (
+								<Pressable
+									key={m}
+									style={[styles.modeSegment, active && styles.modeSegmentActive]}
+									onPress={() => {
+										blurAllKeyboards();
+										onMode(m);
+									}}
+									accessibilityRole="tab"
+									accessibilityLabel={`Mission Control ${m}`}
+									accessibilityState={{ selected: active }}
+									hitSlop={4}
+								>
+									<Text style={[styles.modeLabel, active && styles.modeLabelActive]}>
+										{m === "tasks" ? "Tasks" : "Loops"}
+									</Text>
+								</Pressable>
+							);
+						})}
+					</GlassPill>
+					<GlassPill style={styles.utilTrack}>
+						<Pressable
+							style={styles.utilBtn}
+							onPress={cycleLayout}
+							hitSlop={4}
+							accessibilityRole="button"
+							accessibilityLabel={`Mission Control layout: ${MC_CHOICES.find((c) => c.value === layout)?.label}`}
+							accessibilityHint="Tap to switch to the next layout"
+						>
+							<MissionLayoutIcon layout={layout} color={C.ink} />
+						</Pressable>
+						<Pressable
+							style={styles.utilBtn}
+							onPress={() => {
+								resetOrder.current = true;
+								setSyncSeq((s) => s + 1);
+							}}
+							hitSlop={4}
+							accessibilityRole="button"
+							accessibilityLabel="Refresh Mission Control"
+						>
+							<Feather name="refresh-cw" size={16} color={C.ink} />
+						</Pressable>
+					</GlassPill>
+					{onOpenLead && (
+						<GlassPill style={styles.circleBubble}>
+							<Pressable
+								style={styles.circleHit}
+								onPress={() => {
+									blurAllKeyboards();
+									onOpenLead();
+								}}
+								hitSlop={6}
+								accessibilityRole="button"
+								accessibilityLabel={
+									onCall
+										? "Lead chat, on a call"
+										: leadBadge === "waiting"
+											? "Lead chat, waiting on you"
+											: leadBadge === "new"
+												? "Lead chat, new messages"
+												: "Lead chat"
+								}
+							>
+								<View>
+									{onCall ? (
+										<Feather name="phone" size={18} color={C.green} />
+									) : (
+										<Feather name="message-circle" size={19} color={C.ink} />
+									)}
+									{leadBadge && (
+										<View
+											style={[
+												styles.leadDot,
+												leadBadge === "waiting" && { backgroundColor: C.amber },
+											]}
+										/>
+									)}
+								</View>
+							</Pressable>
+						</GlassPill>
+					)}
+					<GlassPill style={styles.circleBubble}>
+						<Pressable
+							style={styles.circleHit}
+							onPress={() => {
+								blurAllKeyboards();
+								if (mode === "loops") onNewLoop();
+								else onNewTask();
+							}}
+							hitSlop={6}
+							accessibilityRole="button"
+							accessibilityLabel={mode === "loops" ? "New loop" : "New task"}
+						>
+							<Feather name="plus" size={20} color={C.ink} />
+						</Pressable>
+					</GlassPill>
+				</View>
+			)}
 		</View>
 	);
 }
 
+const INK_ON_WHITE = "#15151a";
+
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: "#000" },
-	controls: {
-		flexDirection: "row",
-		alignItems: "center",
-		backgroundColor: C.surface,
-		borderBottomWidth: 1,
-		borderBottomColor: C.line,
-		paddingHorizontal: 4,
-	},
-	control: {
-		minWidth: 44,
-		minHeight: 44,
-		paddingHorizontal: 10,
+	bottomDock: {
 		flexDirection: "row",
 		alignItems: "center",
 		justifyContent: "center",
 		gap: 6,
+		paddingHorizontal: 8,
+		paddingTop: 10,
+		paddingBottom: 28,
+		backgroundColor: "#000",
+		borderTopWidth: StyleSheet.hairlineWidth,
+		borderTopColor: "rgba(255,255,255,0.08)",
+	},
+	modeTrack: {
+		flexDirection: "row",
+		alignItems: "center",
+		height: TAB_PILL_HEIGHT,
+		backgroundColor: C.sunken,
+		borderRadius: 999,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		padding: 4,
+		gap: 2,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 12,
+		shadowOffset: { width: 0, height: 4 },
+	},
+	modeSegment: {
+		height: TAB_PILL_HEIGHT - 8,
+		paddingHorizontal: 11,
+		borderRadius: 999,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	modeSegmentActive: { backgroundColor: C.ink },
+	modeLabel: { color: C.muted, fontSize: 13.5, fontWeight: "600" },
+	modeLabelActive: { color: INK_ON_WHITE, fontWeight: "700" },
+	circleBubble: {
+		width: TAB_PILL_HEIGHT,
+		height: TAB_PILL_HEIGHT,
+		borderRadius: 999,
+		backgroundColor: C.sunken,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 12,
+		shadowOffset: { width: 0, height: 4 },
+	},
+	circleHit: { flex: 1, alignItems: "center", justifyContent: "center" },
+	leadDot: {
+		position: "absolute",
+		top: -2,
+		right: -3,
+		width: 9,
+		height: 9,
+		borderRadius: 5,
+		backgroundColor: C.ink,
+		borderWidth: 2,
+		borderColor: C.bg,
+	},
+	utilTrack: {
+		flexDirection: "row",
+		alignItems: "center",
+		height: TAB_PILL_HEIGHT,
+		backgroundColor: C.sunken,
+		borderRadius: 999,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		paddingHorizontal: 4,
+		gap: 2,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 12,
+		shadowOffset: { width: 0, height: 4 },
+	},
+	utilBtn: {
+		width: 34,
+		height: 34,
+		borderRadius: 17,
+		alignItems: "center",
+		justifyContent: "center",
 	},
 	controlText: { color: C.muted, fontSize: 12 },
 	selected: { color: C.ink, fontWeight: "700" },
-	spacer: { flex: 1 },
 	pagerWrap: { flex: 1 },
 	pager: { flex: 1 },
 	frame: { position: "absolute" },
@@ -544,7 +830,6 @@ const styles = StyleSheet.create({
 	sessions: { flexGrow: 0, maxHeight: 44, backgroundColor: C.surface },
 	sessionRow: { alignItems: "center" },
 	session: { minHeight: 44, paddingHorizontal: 12, justifyContent: "center" },
-	keysOff: { opacity: 0.4 },
 	terminalHit: { flex: 1 },
 	tileBody: { flex: 1, backgroundColor: "#000", alignItems: "center", justifyContent: "center" },
 	term: { flex: 1, alignSelf: "stretch", backgroundColor: "#000" },

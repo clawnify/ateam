@@ -586,8 +586,8 @@ function PairTray({
 	return (
 		<View style={styles.tray}>
 			<Text style={styles.trayText}>
-				Private to its paired devices. Type or scan a code from Pair a phone on your Mac (Settings,
-				Boxes). The box's installer prints one too, and so does `ateam pair` on the box.
+				Private to its paired devices. Type or scan a code from Settings &gt; Boxes &gt; Pair a
+				phone on your Mac, or run `ateam pair` on the box.
 			</Text>
 			<View style={styles.pairRow}>
 				<TextInput

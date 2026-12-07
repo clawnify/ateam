@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // Local-only SQLite schema (text-uuid PKs, epoch-ms timestamps, JSON columns).
 // Collapsed model: 1 task = 1 worktree = 1 branch. The project's main worktree
@@ -291,6 +291,10 @@ export const agentSessions = sqliteTable(
 		 * own id, and for every session that predates this column.
 		 */
 		agentSessionId: text("agent_session_id"),
+		/** Null uses the original terminal address until another conversation takes over this pane. */
+		peerRouteId: text("peer_route_id"),
+		/** OpenCode root that owns the original terminal address across TUI switches. */
+		peerInitialConversation: text("peer_initial_conversation"),
 		status: text("status").$type<AgentStatus>().notNull().default("idle"),
 		pid: integer("pid"),
 		cwd: text("cwd").notNull(),
@@ -301,7 +305,10 @@ export const agentSessions = sqliteTable(
 		exitReason: text("exit_reason").$type<SessionExitReason>(),
 		browserRoute: text("browser_route").$type<"unavailable" | "setup" | "own-unavailable" | "own" | "own-new" | "preferred-new">(),
 	},
-	(t) => [index("agent_sessions_task_idx").on(t.taskId)],
+	(t) => [
+		index("agent_sessions_task_idx").on(t.taskId),
+		uniqueIndex("agent_sessions_peer_route_idx").on(t.peerRouteId),
+	],
 );
 
 export const agentEvents = sqliteTable(

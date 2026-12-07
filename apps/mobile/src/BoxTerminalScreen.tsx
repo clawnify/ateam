@@ -4,7 +4,7 @@
 // until `exit` ends it.
 import type { AteamApi } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
-import { useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { NativeTerminal } from "./NativeTerminalScreen";
 import { StripBar } from "./TerminalStrip";
@@ -19,8 +19,11 @@ export function BoxTerminalScreen({
 	boxAtLatest,
 	run,
 	onRan,
+	backIcon,
+	reconnectStatus,
+	wakeError,
 }: {
-	api: AteamApi;
+	api: AteamApi | null;
 	onClose: () => void;
 	/** A box older than this app has no box terminal; updating it brings one. */
 	onUpdateBox: () => void;
@@ -31,6 +34,9 @@ export function BoxTerminalScreen({
 	/** A command to type into it once it's open (sign in to an agent), then forgotten. */
 	run?: string | null;
 	onRan?: () => void;
+	backIcon?: ReactNode;
+	reconnectStatus?: string | null;
+	wakeError?: string | null;
 }) {
 	const [tooOld, setTooOld] = useState(false);
 	// Read through refs, so `open` stays the same function and the terminal isn't
@@ -40,6 +46,7 @@ export function BoxTerminalScreen({
 	const ran = useRef(onRan);
 	ran.current = onRan;
 	const open = useCallback(async () => {
+		if (!api) return null;
 		try {
 			const { terminalId } = await api.pty.boxShell();
 			const command = pending.current;
@@ -68,7 +75,18 @@ export function BoxTerminalScreen({
 	);
 
 	if (!tooOld)
-		return <NativeTerminal api={api} open={open} strip={strip} onClose={onClose} autoFocus />;
+		return (
+			<NativeTerminal
+				api={api}
+				open={open}
+				strip={strip}
+				onClose={onClose}
+				autoFocus
+				backIcon={backIcon}
+				reconnectStatus={reconnectStatus}
+				wakeError={wakeError}
+			/>
+		);
 	return (
 		<View style={styles.root}>
 			{strip}

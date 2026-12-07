@@ -141,6 +141,12 @@ import {
 import { leadCall } from "./lead-call";
 import { addTailscaleBox, installBox } from "./lib/box-actions";
 import {
+	clampLoopsMaxHeight,
+	maxLoopsMaxHeight,
+	readLoopsMaxHeight,
+	saveLoopsMaxHeight,
+} from "./loops-height";
+import {
 	bestMcShape,
 	fixedMcShape,
 	MC_RESIZE_SETTLE_MS,
@@ -324,13 +330,6 @@ interface ComposeInput {
 }
 
 export function App() {
-	const [fullScreen, setFullScreen] = useState(() => window.ateamWindow.isFullScreen());
-	useEffect(() => {
-		const off = window.ateamWindow.onFullScreen(setFullScreen);
-		// A transition may have finished between the first render and subscribing.
-		setFullScreen(window.ateamWindow.isFullScreen());
-		return off;
-	}, []);
 	// Non-null in a detached window: this window is pinned to one project and
 	// hides the project switcher; null in the main multi-project dashboard.
 	const boundProjectId = useMemo(() => window.ateam.window.boundProjectId(), []);
@@ -518,6 +517,102 @@ export function App() {
 	const [mcJump, setMcJump] = useState<{ id: string; seq: number } | null>(null);
 	const [tasksCollapsed, setTasksCollapsed] = useState(false);
 	const [loopsCollapsed, setLoopsCollapsed] = useState(false);
+	// User-dragged max height for the sidebar's LOOPS section (null = auto 50/50
+	// split with Tasks). Ignored while Tasks is collapsed so Loops fills the
+	// sidebar freely.
+	const [loopsMaxHeight, setLoopsMaxHeight] = useState<number | null>(readLoopsMaxHeight);
+	const [loopsDragEdge, setLoopsDragEdge] = useState<"top" | "bottom" | null>(null);
+	const sideSectionsRef = useRef<HTMLDivElement>(null);
+	const loopsSectionRef = useRef<HTMLDivElement>(null);
+	const loopsDragCleanupRef = useRef<(() => void) | null>(null);
+	useEffect(() => () => loopsDragCleanupRef.current?.(), []);
+	const resetLoopsMaxHeight = () => {
+		loopsDragCleanupRef.current?.();
+		setLoopsMaxHeight(null);
+		saveLoopsMaxHeight(null);
+	};
+	const startLoopsResize = (e: ReactMouseEvent, edge: "top" | "bottom") => {
+		// Ignore non-primary clicks and the second click of a double-click reset.
+		if (e.button !== 0 || e.detail > 1) return;
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		e.preventDefault();
+		loopsDragCleanupRef.current?.();
+		const startY = e.clientY;
+		const startH = Math.round(loopsEl.getBoundingClientRect().height);
+		const before = loopsMaxHeight;
+		const dir = edge === "top" ? -1 : 1;
+		let moved = false;
+		let latest = startH;
+		const cleanup = () => {
+			window.removeEventListener("mousemove", onMove);
+			window.removeEventListener("mouseup", finish);
+			window.removeEventListener("blur", finish);
+			window.removeEventListener("keydown", onKeyDown);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			setLoopsDragEdge(null);
+			loopsDragCleanupRef.current = null;
+		};
+		const finish = () => {
+			cleanup();
+			if (moved) saveLoopsMaxHeight(latest);
+		};
+		const onMove = (ev: MouseEvent) => {
+			const dy = ev.clientY - startY;
+			if (!moved && Math.abs(dy) < 2) return;
+			if (!moved) {
+				moved = true;
+				setLoopsDragEdge(edge);
+				document.body.style.cursor = "row-resize";
+				document.body.style.userSelect = "none";
+			}
+			latest = clampLoopsMaxHeight(startH + dir * dy, sections.clientHeight);
+			setLoopsMaxHeight(latest);
+		};
+		const onKeyDown = (ev: KeyboardEvent) => {
+			if (ev.key !== "Escape") return;
+			cleanup();
+			if (moved) setLoopsMaxHeight(before);
+		};
+		loopsDragCleanupRef.current = cleanup;
+		window.addEventListener("mousemove", onMove);
+		window.addEventListener("mouseup", finish);
+		window.addEventListener("blur", finish);
+		window.addEventListener("keydown", onKeyDown);
+	};
+	const stepLoopsMaxHeight = (delta: number) => {
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		const current =
+			loopsMaxHeight === null
+				? Math.round(loopsEl.getBoundingClientRect().height)
+				: Math.min(loopsMaxHeight, maxLoopsMaxHeight(sections.clientHeight));
+		const next = clampLoopsMaxHeight(current + delta, sections.clientHeight);
+		setLoopsMaxHeight(next);
+		saveLoopsMaxHeight(next);
+	};
+	const onLoopsResizerKeyDown = (e: React.KeyboardEvent) => {
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			stepLoopsMaxHeight(16);
+		} else if (e.key === "ArrowDown") {
+			e.preventDefault();
+			stepLoopsMaxHeight(-16);
+		} else if (
+			e.key === "Home" ||
+			e.key === "Backspace" ||
+			e.key === "Delete" ||
+			e.key === "Enter"
+		) {
+			e.preventDefault();
+			resetLoopsMaxHeight();
+		}
+	};
+	const canResizeLoops = !tasksCollapsed && !loopsCollapsed;
+	const loopsCapped = canResizeLoops && loopsMaxHeight !== null;
 	// The open loop dialog: `editId: null` creates, an id edits that loop. Owned
 	// here, not by LoopsPanel, so the sidebar's "+" opens it over any view, the
 	// way the task composer opens.
@@ -2120,7 +2215,7 @@ export function App() {
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
 			<aside className={`sidebar ${rail ? "rail" : ""}`}>
-				<div className={`side-header${fullScreen && !rail ? " fullscreen" : ""}`}>
+				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
 					<div className="side-top">
@@ -2136,11 +2231,12 @@ export function App() {
 						)}
 						{!rail && <IconButton icon={PanelLeft} label="Collapse sidebar" onClick={toggleRail} />}
 					</div>
-					{/* The selector shares Settings' row in native full screen, and
-					    gets the full width below the traffic lights otherwise. A
+					{/* The selector always sits below the top strip (in native full screen
+					    too) so moving up to click it never triggers the macOS menu bar. A
 					    detached window names its pinned project instead. */}
 					{!rail && (
 						<div className="side-project">
+							<div className="side-project-label">Projects</div>
 							{boundProjectId ? (
 								<ProjectTitle
 									name={boundProject?.name ?? "…"}
@@ -2288,7 +2384,7 @@ export function App() {
 						})}
 					</TooltipProvider>
 				) : (
-					<>
+					<div className="side-sections" ref={sideSectionsRef}>
 						{/* TASKS accordion — active tasks of the selected project */}
 						<div className="side-section">
 							<div className="section-head tasks-head">
@@ -2434,7 +2530,29 @@ export function App() {
 						    task's terminal (or the Loops tab before its first run). It
 						    stacks right under Tasks like every other accordion, so a
 						    collapsed Tasks brings it straight up. */}
-						<div className="side-section">
+						<div
+							ref={loopsSectionRef}
+							className={`side-section loops-section${loopsCapped ? " loops-capped" : ""}${loopsDragEdge ? " loops-dragging" : ""}`}
+							style={
+								loopsCapped
+									? ({ "--loops-max-h": `${loopsMaxHeight}px` } as CSSProperties)
+									: undefined
+							}
+						>
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-top${loopsDragEdge === "top" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "top")}
+									onDoubleClick={resetLoopsMaxHeight}
+									onKeyDown={onLoopsResizerKeyDown}
+									role="separator"
+									tabIndex={0}
+									aria-orientation="horizontal"
+									aria-label="Resize Loops section"
+									aria-valuenow={loopsMaxHeight ?? undefined}
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 							<div className="section-head tasks-head">
 								<button
 									type="button"
@@ -2506,8 +2624,17 @@ export function App() {
 									)}
 								</div>
 							)}
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-bottom${loopsDragEdge === "bottom" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "bottom")}
+									onDoubleClick={resetLoopsMaxHeight}
+									aria-hidden="true"
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 						</div>
-					</>
+					</div>
 				)}
 			</aside>
 
