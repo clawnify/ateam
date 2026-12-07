@@ -261,8 +261,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		const isRpc = op === "rpc";
 		const isCallRelease =
 			isRpc && req?.method === LEAD_CH.callActive && Array.isArray(req.args) && req.args[0] === false;
-		const isReadOnlyRpc = isRpc && (req?.method === LEAD_CH.snapshot || req?.method === LEAD_CH.older);
-		const requireActive = isRpc && !isCallRelease && !isReadOnlyRpc;
+		const requireActive = isRpc && !isCallRelease;
 		if (!(await links.acceptsMainChat(id, key, isRpc, requireActive)))
 			throw new Error(
 				requireActive

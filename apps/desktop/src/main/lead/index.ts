@@ -750,20 +750,11 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	};
 	const handleMainRpc = async (alias: string, method: string, args: unknown[], caller?: string) => {
 		const isCallRelease = method === LEAD_CH.callActive && args[0] === false;
-		const isReadOnly = method === LEAD_CH.snapshot || method === LEAD_CH.older;
-		if (!isCallRelease && !isReadOnly) {
+		if (!isCallRelease) {
 			await refresh();
 			if (active !== "main") throw new Error("This Mac is not the active Lead.");
 		}
 		switch (method) {
-			case LEAD_CH.snapshot: {
-				const tail = (args[0] as { tail?: unknown } | undefined)?.tail;
-				return main.snapshot(typeof tail === "number" && tail >= 0 ? tail : undefined);
-			}
-			case LEAD_CH.older: {
-				const limit = typeof args[1] === "number" && args[1] > 0 ? Math.min(args[1], 500) : 100;
-				return main.older(str(args[0], "The item"), limit);
-			}
 			case LEAD_CH.send: {
 				const paths = Array.isArray(args[1]) ? args[1].map(String) : [];
 				return main.send(
@@ -795,8 +786,6 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				if (!PERMISSION_ANSWERS.has(answer)) throw new Error(`Unknown answer: ${answer}`);
 				return main.permission(str(args[0], "The request"), answer as LeadPermissionAnswer);
 			}
-			case LEAD_CH.setAuto:
-				return main.setAuto(args[0] === true);
 			case LEAD_CH.callActive:
 				setMainCallHolder(caller ? `relay:${alias}:${caller}` : `relay:${alias}`, args[0] === true);
 				return;

@@ -978,21 +978,23 @@ export function LeadScreen({
 							multiline
 							accessibilityLabel="Message the Lead"
 						/>
-						{/* The ⚡ a new task gets, for the Lead's own Claude: it applies at
-						   once, mid-turn included, and stays on for the next conversation. */}
-						<Pressable
-							onPress={() =>
-								snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
-							}
-							disabled={!snap}
-							hitSlop={6}
-							style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
-							accessibilityRole="switch"
-							accessibilityLabel="Auto mode"
-							accessibilityState={{ checked: snap?.auto === true }}
-						>
-							<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
-						</Pressable>
+						{!mainChat && (
+							/* The ⚡ a new task gets, for this machine's Chat preferences (machine-wide,
+							   not shown over a conversation-scoped main-chat relay). */
+							<Pressable
+								onPress={() =>
+									snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
+								}
+								disabled={!snap}
+								hitSlop={6}
+								style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
+								accessibilityRole="switch"
+								accessibilityLabel="Auto mode"
+								accessibilityState={{ checked: snap?.auto === true }}
+							>
+								<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
+							</Pressable>
+						)}
 						{busy ? (
 							<Pressable
 								style={styles.sendBtn}

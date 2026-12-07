@@ -2,11 +2,10 @@
 // gaining access to the chat, and never forwards that call to another box.
 import { LEAD_CH } from "./lead";
 
-/** Conversation-scoped actions allowed over the main-chat relay (excludes
- *  machine-wide Chat settings so a relay grant stays scoped to the conversation). */
+/** Conversation-scoped write/call actions allowed over the main-chat relay
+ *  (excludes machine-wide Chat settings/Auto and unbounded history reads, which
+ *  use the bounded `snapshot` / `older` operations). */
 export const LEAD_CHAT_RELAY_RPC = [
-	LEAD_CH.snapshot,
-	LEAD_CH.older,
 	LEAD_CH.send,
 	LEAD_CH.interrupt,
 	LEAD_CH.reset,
@@ -14,7 +13,6 @@ export const LEAD_CHAT_RELAY_RPC = [
 	LEAD_CH.react,
 	LEAD_CH.answer,
 	LEAD_CH.permission,
-	LEAD_CH.setAuto,
 	LEAD_CH.attachBytes,
 	LEAD_CH.proposal,
 	LEAD_CH.callActive,

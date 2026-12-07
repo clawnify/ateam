@@ -326,6 +326,7 @@ export function serveRpc(
 		guard?.live.remove(client);
 	};
 	const subscribed = new Set<RpcExtension>();
+	const subOff = new Map<RpcExtension, () => void>();
 	let confirmedMainPair: string | null = null;
 	const pendingMainPairs = new Map<string, number>();
 	const pairingCall = async (g: PairingGuard, method: string, args: unknown[]) => {
@@ -499,19 +500,19 @@ export function serveRpc(
 		// then the events after it).
 		if (!subscribed.has(ext) && !closed) {
 			subscribed.add(ext);
-			unsubscribe.push(
-				ext.subscribe((event, payload) => {
-					if (event === LEAD_ROLE.mainChatEvent) {
-						const id = (payload as { id?: unknown } | null)?.id;
-						if (
-							id !== confirmedMainPair &&
-							!(typeof id === "string" && (pendingMainPairs.get(id) ?? 0) > 0)
-						)
-							return;
-					}
-					transport.send({ t: "evt", event, payload });
-				}),
-			);
+			const off = ext.subscribe((event, payload) => {
+				if (event === LEAD_ROLE.mainChatEvent) {
+					const id = (payload as { id?: unknown } | null)?.id;
+					if (
+						id !== confirmedMainPair &&
+						!(typeof id === "string" && (pendingMainPairs.get(id) ?? 0) > 0)
+					)
+						return;
+				}
+				transport.send({ t: "evt", event, payload });
+			});
+			subOff.set(ext, off);
+			unsubscribe.push(off);
 		}
 		if (method === LEAD_ROLE.mainChat) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
@@ -521,9 +522,21 @@ export function serveRpc(
 				if (pairId) confirmedMainPair = pairId;
 				const req = args[1] as { op?: unknown; method?: unknown; args?: unknown } | null;
 				if (req?.op === "rpc" && req.method === LEAD_CH.callActive && Array.isArray(req.args)) {
-					if (req.args[0] === true && pairId) activeRelayCall = { ext, pairId };
-					else if (req.args[0] === false && activeRelayCall?.pairId === pairId)
+					if (req.args[0] === true && pairId) {
+						if (closed) {
+							void ext
+								.handle(
+									LEAD_ROLE.mainChat,
+									[pairId, { op: "rpc", method: LEAD_CH.callActive, args: [false] }],
+									client,
+								)
+								.catch(() => {});
+						} else {
+							activeRelayCall = { ext, pairId };
+						}
+					} else if (req.args[0] === false && activeRelayCall?.pairId === pairId) {
 						activeRelayCall = null;
+					}
 				}
 				return res;
 			} finally {
@@ -532,11 +545,26 @@ export function serveRpc(
 					if (left <= 0) pendingMainPairs.delete(pairId);
 					else pendingMainPairs.set(pairId, left);
 				}
+				if (confirmedMainPair === null && pendingMainPairs.size === 0) {
+					const off = subOff.get(ext);
+					if (off) {
+						subOff.delete(ext);
+						subscribed.delete(ext);
+						const idx = unsubscribe.indexOf(off);
+						if (idx >= 0) unsubscribe.splice(idx, 1);
+						off();
+					}
+				}
 			}
 		}
 		if (method === LEAD_CH.callActive) {
 			const res = await ext.handle(method, args, client);
-			activeCallExt = args[0] === true ? ext : null;
+			if (args[0] === true) {
+				if (closed) void ext.handle(LEAD_CH.callActive, [false], client).catch(() => {});
+				else activeCallExt = ext;
+			} else {
+				activeCallExt = null;
+			}
 			return res;
 		}
 		if (

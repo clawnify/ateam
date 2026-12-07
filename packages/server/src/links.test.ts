@@ -1353,13 +1353,12 @@ describe("the active Lead on paired machines", () => {
 			expect(phoneEvents).toEqual([{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } }]);
 			expect(bystanderEvents).toEqual([]);
 
-			// Machine-wide Chat settings are outside the main-chat conversation relay.
-			await expect(
-				client.call(LEAD_ROLE.mainChat, [
-					pair.id,
-					{ op: "rpc", method: LEAD_CH.updateSettings, args: [{ agent: "codex" }] },
-				]),
-			).rejects.toThrow("Unknown Lead method");
+			// Machine-wide Chat settings / Auto and unbounded RPC reads are outside the relay.
+			for (const blocked of [LEAD_CH.updateSettings, LEAD_CH.setAuto, LEAD_CH.snapshot]) {
+				await expect(
+					client.call(LEAD_ROLE.mainChat, [pair.id, { op: "rpc", method: blocked, args: [] }]),
+				).rejects.toThrow("Unknown Lead method");
+			}
 
 			// Handing control to fallback refuses relayed writes while still allowing callActive(false) cleanup and history reads.
 			await client.call(LEAD_ROLE.control, [pair.id, "fallback"]);
@@ -1385,9 +1384,9 @@ describe("the active Lead on paired machines", () => {
 				await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]),
 			).toMatchObject({ snapshot: { items: [{ text: "hello from phone" }] } });
 			expect(listeners.size).toBe(1);
-			// Closing the last viewer releases the upstream event subscription on main.
+			// Closing the real viewer releases the upstream subscription even while the
+			// rejected bystander client remains connected.
 			phone.close();
-			bystander.close();
 			for (let i = 0; i < 50 && listeners.size > 0; i++) await tick();
 			expect(listeners.size).toBe(0);
 		} finally {
