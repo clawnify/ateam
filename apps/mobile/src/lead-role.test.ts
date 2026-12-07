@@ -81,6 +81,7 @@ describe("the phone's shared Lead", () => {
 				LEAD_ROLE.mainChat,
 				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []] }],
 			],
+			[LEAD_ROLE.mainChat, [pair.id, { op: "unsubscribe" }]],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [] }]],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
 		]);

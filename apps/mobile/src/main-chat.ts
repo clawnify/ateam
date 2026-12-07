@@ -17,6 +17,7 @@ export function mainChatClient(rpc: RpcClient, id: string) {
 		withTimeout(rpc.call(LEAD_ROLE.mainChat, [id, payload]), timeoutMs, "the main Lead");
 	const read = (count: number) =>
 		request({ op: "snapshot", count }) as Promise<{ snapshot: LeadSnapshot }>;
+	let listeners = 0;
 	return leadClient({
 		async call(method, args = []) {
 			if (method === LEAD_CH.snapshot)
@@ -29,10 +30,24 @@ export function mainChatClient(rpc: RpcClient, id: string) {
 		},
 		on(event, fn) {
 			if (event !== LEAD_EVENT) return () => {};
-			return rpc.on(LEAD_ROLE.mainChatEvent, (payload) => {
+			listeners++;
+			const off = rpc.on(LEAD_ROLE.mainChatEvent, (payload) => {
 				const p = payload as { id?: unknown; event?: unknown } | null;
 				if (p?.id === id && p.event !== undefined) fn(p.event);
 			});
+			let done = false;
+			return () => {
+				if (done) return;
+				done = true;
+				off();
+				listeners = Math.max(0, listeners - 1);
+				if (listeners === 0) {
+					queueMicrotask(() => {
+						if (listeners === 0)
+							void rpc.call(LEAD_ROLE.mainChat, [id, { op: "unsubscribe" }]).catch(() => {});
+					});
+				}
+			};
 		},
 	});
 }

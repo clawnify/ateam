@@ -212,4 +212,74 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: false } });
 		expect(events).toHaveLength(1);
 	});
+
+	it("unsubscribes mainChatExtension when client sends mainChat unsubscribe", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let emitMain: ((event: string, payload: unknown) => void) | null = null;
+		let dropped = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: (send: (event: string, payload: unknown) => void) => {
+				emitMain = send;
+				return () => {
+					dropped++;
+				};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+		const events: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => events.push(p));
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot" }]);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: true } });
+		expect(events).toHaveLength(1);
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "unsubscribe" }]);
+		expect(dropped).toBe(1);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: false } });
+		expect(events).toHaveLength(1);
+	});
+
+	it("preserves a shared peerChatEvents subscription when one concurrent request fails after another succeeds", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let rejectFirst: ((err: Error) => void) | null = null;
+		let emitEvent: ((event: unknown) => void) | null = null;
+		let unsubCount = 0;
+		let callCount = 0;
+		serveRpc(engine, createDispatcher(engine), server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => {
+				callCount++;
+				if (callCount === 1) {
+					return await new Promise((_, reject) => {
+						rejectFirst = reject;
+					});
+				}
+				return { version: "v1", snapshot: { items: [], busy: false, more: false } };
+			},
+			peerChatEvents: async (_id, _key, emit) => {
+				emitEvent = emit;
+				return () => {
+					unsubCount++;
+				};
+			},
+		});
+		const rpc = createRpcClient(client);
+		const received: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => received.push(p));
+
+		const first = rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		await Promise.resolve();
+		await rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		rejectFirst!(new Error("transient failure"));
+		await expect(first).rejects.toThrow("transient failure");
+
+		expect(unsubCount).toBe(0);
+		emitEvent?.({ type: "busy", busy: true });
+		expect(received).toEqual([{ id: "pair-1", event: { type: "busy", busy: true } }]);
+	});
 });
