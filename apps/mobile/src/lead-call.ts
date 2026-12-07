@@ -69,24 +69,29 @@ export function setCallTarget(
 	name: string,
 	session?: string,
 	readOnly = false,
+	unreachable = false,
 ): void {
-	if (leadCall.state !== "off" && (box !== linked.box || readOnly)) {
-		// The Lead moved or remote control became read-only. The last client can
-		// still receive the best-effort hangup, and closing the mic is local.
+	if (leadCall.state !== "off" && (box !== linked.box || readOnly || unreachable)) {
+		// The Lead moved, remote control became read-only, or the relay became
+		// unreachable. The last client can still receive the best-effort hangup,
+		// and closing the mic is local.
 		target.lead = linked.lead;
 		leadCall.hangUp(
 			box !== linked.box
 				? "The Lead moved to another machine, so the call ended."
-				: "Remote control of the Lead ended, so the call ended.",
+				: readOnly
+					? "Remote control of the Lead ended, so the call ended."
+					: "Lost the connection to the Lead, so the call ended.",
 		);
 	}
-	target = { box, lead: readOnly ? null : lead, name };
+	const usable = readOnly || unreachable ? null : lead;
+	target = { box, lead: usable, name };
 	if (leadCall.state === "off") {
-		linked = { box, lead: readOnly ? null : lead, session };
+		linked = { box, lead: usable, session };
 		return;
 	}
-	if (lead && !readOnly && (lead !== linked.lead || (session && session !== linked.session))) {
-		linked = { box, lead, session };
+	if (usable && (usable !== linked.lead || (session && session !== linked.session))) {
+		linked = { box, lead: usable, session };
 		leadCall.relink();
 	}
 }

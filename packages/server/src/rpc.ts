@@ -298,12 +298,14 @@ export function serveRpc(
 					: { state: "needed" };
 
 	const peerChatSubs = new Map<string, () => void>();
+	const peerChatSubGen = new Map<string, number>();
 	const dispose = () => {
 		closed = true;
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
 		for (const u of peerChatSubs.values()) u();
 		peerChatSubs.clear();
+		peerChatSubGen.clear();
 		dispatcher.release(client);
 		guard?.live.remove(client);
 	};
@@ -410,6 +412,7 @@ export function serveRpc(
 			const op = (args[2] as { op?: unknown } | null)?.op;
 			if (op === "unsubscribe") {
 				if (pairId) {
+					peerChatSubGen.set(pairId, (peerChatSubGen.get(pairId) ?? 0) + 1);
 					peerChatSubs.get(pairId)?.();
 					peerChatSubs.delete(pairId);
 				}
@@ -422,8 +425,10 @@ export function serveRpc(
 				op !== "probe" &&
 				!peerChatSubs.has(pairId)
 			) {
+				const gen = (peerChatSubGen.get(pairId) ?? 0) + 1;
+				peerChatSubGen.set(pairId, gen);
 				const off = await opts.peerChatEvents(args[0], args[1], (event) => {
-					if (!closed)
+					if (!closed && peerChatSubGen.get(pairId) === gen)
 						transport.send({
 							t: "evt",
 							event: LEAD_ROLE.mainChatEvent,
@@ -431,7 +436,7 @@ export function serveRpc(
 						});
 				});
 				if (off) {
-					if (closed) off();
+					if (closed || peerChatSubGen.get(pairId) !== gen) off();
 					else {
 						peerChatSubs.get(pairId)?.();
 						peerChatSubs.set(pairId, off);

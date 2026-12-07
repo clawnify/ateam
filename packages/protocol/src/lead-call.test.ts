@@ -636,3 +636,45 @@ test("a hand-off cancels the voice's own acknowledgement; the call acknowledges 
 	expect(out.slice(3).map((e) => e[0])).toEqual(["session.thinking.append"]);
 	stop();
 });
+
+test("a temporarily missing Lead target does not throw synchronously from tick, relink, or hangUp", async () => {
+	let connected = false;
+	const closed: string[] = [];
+	const media: CallMedia = {
+		openMic: async () => ({ getAudioTracks: () => [], getTracks: () => [] }),
+		newPeer: () => {
+			throw new Error("no network in tests");
+		},
+		meter: () => ({ level: () => 0, stop: () => {} }),
+		chime: () => {},
+		close: () => closed.push("closed"),
+	};
+	const call = new LeadCall(() => {
+		if (!connected) throw new Error("Ateam Go lost its connection to the box.");
+		return {
+			onEvent: () => () => {},
+			callActive: async () => {},
+			snapshot: async () => ({ items: [], busy: false, more: false }),
+			send: async () => {},
+			callJudge: async () => null,
+			callNudge: async () => null,
+			permission: async () => {},
+			answer: async () => {},
+		} as unknown as AteamLead;
+	}, media);
+	// biome-ignore lint/suspicious/noExplicitAny: driving private state to simulate mid-call disconnect.
+	const c = call as any;
+	c.view.state = "live";
+	c.beatAt = 0;
+	c.engagedAt = Date.now();
+	expect(() => c.tick()).not.toThrow();
+	expect(() => call.relink()).not.toThrow();
+	expect(() => c.toLead(null, "hello")).not.toThrow();
+	await expect(
+		c.nudge({ kind: "agent", id: "a1", task, text: "Done.", at: 1 }),
+	).resolves.toBeUndefined();
+	expect(() => call.hangUp("Lost the connection to the Lead, so the call ended.")).not.toThrow();
+	expect(call.state).toBe("off");
+	expect(closed).toEqual(["closed"]);
+	connected = true;
+});

@@ -255,13 +255,41 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	});
 	const shared = sharedMainChat();
 	lead.subscribe(() => shared.changed());
+	const peerCallSeq = new Map<string, number>();
+	const nextPeerCallSeq = (holder: string) => {
+		const seq = (peerCallSeq.get(holder) ?? 0) + 1;
+		peerCallSeq.delete(holder);
+		peerCallSeq.set(holder, seq);
+		if (peerCallSeq.size > 500) {
+			const oldest = peerCallSeq.keys().next().value;
+			if (oldest !== undefined) peerCallSeq.delete(oldest);
+		}
+		return seq;
+	};
 	peerChat = async (id, key, request) => {
-		const req = request as { op?: unknown; method?: unknown; args?: unknown } | null;
+		const req = request as {
+			op?: unknown;
+			method?: unknown;
+			args?: unknown;
+			caller?: unknown;
+		} | null;
 		const op = req?.op;
 		const isRpc = op === "rpc";
-		const isCallRelease =
-			isRpc && req?.method === LEAD_CH.callActive && Array.isArray(req.args) && req.args[0] === false;
+		const isCall = isRpc && req?.method === LEAD_CH.callActive;
+		const isCallRelease = isCall && Array.isArray(req.args) && req.args[0] === false;
 		const requireActive = isRpc && !isCallRelease;
+		let callHolder: string | null = null;
+		let callSeq: number | undefined;
+		if (isCall && links.matchesMainChatGrant(id, key, true)) {
+			const lease =
+				Array.isArray(req.args) && typeof req.args[1] === "string" && req.args[1].trim()
+					? req.args[1].trim().slice(0, 128)
+					: null;
+			const caller =
+				typeof req.caller === "string" && req.caller.trim() ? req.caller.slice(0, 128) : undefined;
+			callHolder = lease ? `call:${lease}` : caller ? `relay:${caller}` : "relay";
+			callSeq = nextPeerCallSeq(callHolder);
+		}
 		if (!(await links.acceptsMainChat(id, key, isRpc, requireActive)))
 			throw new Error(
 				requireActive
@@ -270,6 +298,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						? "This fallback does not have remote control access to the main chat."
 						: "This fallback does not have access to the main chat.",
 			);
+		if (callHolder && peerCallSeq.get(callHolder) !== callSeq) return;
 		const canControl = isRpc || (op === "probe" && (await links.acceptsMainChat(id, key, true)));
 		return shared.handle(
 			{

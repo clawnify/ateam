@@ -410,8 +410,22 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 	const callTargets = new Map<number, { box: string | null; end: () => Promise<unknown> | void }>();
 	// Track active voice-call holds on the Mac's main Lead per caller (desktop
 	// windows and relayed fallback) so one caller hanging up never drops another's guard.
+	// Per-holder sequence numbers are assigned synchronously on arrival so an older
+	// heartbeat waiting on refresh() cannot reinstate a holder after a release arrives.
 	const mainCallHolders = new Map<string, number>();
-	const setMainCallHolder = (holder: string, on: boolean) => {
+	const mainCallSeq = new Map<string, number>();
+	const nextMainCallSeq = (holder: string) => {
+		const seq = (mainCallSeq.get(holder) ?? 0) + 1;
+		mainCallSeq.delete(holder);
+		mainCallSeq.set(holder, seq);
+		if (mainCallSeq.size > 500) {
+			const oldest = mainCallSeq.keys().next().value;
+			if (oldest !== undefined) mainCallSeq.delete(oldest);
+		}
+		return seq;
+	};
+	const setMainCallHolder = (holder: string, on: boolean, seq?: number) => {
+		if (seq !== undefined && mainCallSeq.get(holder) !== seq) return;
 		const now = Date.now();
 		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
 		if (on) mainCallHolders.set(holder, now + 90_000);
@@ -508,15 +522,17 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const window = e.sender.id;
 		const lease =
 			typeof leaseArg === "string" && leaseArg.trim() ? leaseArg.trim().slice(0, 128) : undefined;
+		const holder = lease ? `call:${lease}` : `window:${window}`;
+		const seq = nextMainCallSeq(holder);
 		if (!on) {
 			const call = callTargets.get(window);
 			callTargets.delete(window);
 			return call?.end();
 		}
 		const target = await lead(e);
+		if (mainCallSeq.get(holder) !== seq) return;
 		const isMainLocal = !deps.projectOf(e.sender) && target !== remote;
 		const rpc = remote === target && remote ? deps.boxes.boxLink(remote.box)?.rpc : null;
-		const holder = lease ? `call:${lease}` : `window:${window}`;
 		callTargets.set(window, {
 			box: target === remote ? (remote?.box ?? null) : null,
 			end: rpc
@@ -526,7 +542,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					: () => target.setCall(false),
 		});
 		if (isMainLocal) {
-			setMainCallHolder(holder, true);
+			setMainCallHolder(holder, true, seq);
 			return;
 		}
 		if (rpc && lease) return rpc.call(LEAD_CH.callActive, [true, lease]);
@@ -752,7 +768,16 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		return v;
 	};
 	const handleMainRpc = async (alias: string, method: string, args: unknown[], caller?: string) => {
-		const isCallRelease = method === LEAD_CH.callActive && args[0] === false;
+		const isCall = method === LEAD_CH.callActive;
+		const isCallRelease = isCall && args[0] === false;
+		const callHolder = isCall
+			? (() => {
+					const lease =
+						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
+					return lease ? `call:${lease}` : caller ? `relay:${alias}:${caller}` : `relay:${alias}`;
+				})()
+			: null;
+		const callSeq = callHolder ? nextMainCallSeq(callHolder) : undefined;
 		if (!isCallRelease) {
 			await refresh();
 			if (active !== "main") throw new Error("This Mac is not the active Lead.");
@@ -789,17 +814,9 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				if (!PERMISSION_ANSWERS.has(answer)) throw new Error(`Unknown answer: ${answer}`);
 				return main.permission(str(args[0], "The request"), answer as LeadPermissionAnswer);
 			}
-			case LEAD_CH.callActive: {
-				const lease =
-					typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
-				const holder = lease
-					? `call:${lease}`
-					: caller
-						? `relay:${alias}:${caller}`
-						: `relay:${alias}`;
-				setMainCallHolder(holder, args[0] === true);
+			case LEAD_CH.callActive:
+				setMainCallHolder(callHolder!, args[0] === true, callSeq);
 				return;
-			}
 			case LEAD_CH.callStart:
 				return startCall(
 					str(args[0], "The connection offer"),

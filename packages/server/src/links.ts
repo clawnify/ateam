@@ -434,21 +434,26 @@ export class BoxLinks implements PeerRelay {
 	 *  Checks both the local grant AND that the fallback link still reports the
 	 *  matching pair with sharing/control enabled (so removing the pair stops
 	 *  streaming immediately even if grantRelay(null) was skipped). */
+	matchesMainChatGrant(id: unknown, key: unknown, control = false): boolean {
+		const grant = this.mainGrant;
+		return (
+			!!grant &&
+			grant.pairId === id &&
+			grant.key === key &&
+			(!control || grant.allowControl === true)
+		);
+	}
+
 	hasMainChatGrant(id: unknown, key: unknown, control = false): boolean {
-		if (
-			!this.mainGrant ||
-			this.mainGrant.pairId !== id ||
-			this.mainGrant.key !== key ||
-			(control && this.mainGrant.allowControl !== true)
-		)
-			return false;
+		if (!this.matchesMainChatGrant(id, key, control)) return false;
 		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
 		if (sources.length !== 1) return false;
 		const source = sources[0];
 		if (!source?.rpc || source.authorityConfirmed !== true) return false;
 		const pair = source.stored.leadPair;
+		if (!pair) return false;
 		return (
-			pair?.id === id &&
+			pair.id === id &&
 			pair.shareHistory === true &&
 			(!control || pair.allowControl === true) &&
 			!pair.mac &&
@@ -465,12 +470,12 @@ export class BoxLinks implements PeerRelay {
 		requireActive = false,
 	): Promise<boolean> {
 		const grant = this.mainGrant;
-		if (!grant || grant.pairId !== id || grant.key !== key) return false;
-		if (control && grant.allowControl !== true) return false;
+		if (!this.matchesMainChatGrant(id, key, control)) return false;
 		const role = await this.leadStatus();
+		if (!role) return false;
 		return (
 			grant === this.mainGrant &&
-			role?.pair.id === id &&
+			role.pair.id === id &&
 			role.pair.shareHistory === true &&
 			(!control || role.pair.allowControl === true) &&
 			(requireActive ? role.active === "main" : !!role.active) &&

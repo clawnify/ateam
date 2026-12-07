@@ -1,7 +1,13 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "bun:test";
 import { type AteamDb, repo } from "@ateam/db";
-import { CH, type ClientFrame, createRpcClient, type ServerFrame } from "@ateam/protocol";
+import {
+	CH,
+	type ClientFrame,
+	createRpcClient,
+	LEAD_ROLE,
+	type ServerFrame,
+} from "@ateam/protocol";
 import { createTestDb } from "../../db/test/helpers/test-db";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
@@ -131,5 +137,45 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		dispose(); // client disconnected — subscriptions freed
 		engine.sendTaskUpdated(task.id);
 		expect(events).toEqual([]);
+	});
+
+	it("cancels a pending peerChatEvents subscription when unsubscribe arrives before auth resolves", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let resolveAuth: ((off: () => void) => void) | null = null;
+		let emitEvent: ((event: unknown) => void) | null = null;
+		let unsubCount = 0;
+		serveRpc(engine, createDispatcher(engine), server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			peerChatEvents: async (_id, _key, emit) => {
+				emitEvent = emit;
+				return await new Promise<() => void>((resolve) => {
+					resolveAuth = resolve;
+				});
+			},
+		});
+		const rpc = createRpcClient(client);
+		const received: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => received.push(p));
+
+		// First snapshot starts awaiting peerChatEvents authorization.
+		const snap = rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		await Promise.resolve();
+		expect(resolveAuth).not.toBeNull();
+
+		// Unsubscribe arrives before peerChatEvents finishes resolving.
+		await rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "unsubscribe" }]);
+
+		// Authorization now resolves: the returned listener must be cleaned up immediately.
+		resolveAuth!(() => {
+			unsubCount++;
+		});
+		await snap;
+		expect(unsubCount).toBe(1);
+
+		// Any subsequent emission must not be forwarded to the fallback link.
+		emitEvent?.({ type: "busy", busy: true });
+		expect(received).toEqual([]);
 	});
 });

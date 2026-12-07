@@ -3587,8 +3587,9 @@ export default function App() {
 				callName,
 				shared?.relaySession,
 				shared?.readOnly === true,
+				shared != null && !shared.key,
 			),
-		[chatKey, shared?.readOnly, leadClient, callName, shared?.relaySession],
+		[chatKey, shared, leadClient, callName],
 	);
 	useEffect(() => leadCall.answerWith(answerTaskQuestion), [answerTaskQuestion]);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
