@@ -1172,6 +1172,7 @@ export class BoxLinks implements PeerRelay {
 		if (l.quiet !== rpc) return;
 		l.quiet = null;
 		l.rpc = rpc;
+		l.connectedId = randomUUID();
 		l.state = "connected";
 		l.reason = undefined;
 		this.log(`[ateam] ${l.stored.name} answers again`);

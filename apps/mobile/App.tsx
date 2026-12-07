@@ -3545,13 +3545,36 @@ export default function App() {
 	useEffect(() => {
 		if (leadOnScreen) setAsked(null);
 	}, [leadOnScreen]);
+	const answerTaskQuestion = useCallback(
+		async (input: { taskId: string; questionId: string; answer: string | string[] | null }) => {
+			if (!leadClient) return;
+			if (!mainChat) {
+				await leadClient.answer(input);
+				return;
+			}
+			// Prefer mainChat.answer so the main Lead records the Q&A and follows the task.
+			// Fall back to the owning box directly if a box-hosted main refuses cross-box answers.
+			try {
+				await mainChat.answer(input);
+			} catch (err) {
+				const owner = fleet.ownerOf(input.taskId);
+				if (owner && link.conn(owner)) {
+					await board.tasks.answerQuestion({ ...input, via: "lead" });
+					return;
+				}
+				throw err;
+			}
+		},
+		[leadClient, mainChat, fleet, link, board],
+	);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
 	useEffect(
-		() => setCallTarget(chatKey, shared?.readOnly ? null : leadClient, callName),
-		[chatKey, shared?.readOnly, leadClient, callName],
+		() => setCallTarget(chatKey, shared?.readOnly ? null : leadClient, callName, shared?.relaySession),
+		[chatKey, shared?.readOnly, leadClient, callName, shared?.relaySession],
 	);
+	useEffect(() => leadCall.answerWith(answerTaskQuestion), [answerTaskQuestion]);
 	useEffect(() => leadCall.setTasks(tasks), [tasks]);
 	const anyLive = Object.values(links).some((l) => l.state === "live");
 	// Green only while every box that should be up is: one offline behind a green
@@ -4120,13 +4143,7 @@ export default function App() {
 							: undefined
 					}
 					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
-					onAnswerQuestion={
-						mainChat
-							? async (input) => {
-									await board.tasks.answerQuestion({ ...input, via: "lead" });
-								}
-							: undefined
-					}
+					onAnswerQuestion={mainChat ? answerTaskQuestion : undefined}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
 						const ownerKey = relayId ? fleet.ownerOf(item.projectId) : leadKey;

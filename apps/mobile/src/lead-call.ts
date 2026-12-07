@@ -21,8 +21,11 @@ let target: { box: string | null; lead: CallLead | null; name: string } = {
 	lead: null,
 	name: "Lead",
 };
-/** The box and connection the call started on, or last relinked to. */
-let linked: { box: string | null; lead: CallLead | null } = { box: null, lead: null };
+/** The box, connection, and upstream relay session the call started on, or last relinked to. */
+let linked: { box: string | null; lead: CallLead | null; session?: string } = {
+	box: null,
+	lead: null,
+};
 
 const media: CallMedia = {
 	async openMic() {
@@ -60,7 +63,12 @@ export const leadCall = new LeadCall(() => {
 
 /** The app's Lead as it changes. A reconnect mid-call is listened on; the
  *  Lead moving to another box ends the call, which was with the first one. */
-export function setCallTarget(box: string | null, lead: CallLead | null, name: string): void {
+export function setCallTarget(
+	box: string | null,
+	lead: CallLead | null,
+	name: string,
+	session?: string,
+): void {
 	if (leadCall.state !== "off" && box !== linked.box) {
 		// The old connection may have just dropped. Its last client can still
 		// receive the best-effort hangup, and closing the microphone is local.
@@ -69,11 +77,11 @@ export function setCallTarget(box: string | null, lead: CallLead | null, name: s
 	}
 	target = { box, lead, name };
 	if (leadCall.state === "off") {
-		linked = { box, lead };
+		linked = { box, lead, session };
 		return;
 	}
-	if (lead && lead !== linked.lead) {
-		linked = { box, lead };
+	if (lead && (lead !== linked.lead || (session && session !== linked.session))) {
+		linked = { box, lead, session };
 		leadCall.relink();
 	}
 }
