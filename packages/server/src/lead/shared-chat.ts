@@ -36,6 +36,8 @@ export function sharedMainChat() {
 			switch (request?.op) {
 				case "version":
 					return [boot, revision].join("/");
+				case "probe":
+					return { version: [boot, revision].join("/"), control: typeof chat.rpc === "function" };
 				case "snapshot": {
 					const version = [boot, revision, count].join("/");
 					return {

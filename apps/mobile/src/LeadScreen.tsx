@@ -548,6 +548,7 @@ export function LeadScreen({
 	onUpdateBox,
 	updating,
 	onStartProposal,
+	onAnswerQuestion,
 	callKeyMissing,
 	onAddCallKey,
 }: {
@@ -572,6 +573,7 @@ export function LeadScreen({
 	updating: boolean;
 	/** "Start it" on a proposal card: the app opens its sheet or form. */
 	onStartProposal?: (item: Extract<LeadItem, { kind: "proposal" }>) => void;
+	onAnswerQuestion?: LeadClient["answer"];
 	/** Whether the box has no OpenAI key for calls, and its AI keys page (CallButton). */
 	callKeyMissing?: () => Promise<boolean>;
 	onAddCallKey?: () => void;
@@ -935,7 +937,7 @@ export function LeadScreen({
 			)}
 
 			{!readOnly && asking.length > 0 && (
-				<Waiting tasks={asking} ctx={ctx} onAnswer={lead.answer} />
+				<Waiting tasks={asking} ctx={ctx} onAnswer={onAnswerQuestion ?? lead.answer} />
 			)}
 
 			{!readOnly && (

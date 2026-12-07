@@ -165,6 +165,7 @@ export class BoxLinks implements PeerRelay {
 		pair: LeadPair;
 		at: number;
 		version: string | null;
+		control: boolean;
 		pending?: Promise<void>;
 	};
 	private mainProbe?: ReturnType<typeof setInterval>;
@@ -247,21 +248,34 @@ export class BoxLinks implements PeerRelay {
 		if (!pair.shareHistory || !rpc || !main.supportsMainChat || (!pair.mac && !this.relayKey))
 			return this.authority();
 		if (this.historyProbe?.rpc !== rpc || this.historyProbe.pair !== pair)
-			this.historyProbe = { rpc, pair, at: 0, version: null };
+			this.historyProbe = { rpc, pair, at: 0, version: null, control: false };
 		const probe = this.historyProbe;
 		if (!probe.pending && Date.now() - probe.at >= 1000) {
 			probe.at = Date.now();
+			const checkControl = main.supportsMainChatControl === true;
 			probe.pending = withTimeout(
-				rpc.call(LEAD_ROLE.peerChat, [pair.id, this.relayKey, { op: "version" }]),
+				rpc.call(LEAD_ROLE.peerChat, [
+					pair.id,
+					this.relayKey,
+					{ op: checkControl ? "probe" : "version" },
+				]),
 				this.callTimeoutMs,
 				"main history",
 			)
 				.then(
 					(value) => {
-						probe.version = typeof value === "string" ? value : null;
+						if (checkControl && value && typeof value === "object") {
+							const v = value as { version?: unknown; control?: unknown };
+							probe.version = typeof v.version === "string" ? v.version : null;
+							probe.control = v.control === true;
+						} else {
+							probe.version = typeof value === "string" ? value : null;
+							probe.control = false;
+						}
 					},
 					() => {
 						probe.version = null;
+						probe.control = false;
 					},
 				)
 				.finally(() => {
@@ -270,13 +284,14 @@ export class BoxLinks implements PeerRelay {
 		}
 		// An unavailable history service must never make a healthy authority
 		// look disconnected. The shared probe can finish after this reply.
-		if (probe.pending && !probe.version)
+		if (probe.pending && (!probe.version || (pair.allowControl === true && !probe.control)))
 			await withTimeout(probe.pending, 150, "main history").catch(() => {});
 		const role = this.authority();
 		const canControl =
 			role?.active === "main" &&
 			pair.allowControl === true &&
-			main.supportsMainChatControl === true;
+			main.supportsMainChatControl === true &&
+			probe.control === true;
 		return role && this.pair === pair && main.rpc === rpc && probe.version
 			? {
 					...role,
@@ -481,11 +496,13 @@ export class BoxLinks implements PeerRelay {
 
 	private async handleMainChat(id: unknown, arg: unknown): Promise<unknown> {
 		const pair = this.requirePair(id);
-		const req = arg as { op?: unknown; method?: unknown } | null;
+		const req = arg as { op?: unknown; method?: unknown; args?: unknown } | null;
 		const op = req?.op;
 		if (op === "rpc") {
 			if (!pair.allowControl) throw new Error("Main history is read-only.");
-			if (this.authority()?.active !== "main")
+			const isCallRelease =
+				req?.method === LEAD_CH.callActive && Array.isArray(req.args) && req.args[0] === false;
+			if (!isCallRelease && this.authority()?.active !== "main")
 				throw new Error(
 					`The Lead is now on ${pair.fallback}. Return control to ${pair.main} to send.`,
 				);

@@ -404,7 +404,14 @@ export function serveRpc(
 		if (!admitted) throw new Error(NEEDS_PAIRING);
 		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
-			if (opts.peerChatEvents && pairId && !peerChatSubs.has(pairId)) {
+			const op = (args[2] as { op?: unknown } | null)?.op;
+			if (
+				opts.peerChatEvents &&
+				pairId &&
+				op !== "version" &&
+				op !== "probe" &&
+				!peerChatSubs.has(pairId)
+			) {
 				const off = await opts.peerChatEvents(args[0], args[1], (event) => {
 					if (!closed)
 						transport.send({

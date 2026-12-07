@@ -1096,6 +1096,7 @@ function Shell({
 	onAddCallKey,
 	updatingLeadBox,
 	onStartProposal,
+	onAnswerQuestion,
 }: {
 	sidebarCollapsed: boolean;
 	onToggleSidebar: () => void;
@@ -1196,6 +1197,7 @@ function Shell({
 	updatingLeadBox: boolean;
 	/** "Start it" on one of the Lead's proposals. */
 	onStartProposal: (item: ProposalItem) => void;
+	onAnswerQuestion?: LeadClient["answer"];
 }) {
 	const { width } = useWindowDimensions();
 	const wide = width >= SIDEBAR_MIN_WINDOW;
@@ -1804,6 +1806,7 @@ function Shell({
 									onUpdateBox={onUpdateLeadBox}
 									updating={updatingLeadBox}
 									onStartProposal={onStartProposal}
+									onAnswerQuestion={onAnswerQuestion}
 									callKeyMissing={callKeyMissing}
 									onAddCallKey={onAddCallKey}
 								/>
@@ -4117,6 +4120,13 @@ export default function App() {
 							: undefined
 					}
 					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onAnswerQuestion={
+						mainChat
+							? async (input) => {
+									await board.tasks.answerQuestion({ ...input, via: "lead" });
+								}
+							: undefined
+					}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
 						const ownerKey = relayId ? fleet.ownerOf(item.projectId) : leadKey;

@@ -1233,6 +1233,8 @@ describe("the active Lead on paired machines", () => {
 		const mac = fakeBox([]);
 		const shared = sharedMainChat();
 		const texts: string[] = [];
+		const calls: boolean[] = [];
+		let mainAllowsControl = false;
 		const listeners = new Set<(event: unknown) => void>();
 		const emitMain = (event: unknown) => {
 			shared.changed();
@@ -1251,15 +1253,21 @@ describe("the active Lead on paired machines", () => {
 							items: texts.map((text, i) => ({ kind: "user", id: String(i), text, at: i })),
 						}),
 						older: () => ({ items: [], more: false }),
-						rpc: (method, args) => {
-							if (method === LEAD_CH.send) {
-								const text = String(args[0] ?? "");
-								texts.push(text);
-								emitMain({ type: "delta", text: `reply:${text}` });
-								return;
-							}
-							throw new Error(`Unexpected method ${method}`);
-						},
+						...(mainAllowsControl && {
+							rpc: (method, args) => {
+								if (method === LEAD_CH.send) {
+									const text = String(args[0] ?? "");
+									texts.push(text);
+									emitMain({ type: "delta", text: `reply:${text}` });
+									return;
+								}
+								if (method === LEAD_CH.callActive) {
+									calls.push(args[0] === true);
+									return;
+								}
+								throw new Error(`Unexpected method ${method}`);
+							},
+						}),
 					},
 					request,
 				);
@@ -1292,8 +1300,15 @@ describe("the active Lead on paired machines", () => {
 				]),
 			).rejects.toThrow("read-only");
 
-			// Granting allowControl enables relayControl + relaySession and live event streaming.
+			// Granting allowControl on fallback alone still stays read-only until main's probe confirms control.
 			await rpc.call(LEAD_ROLE.configure, [pair, pair.id]);
+			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");
+			// Status probes must not start an upstream transcript stream before any client opens mainChat.
+			expect(listeners.size).toBe(0);
+
+			// Once main confirms control, the next probe advertises relayControl + relaySession.
+			mainAllowsControl = true;
+			await Bun.sleep(1010);
 			const grantedStatus = (await client.call(LEAD_ROLE.status)) as {
 				relayControl?: boolean;
 				relaySession?: string;
@@ -1305,6 +1320,7 @@ describe("the active Lead on paired machines", () => {
 				active: "main",
 			});
 			expect(typeof grantedStatus.relaySession).toBe("string");
+			expect(listeners.size).toBe(0);
 			// Bystander checks status only, never calls LEAD_ROLE.mainChat.
 			expect(await quietClient.call(LEAD_ROLE.status)).toMatchObject({ relayControl: true });
 
@@ -1329,7 +1345,7 @@ describe("the active Lead on paired machines", () => {
 			expect(phoneEvents).toEqual([{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } }]);
 			expect(bystanderEvents).toEqual([]);
 
-			// Handing control to fallback refuses relayed RPC writes while keeping history readable.
+			// Handing control to fallback refuses relayed writes while still allowing callActive(false) cleanup and history reads.
 			await client.call(LEAD_ROLE.control, [pair.id, "fallback"]);
 			expect(await client.call(LEAD_ROLE.status)).not.toHaveProperty("relayControl");
 			await expect(
@@ -1338,6 +1354,17 @@ describe("the active Lead on paired machines", () => {
 					{ op: "rpc", method: LEAD_CH.send, args: ["blocked"] },
 				]),
 			).rejects.toThrow("Return control to laptop");
+			await expect(
+				client.call(LEAD_ROLE.mainChat, [
+					pair.id,
+					{ op: "rpc", method: LEAD_CH.callActive, args: [true] },
+				]),
+			).rejects.toThrow("Return control to laptop");
+			await client.call(LEAD_ROLE.mainChat, [
+				pair.id,
+				{ op: "rpc", method: LEAD_CH.callActive, args: [false] },
+			]);
+			expect(calls).toEqual([false]);
 			expect(
 				await client.call(LEAD_ROLE.mainChat, [pair.id, { op: "snapshot", count: 20 }]),
 			).toMatchObject({ snapshot: { items: [{ text: "hello from phone" }] } });
