@@ -1,5 +1,9 @@
 import type { PinEdit } from "../../shared/task-pins";
-import { MacBrowserRequests, useMacBrowserSessions } from "./components/MacBrowserRequests";
+import {
+	BrowserSessionChoice,
+	MacBrowserRequests,
+	useMacBrowserSessions,
+} from "./components/MacBrowserRequests";
 import type {
 	AgentDTO,
 	ConnectionDTO,
@@ -136,6 +140,12 @@ import {
 } from "./get-started";
 import { leadCall } from "./lead-call";
 import { addTailscaleBox, installBox } from "./lib/box-actions";
+import {
+	clampLoopsMaxHeight,
+	maxLoopsMaxHeight,
+	readLoopsMaxHeight,
+	saveLoopsMaxHeight,
+} from "./loops-height";
 import {
 	bestMcShape,
 	fixedMcShape,
@@ -320,13 +330,6 @@ interface ComposeInput {
 }
 
 export function App() {
-	const [fullScreen, setFullScreen] = useState(() => window.ateamWindow.isFullScreen());
-	useEffect(() => {
-		const off = window.ateamWindow.onFullScreen(setFullScreen);
-		// A transition may have finished between the first render and subscribing.
-		setFullScreen(window.ateamWindow.isFullScreen());
-		return off;
-	}, []);
 	// Non-null in a detached window: this window is pinned to one project and
 	// hides the project switcher; null in the main multi-project dashboard.
 	const boundProjectId = useMemo(() => window.ateam.window.boundProjectId(), []);
@@ -514,6 +517,102 @@ export function App() {
 	const [mcJump, setMcJump] = useState<{ id: string; seq: number } | null>(null);
 	const [tasksCollapsed, setTasksCollapsed] = useState(false);
 	const [loopsCollapsed, setLoopsCollapsed] = useState(false);
+	// User-dragged max height for the sidebar's LOOPS section (null = auto 50/50
+	// split with Tasks). Ignored while Tasks is collapsed so Loops fills the
+	// sidebar freely.
+	const [loopsMaxHeight, setLoopsMaxHeight] = useState<number | null>(readLoopsMaxHeight);
+	const [loopsDragEdge, setLoopsDragEdge] = useState<"top" | "bottom" | null>(null);
+	const sideSectionsRef = useRef<HTMLDivElement>(null);
+	const loopsSectionRef = useRef<HTMLDivElement>(null);
+	const loopsDragCleanupRef = useRef<(() => void) | null>(null);
+	useEffect(() => () => loopsDragCleanupRef.current?.(), []);
+	const resetLoopsMaxHeight = () => {
+		loopsDragCleanupRef.current?.();
+		setLoopsMaxHeight(null);
+		saveLoopsMaxHeight(null);
+	};
+	const startLoopsResize = (e: ReactMouseEvent, edge: "top" | "bottom") => {
+		// Ignore non-primary clicks and the second click of a double-click reset.
+		if (e.button !== 0 || e.detail > 1) return;
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		e.preventDefault();
+		loopsDragCleanupRef.current?.();
+		const startY = e.clientY;
+		const startH = Math.round(loopsEl.getBoundingClientRect().height);
+		const before = loopsMaxHeight;
+		const dir = edge === "top" ? -1 : 1;
+		let moved = false;
+		let latest = startH;
+		const cleanup = () => {
+			window.removeEventListener("mousemove", onMove);
+			window.removeEventListener("mouseup", finish);
+			window.removeEventListener("blur", finish);
+			window.removeEventListener("keydown", onKeyDown);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			setLoopsDragEdge(null);
+			loopsDragCleanupRef.current = null;
+		};
+		const finish = () => {
+			cleanup();
+			if (moved) saveLoopsMaxHeight(latest);
+		};
+		const onMove = (ev: MouseEvent) => {
+			const dy = ev.clientY - startY;
+			if (!moved && Math.abs(dy) < 2) return;
+			if (!moved) {
+				moved = true;
+				setLoopsDragEdge(edge);
+				document.body.style.cursor = "row-resize";
+				document.body.style.userSelect = "none";
+			}
+			latest = clampLoopsMaxHeight(startH + dir * dy, sections.clientHeight);
+			setLoopsMaxHeight(latest);
+		};
+		const onKeyDown = (ev: KeyboardEvent) => {
+			if (ev.key !== "Escape") return;
+			cleanup();
+			if (moved) setLoopsMaxHeight(before);
+		};
+		loopsDragCleanupRef.current = cleanup;
+		window.addEventListener("mousemove", onMove);
+		window.addEventListener("mouseup", finish);
+		window.addEventListener("blur", finish);
+		window.addEventListener("keydown", onKeyDown);
+	};
+	const stepLoopsMaxHeight = (delta: number) => {
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		const current =
+			loopsMaxHeight === null
+				? Math.round(loopsEl.getBoundingClientRect().height)
+				: Math.min(loopsMaxHeight, maxLoopsMaxHeight(sections.clientHeight));
+		const next = clampLoopsMaxHeight(current + delta, sections.clientHeight);
+		setLoopsMaxHeight(next);
+		saveLoopsMaxHeight(next);
+	};
+	const onLoopsResizerKeyDown = (e: React.KeyboardEvent) => {
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			stepLoopsMaxHeight(16);
+		} else if (e.key === "ArrowDown") {
+			e.preventDefault();
+			stepLoopsMaxHeight(-16);
+		} else if (
+			e.key === "Home" ||
+			e.key === "Backspace" ||
+			e.key === "Delete" ||
+			e.key === "Enter"
+		) {
+			e.preventDefault();
+			resetLoopsMaxHeight();
+		}
+	};
+	const canResizeLoops = !tasksCollapsed && !loopsCollapsed;
+	const loopsCapped = canResizeLoops && loopsMaxHeight !== null;
 	// The open loop dialog: `editId: null` creates, an id edits that loop. Owned
 	// here, not by LoopsPanel, so the sidebar's "+" opens it over any view, the
 	// way the task composer opens.
@@ -2116,7 +2215,7 @@ export function App() {
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
 			<aside className={`sidebar ${rail ? "rail" : ""}`}>
-				<div className={`side-header${fullScreen && !rail ? " fullscreen" : ""}`}>
+				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
 					<div className="side-top">
@@ -2132,11 +2231,12 @@ export function App() {
 						)}
 						{!rail && <IconButton icon={PanelLeft} label="Collapse sidebar" onClick={toggleRail} />}
 					</div>
-					{/* The selector shares Settings' row in native full screen, and
-					    gets the full width below the traffic lights otherwise. A
+					{/* The selector always sits below the top strip (in native full screen
+					    too) so moving up to click it never triggers the macOS menu bar. A
 					    detached window names its pinned project instead. */}
 					{!rail && (
 						<div className="side-project">
+							<div className="side-project-label">Projects</div>
 							{boundProjectId ? (
 								<ProjectTitle
 									name={boundProject?.name ?? "…"}
@@ -2284,7 +2384,7 @@ export function App() {
 						})}
 					</TooltipProvider>
 				) : (
-					<>
+					<div className="side-sections" ref={sideSectionsRef}>
 						{/* TASKS accordion — active tasks of the selected project */}
 						<div className="side-section">
 							<div className="section-head tasks-head">
@@ -2430,7 +2530,29 @@ export function App() {
 						    task's terminal (or the Loops tab before its first run). It
 						    stacks right under Tasks like every other accordion, so a
 						    collapsed Tasks brings it straight up. */}
-						<div className="side-section">
+						<div
+							ref={loopsSectionRef}
+							className={`side-section loops-section${loopsCapped ? " loops-capped" : ""}${loopsDragEdge ? " loops-dragging" : ""}`}
+							style={
+								loopsCapped
+									? ({ "--loops-max-h": `${loopsMaxHeight}px` } as CSSProperties)
+									: undefined
+							}
+						>
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-top${loopsDragEdge === "top" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "top")}
+									onDoubleClick={resetLoopsMaxHeight}
+									onKeyDown={onLoopsResizerKeyDown}
+									role="separator"
+									tabIndex={0}
+									aria-orientation="horizontal"
+									aria-label="Resize Loops section"
+									aria-valuenow={loopsMaxHeight ?? undefined}
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 							<div className="section-head tasks-head">
 								<button
 									type="button"
@@ -2502,8 +2624,17 @@ export function App() {
 									)}
 								</div>
 							)}
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-bottom${loopsDragEdge === "bottom" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "bottom")}
+									onDoubleClick={resetLoopsMaxHeight}
+									aria-hidden="true"
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 						</div>
-					</>
+					</div>
 				)}
 			</aside>
 
@@ -3084,6 +3215,9 @@ export function App() {
 					}
 					agents={agents}
 					envProtocol={envProtocol}
+					loopTask={
+						editingLoop?.taskId ? allTasks.find((t) => t.id === editingLoop.taskId) : undefined
+					}
 					onInstallAgent={installAgentOn}
 					onCancel={() => setLoopDialog(null)}
 					onSaved={() => {
@@ -4063,8 +4197,20 @@ export function TaskPanel({
 		},
 		[task.id],
 	);
-	const usesMacBrowser = task.browserHost?.startsWith("mac:");
-	const browserHostName = usesMacBrowser ? "the paired Mac" : task.browserHost?.replace(/^wss?:\/\//, "");
+	// This task's live PTY sessions — agents and shells alike — supply its
+	// terminal tabs. The daemon already owns as many per task as you like. Tagged with the task they were read for, because the render
+	// right after you switch tasks still holds the previous task's list — reading
+	// that as this task's would put a foreign terminal in the panel. `null` means
+	// "not read yet", which the tab-fallback effect below must not mistake for
+	// "this task has no sessions".
+	const [loaded, setLoaded] = useState<{ taskId: string; sessions: SessionDTO[] } | null>(null);
+	const sessions = loaded?.taskId === task.id ? loaded.sessions : null;
+	const browserRoute = sessions?.find((session) => session.terminalId === terminalId)?.browserRoute;
+	const ownBrowserTerminal = browserRoute === "own" || browserRoute === "own-unavailable" ? terminalId ?? undefined : undefined;
+	const macSessions = browser.sessions.filter((s) => s.taskId === task.id && s.box === alias);
+	const activeGrant = macSessions.find((s) => s.state === "allowed" && s.terminalId === terminalId);
+	const usesMacBrowser = !ownBrowserTerminal && task.browserHost?.startsWith("mac:");
+	const browserHostName = ownBrowserTerminal ? alias : task.browserHost?.replace(/^wss?:\/\//, "");
 	const loadBrowser = useCallback(
 		(signal: AbortSignal, offerInstall?: () => Promise<boolean>) =>
 			run(async () => {
@@ -4072,7 +4218,7 @@ export function TaskPanel({
 				try {
 					let view: { url: string };
 					try {
-						view = await window.ateam.browser.view(task.id);
+						view = await window.ateam.browser.view(task.id, ownBrowserTerminal);
 					} catch (e) {
 						if (signal.aborted) return;
 						// Only clicking the globe can prompt for an install.
@@ -4094,7 +4240,7 @@ export function TaskPanel({
 							throw /Unknown method/.test(String(err)) ? e : err;
 						});
 						if (signal.aborted) return;
-						view = await window.ateam.browser.view(task.id);
+						view = await window.ateam.browser.view(task.id, ownBrowserTerminal);
 					}
 					if (!signal.aborted) setBrowserSrc(view.url);
 				} catch (e) {
@@ -4108,19 +4254,19 @@ export function TaskPanel({
 					if (!signal.aborted) setBrowserBusy(null);
 				}
 			}),
-		[alias, run, setBrowserOpen, task.id, task.browserHost],
+		[alias, run, setBrowserOpen, task.id, task.browserHost, ownBrowserTerminal],
 	);
 	useLayoutEffect(() => {
 		const visit = new AbortController();
 		browserVisit.current = { taskId: task.id, signal: visit.signal };
-		const open = alias !== null && openTaskBrowsers.has(task.id);
+		const open = alias !== null && !usesMacBrowser && openTaskBrowsers.has(task.id);
 		// Discard the previous task's iframe before the panel paints.
 		setBrowserSrc(null);
 		setBrowserBusy(null);
 		setBrowserOpenState(open);
 		if (open) void loadBrowser(visit.signal);
 		return () => visit.abort();
-	}, [alias, task.id, loadBrowser]);
+	}, [alias, task.id, loadBrowser, usesMacBrowser]);
 	// Dock the agent terminal as a right sidebar while the editor or the changes
 	// view owns the main area — the agent keeps working in view instead of
 	// vanishing behind it. Default on; the left-sidebar variant was left out.
@@ -4180,14 +4326,6 @@ export function TaskPanel({
 	);
 	const side = companion?.taskId === task.id ? companion : null;
 
-	// This task's live PTY sessions — agents and shells alike — supply its
-	// terminal tabs. The daemon already owns as many per task as you like. Tagged with the task they were read for, because the render
-	// right after you switch tasks still holds the previous task's list — reading
-	// that as this task's would put a foreign terminal in the panel. `null` means
-	// "not read yet", which the tab-fallback effect below must not mistake for
-	// "this task has no sessions".
-	const [loaded, setLoaded] = useState<{ taskId: string; sessions: SessionDTO[] } | null>(null);
-	const sessions = loaded?.taskId === task.id ? loaded.sessions : null;
 	// Tabs that were open when the app last went down. Same tagging rule as
 	// `loaded`: the render right after a task switch still holds the previous
 	// task's list. An empty array is the honest default here — unlike `sessions`,
@@ -4684,6 +4822,25 @@ export function TaskPanel({
 
 				<span className="spacer" />
 
+				{activeGrant && (
+					<span
+						className="pill browser-grant"
+						title={`Chrome on this Mac for ${activeGrant.task} on ${activeGrant.box}`}
+					>
+						Mac Chrome until{" "}
+						{new Date(activeGrant.expiresAt).toLocaleTimeString([], {
+							hour: "2-digit", minute: "2-digit",
+						})}
+						<button
+							type="button"
+							aria-label="Stop Mac Chrome access for this session"
+							onClick={() => run(() => window.ateamHost.macBrowserDecide(activeGrant.id, false))}
+						>
+							Stop
+						</button>
+					</span>
+				)}
+
 				<IconButton
 					icon={VscodeLogo}
 					active={editorOpen}
@@ -4871,9 +5028,22 @@ export function TaskPanel({
 				<DiffStat diff={diff} open={changesOpen} onToggle={toggleChanges} />
 			</div>
 
+			{browserRoute && terminalId && (
+				<BrowserSessionChoice
+					key={terminalId}
+					route={browserRoute}
+					preferred={task.browserHost?.startsWith("mac:") ? "Mac Chrome" : "shared browser"}
+					onSelect={(target) =>
+						run(() => window.ateam.browser.selectSession(task.id, terminalId, target))
+					}
+				/>
+			)}
 			<MacBrowserRequests
-				sessions={browser.sessions.filter((s) => s.taskId === task.id && s.box === alias)}
+				sessions={macSessions.filter((s) => s.state === "pending")}
 				loadError={browser.error}
+				onAllowed={(id) => {
+					if (id !== terminalId) showTerminal(id);
+				}}
 			/>
 			{task.question && (
 				<div className="panel-question">
@@ -4963,7 +5133,9 @@ export function TaskPanel({
 
 				{(browserSrc || browserBusy) && (
 					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none", flexDirection: "column" }}>
-						{browserHostName && <div className="muted">Shared browser on {browserHostName}</div>}
+						{!ownBrowserTerminal && browserHostName && (
+							<div className="muted">Shared browser on {browserHostName}</div>
+						)}
 						{/* The box's Chrome, on its virtual desktop, in noVNC. */}
 						{browserSrc ? (
 							<iframe className="editor-frame" src={browserSrc} title="Browser" />

@@ -38,7 +38,6 @@ import { shareMacApp } from "./mac-app";
 import { ProviderIcon } from "./ProviderIcon";
 import { PROVIDER_LOGOS } from "./provider-logos";
 import { PROVIDER_SETUPS, type ProviderSetup, type SSHSetup } from "./provider-setup";
-import { ScanQrIcon } from "./ScanQrIcon";
 import { loadProviderAccount, saveProviderAccount } from "./storage";
 import { openTailscale, useTailnet } from "./tailnet";
 import { C, CONTENT_MAX } from "./theme";
@@ -98,42 +97,51 @@ function Help({ text, link, url }: { text: string; link: string; url: string }) 
 /** A row that opens the system's own list to choose from (the action sheet on iOS):
  *  an inline list of a dozen sizes was hard to scroll and to hit. Elsewhere, the list
  *  opens below the row. `detail` adds a word to each choice (its price). */
-/** The first step: where the box runs (src/provider-setup.ts). Only Hetzner without
- *  SSH in this build, as every other way in is SSH. */
+/** The first step: where the box runs (src/provider-setup.ts), split into boxes
+ *  you can set up from this iPhone vs boxes that need a computer first. */
 function ProviderStep({ onPick }: { onPick: (p: ProviderSetup) => void }) {
+	const visible = PROVIDER_SETUPS.filter((p) => p.creates || p.computer || sshAvailable);
+	const fromPhone = visible.filter((p) => !p.computer);
+	const fromComputer = visible.filter((p) => p.computer);
+	const renderRow = (p: ProviderSetup) => (
+		<Pressable
+			key={p.id}
+			style={({ pressed }) => [styles.choice, styles.providerRow, pressed && styles.pressed]}
+			onPress={() => onPick(p)}
+			accessibilityRole="button"
+			accessibilityLabel={`${p.label}. ${p.body}`}
+		>
+			<ProviderIcon providerId={p.id} size={36} />
+			<View style={styles.choiceText}>
+				<Text style={styles.choiceTitle}>{p.label}</Text>
+				<Text style={styles.helpText}>{p.body}</Text>
+			</View>
+			<Feather name="chevron-right" size={16} color={C.muted} />
+		</Pressable>
+	);
 	return (
 		<View style={styles.column}>
 			<Text style={styles.intro}>
 				Where should your box run? Either way it gets Ateam and your coding agents.
 			</Text>
-			<View style={styles.choices}>
-				{PROVIDER_SETUPS.filter((p) => p.creates || p.computer || sshAvailable).map((p) => (
-					<Pressable
-						key={p.id}
-						style={({ pressed }) => [styles.choice, styles.providerRow, pressed && styles.pressed]}
-						onPress={() => onPick(p)}
-						accessibilityRole="button"
-						accessibilityLabel={`${p.label}. ${p.body}`}
-					>
-						<ProviderIcon providerId={p.id} size={36} />
-						<View style={styles.choiceText}>
-							<View style={styles.providerTitleRow}>
-								<Text style={styles.choiceTitle}>{p.label}</Text>
-								{/* Said on the card, before the tap: no surprise a page later. */}
-								{p.computer ? <Text style={styles.computerTag}>Needs a computer</Text> : null}
-							</View>
-							<Text style={styles.helpText}>{p.body}</Text>
-						</View>
-						<Feather name="chevron-right" size={16} color={C.muted} />
-					</Pressable>
-				))}
-			</View>
+			{fromPhone.length > 0 ? (
+				<>
+					<Text style={styles.eyebrow}>From this iPhone</Text>
+					<View style={styles.choices}>{fromPhone.map(renderRow)}</View>
+				</>
+			) : null}
+			{fromComputer.length > 0 ? (
+				<>
+					<Text style={styles.eyebrow}>Set up on a computer first</Text>
+					<View style={styles.choices}>{fromComputer.map(renderRow)}</View>
+				</>
+			) : null}
 		</View>
 	);
 }
 
 /** A provider set up from a computer, then reached over Tailscale (provider-setup.ts
- *  `computer`): its guide, Ateam for Mac's way, then the box by its tailnet address. */
+ *  `computer`): its guide, then the box by its tailnet address. */
 function ComputerSetup({
 	setup,
 	onScan,
@@ -155,8 +163,8 @@ function ComputerSetup({
 			<Text style={styles.intro}>{setup.body}</Text>
 			<View style={styles.card}>
 				<Text style={styles.stepBody}>
-					On a computer, Ateam's installer joins it to your Tailscale network and opens its port for
-					this phone. The guide has the commands.
+					On a computer, run Ateam's installer to join it to your Tailscale network and print its
+					address and pairing code. The guide has the commands.
 				</Text>
 				<Pressable
 					style={({ pressed }) => [styles.stepLink, pressed && styles.pressed]}
@@ -167,20 +175,6 @@ function ComputerSetup({
 					<Feather name="external-link" size={14} color={C.ink} />
 				</Pressable>
 			</View>
-			<View style={styles.card}>
-				<Text style={styles.stepBody}>
-					On a Mac, Ateam does it for you: Set up phone access on the box's page, then Pair your
-					iPhone in Settings, Boxes adds every box to this phone in one scan.
-				</Text>
-				<Pressable
-					style={({ pressed }) => [styles.stepLink, pressed && styles.pressed]}
-					onPress={onScan}
-					accessibilityRole="button"
-				>
-					<ScanQrIcon size={15} color={C.ink} />
-					<Text style={styles.stepLinkText}>Scan the code from Ateam for Mac</Text>
-				</Pressable>
-			</View>
 			{tailnet === false ? (
 				<Pressable onPress={openTailscale} hitSlop={6} accessibilityRole="button">
 					<Text style={styles.link}>Tailscale is off on this phone. Turn it on</Text>
@@ -188,6 +182,9 @@ function ComputerSetup({
 			) : null}
 			<Pressable style={styles.primary} onPress={onAdd} accessibilityRole="button">
 				<Text style={styles.primaryText}>Add it by its tailnet address</Text>
+			</Pressable>
+			<Pressable style={styles.plain} onPress={onScan} hitSlop={8} accessibilityRole="button">
+				<Text style={styles.stepBack}>Added it in Ateam for Mac instead? Pair it</Text>
 			</Pressable>
 		</View>
 	);
@@ -921,18 +918,6 @@ const styles = StyleSheet.create({
 	choiceText: { flex: 1, gap: 3 },
 	choiceTitle: { color: C.ink, fontSize: 15, fontWeight: "600" },
 	providerRow: { alignItems: "center" },
-	providerTitleRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
-	computerTag: {
-		color: C.muted,
-		fontSize: 11,
-		fontWeight: "600",
-		paddingHorizontal: 7,
-		paddingVertical: 2,
-		borderRadius: 6,
-		borderWidth: 1,
-		borderColor: C.line,
-		overflow: "hidden",
-	},
 	providerHead: { flexDirection: "row", alignItems: "center", gap: 12 },
 	stepBody: { color: C.ink, fontSize: 15, lineHeight: 21 },
 	stepLink: {

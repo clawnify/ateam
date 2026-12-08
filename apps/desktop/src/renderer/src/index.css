@@ -6,6 +6,8 @@
 	/* Side-panel width, and so the board's right-hand no-go zone: the panel is
 	   sticky over it, so the selected card reserves it as scroll-margin. */
 	--panel-w: 480px;
+	/* Shared header band height across sidebar, main topbar, and docked Lead. */
+	--header-h: 44px;
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -72,7 +74,7 @@
 	--border-hover: #14141433;
 	--border-focus: #1414144d;
 	--text: #141414;
-	--text-dim: #6d6d6d;
+	--text-dim: #666666;
 	--text-faint: #8a8a8a;
 	--dot: #b4b4b4;
 	--primary: #141414;
@@ -274,6 +276,16 @@ input {
 	overflow: hidden;
 }
 
+/* Container for the expandable sidebar sections (Tasks + Loops) below the
+   fixed header, so 100% height inside refers strictly to their shared space. */
+.side-sections {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
 /* One accordion: a header that never scrolls away plus a list that scrolls
    inside whatever height the section gets. Basis 0 + grow splits the sidebar
    between the expanded sections; max-content caps a section to its own rows so
@@ -288,6 +300,66 @@ input {
 	   and take the sections below it off screen. */
 	min-height: 0;
 	max-height: max-content;
+}
+.loops-section {
+	position: relative;
+	border-top: 1px solid var(--border);
+}
+/* User-dragged max height for Loops (see loops-height.ts). Shrinks to content
+   when Loops has fewer rows than the cap, grows past 50% when needed, and
+   reserves MIN_TASKS_H (96px) for Tasks if the window shrinks. */
+.side-section.loops-capped {
+	flex: 0 1 auto;
+	border-bottom: 1px solid var(--border);
+	max-height: min(var(--loops-max-h), max(68px, calc(100% - 96px)));
+}
+/* While dragging, hold the target cap height so expanding past a short Loops
+   list still tracks the pointer 1:1; releasing relaxes back to content height. */
+.side-section.loops-capped.loops-dragging {
+	height: min(var(--loops-max-h), max(68px, calc(100% - 96px)));
+}
+.loops-resizer {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 8px;
+	cursor: row-resize;
+	z-index: 10;
+	-webkit-app-region: no-drag;
+}
+.loops-resizer::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 2px;
+	background: transparent;
+	transition: background 0.12s;
+}
+.loops-resizer-top {
+	top: -4px;
+}
+.loops-resizer-top::after {
+	top: 3px;
+}
+/* Hangs below .loops-section so .side-sections' overflow: hidden clips it
+   completely when Loops sits flush with the bottom of the sidebar, and exposes
+   an 8px grab strip when empty space sits below Loops. */
+.loops-resizer-bottom {
+	bottom: -8px;
+}
+.loops-resizer-bottom::after {
+	top: 0;
+}
+.loops-resizer:focus-visible {
+	outline: none;
+}
+.loops-resizer:hover::after {
+	background: var(--border-hover);
+}
+.loops-resizer.dragging::after,
+.loops-resizer:focus-visible::after {
+	background: var(--text-dim);
 }
 .side-list {
 	flex: 1 1 auto;
@@ -317,29 +389,16 @@ input {
 	background: var(--scroll-thumb-hover);
 	background-clip: padding-box;
 }
-/* Slim header row sharing the traffic-light strip: the collapse toggle lives
-   here (like Arc/Linear), and the accordions start right below — no dead gap. */
+/* Header row sharing the traffic-light strip: aligned with .topbar and
+   .lead-side-head via --header-h so panes meet on one line. */
 .side-header {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	flex: none;
 	width: 100%;
 }
-/* Full screen frees the traffic-light strip for the project and settings.
-   Keep one mounted selector so its menu and focus survive the transition. */
-.side-header.fullscreen {
-	grid-template-columns: minmax(0, 1fr) auto;
-}
-.side-header.fullscreen .side-top {
-	grid-area: 1 / 2;
-}
-.side-header.fullscreen .side-project {
-	grid-area: 1 / 1;
-	align-self: center;
-	padding: 0 0 0 6px;
-}
 .side-top {
-	height: 38px;
+	height: var(--header-h);
 	flex: none;
 	display: flex;
 	align-items: center;
@@ -463,7 +522,14 @@ input {
 .side-project {
 	flex: none;
 	min-width: 0;
-	padding: 0 6px 4px;
+	padding: 0 12px 6px;
+}
+.side-project-label {
+	padding: 4px 0 6px;
+	font-size: 12px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--text-dim);
 }
 .project-title {
 	display: flex;
@@ -523,7 +589,7 @@ input {
 	grid-template-columns: subgrid;
 	align-items: center;
 	width: 100%;
-	padding: 5px 6px 5px 10px;
+	padding: 5px 8px 5px 10px;
 	cursor: pointer;
 	font-size: 13px;
 	text-align: left;
@@ -585,7 +651,7 @@ input {
 .tasknode-row:is(:hover, :has(> .tasknode:focus-visible, > .row-menu :focus, [data-state="open"]))
 	> .row-menu {
 	width: auto;
-	margin: 0 6px 0 5px;
+	margin: 0 8px 0 5px;
 	overflow: visible;
 }
 /* The whole row stays lit while the pointer is on its menu. */
@@ -679,8 +745,8 @@ input {
 	align-items: center;
 	gap: 4px;
 	width: 100%;
-	padding: 6px 8px 3px 6px;
-	font-size: 11px;
+	padding: 6px 8px 3px 12px;
+	font-size: 12px;
 	text-align: left;
 	color: var(--text-dim);
 	background: transparent;
@@ -710,7 +776,7 @@ input {
 	   results hang out of it, and what decides whether they are visible is this
 	   layer. */
 	z-index: 25;
-	height: 44px;
+	height: var(--header-h);
 	/* Tabs | search | actions. The equal side columns keep the search centered
 	   while both sides fit; when they don't, the search column gives way
 	   instead of sliding under the buttons. */
@@ -737,7 +803,7 @@ input {
 	padding: 0 8px;
 	height: 28px;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: 6px;
 	background: var(--bg-elev);
 	color: var(--text-dim);
 }
@@ -879,8 +945,11 @@ input {
 	gap: 4px;
 }
 .tab {
-	padding: 5px 12px;
-	border-radius: 7px;
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 6px;
 	font-size: 13px;
 	cursor: pointer;
 	color: var(--text-dim);
@@ -1026,6 +1095,41 @@ input {
 	background: color-mix(in srgb, var(--pill) 15%, transparent);
 	color: var(--text-dim);
 	white-space: nowrap;
+}
+.browser-grant {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 2px 0 8px;
+	font-size: 11px;
+}
+.browser-grant button {
+	height: 20px;
+	padding: 0 5px;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0 999px 999px 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+}
+.browser-grant button:hover {
+	background: var(--bg-elev-2);
+}
+.browser-session-choice {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.browser-session-choice button {
+	font-size: inherit;
+	padding: 2px 6px;
 }
 .pill.green {
 	--pill: var(--green);
@@ -1930,9 +2034,9 @@ input {
 }
 /* square icon-only variant of the flat navbar button */
 .navbtn.icon {
-	padding: 5px;
-	width: 26px;
-	height: 26px;
+	padding: 0;
+	width: 28px;
+	height: 28px;
 	justify-content: center;
 }
 .navbtn.icon.active {
@@ -1941,7 +2045,7 @@ input {
 }
 /* text variant: the Tasks / Loops switch */
 .navbtn.mcmode {
-	height: 26px;
+	height: 28px;
 	padding: 0 9px;
 }
 .navbtn.mcmode.active {
@@ -2363,10 +2467,11 @@ input {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
+	height: 28px;
 	background: transparent;
 	border: none;
 	border-radius: 6px;
-	padding: 5px 9px;
+	padding: 0 9px;
 	font-size: 13px;
 	color: var(--text-dim);
 	cursor: pointer;
@@ -2507,7 +2612,8 @@ input {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 6px 8px 4px 2px;
+	flex: none;
+	padding: 6px 8px 4px 8px;
 }
 .section-toggle {
 	display: flex;
@@ -2516,7 +2622,7 @@ input {
 	background: transparent;
 	border: none;
 	padding: 2px 4px;
-	font-size: 11px;
+	font-size: 12px;
 	letter-spacing: 0.08em;
 	text-transform: uppercase;
 	color: var(--text-dim);
@@ -2886,7 +2992,7 @@ input {
 	opacity: 0.5;
 }
 /* The loop form borrows the composer's foot pills (agent, environment, Auto);
-   the interval and a fixed-at-creation environment are the loop-specific two. */
+   the interval is the loop-specific one. */
 .comp-every {
 	display: inline-flex;
 	align-items: center;
@@ -2921,19 +3027,21 @@ input {
 	-webkit-appearance: none;
 	margin: 0;
 }
-.comp-env-fixed {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 13px;
-	color: var(--text-dim);
-	padding: 4px 6px;
-	/* Locked, not disabled: the house idiom for "fixed at creation" is a dimmed
-	   pill (dashed means clickable-but-not-real, see .sess-tab.restorable). */
-	opacity: 0.65;
-}
 .loop-form .comp-prompt {
 	width: 100%;
+}
+/* What saving an environment change does, in the follow-up hint's voice. */
+.loop-move-note {
+	font-size: 11px;
+	color: var(--text-dim);
+}
+/* A run still going on the machine the loop leaves: worth a second look. */
+.loop-move-warn {
+	display: flex;
+	align-items: baseline;
+	gap: 5px;
+	margin-top: 6px;
+	color: var(--text);
 }
 /* The loop form's foot holds more than the composer's (a schedule, a time, a
    project pill under All projects, Cancel), so it wraps rather than push the
@@ -3619,6 +3727,461 @@ input {
 	flex: 1;
 	color: var(--text);
 }
+/* Settings → Boxes map (MachineMap.tsx): a Linked frame and a Not linked shelf of
+   machine cards, a Shared browsers column, and wires from a box to the browser it uses. */
+.mmap-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.mmap-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 20px;
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.mmap-legend > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+}
+.mmap-lg-wire {
+	width: 24px;
+	height: 0;
+	border-top: 1.5px dashed var(--diagram-line);
+}
+.mmap-legend > .mmap-lg-tones {
+	gap: 3px;
+}
+.mmap-lg-tones svg:last-of-type {
+	margin-right: 4px;
+}
+.mmap-refuse {
+	font-size: 12px;
+	color: var(--text);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.mmap {
+	position: relative;
+	display: grid;
+	/* The gap matches the Workspace's padding; the frames' own padding leaves the
+	   wires room between a box's dot and a browser's. */
+	grid-template-columns: minmax(0, 1.2fr) var(--mmap-pad) minmax(0, 0.8fr);
+	align-items: start;
+}
+.mmap.stacked {
+	grid-template-columns: minmax(0, 1fr);
+}
+.mmap.stacked .mmap-gutter {
+	display: none;
+}
+.mmap.stacked .mmap-browsers {
+	margin-top: var(--mmap-pad);
+}
+.mmap-browsers > .mmap-tag + .mmap-host {
+	margin-top: 0;
+}
+.mmap-wires {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	overflow: visible;
+	z-index: 2;
+}
+.mmap-wire {
+	fill: none;
+	stroke: var(--diagram-line);
+	stroke-width: 1.5;
+	stroke-dasharray: 4 4;
+}
+.mmap-wire.temp {
+	stroke: var(--text);
+	stroke-dasharray: 5 5;
+}
+.mmap-arrow {
+	fill: var(--diagram-line);
+}
+.mmap-wrap {
+	/* One spacing for the whole map: inside every labeled group, on every side, between
+	   groups, and between Boxes and Shared browsers. */
+	--mmap-pad: 32px;
+	--mmap-radius: 6px;
+}
+.mmap-workspace {
+	position: relative;
+	margin-top: 12px;
+	padding: var(--mmap-pad);
+	border: 1px dashed var(--border-hover);
+	border-radius: var(--mmap-radius);
+}
+.mmap-boxes,
+.mmap-browsers {
+	position: relative;
+	padding: var(--mmap-pad);
+	border: 1px dashed var(--diagram-border);
+	border-radius: var(--mmap-radius);
+}
+.mmap-zone {
+	position: relative;
+	padding: var(--mmap-pad);
+	border-radius: var(--mmap-radius);
+	transition:
+		border-color 0.15s,
+		background 0.15s;
+}
+.mmap-zone.leads,
+.mmap-zone.workers {
+	border: 1px dashed var(--diagram-line);
+}
+.mmap-zone.shelf {
+	margin-top: var(--mmap-pad);
+	border: 1px dashed var(--border-hover);
+}
+/* Leads see and message Workers: one dashed connector between the two groups. */
+.mmap-flow {
+	position: relative;
+	height: 40px;
+	margin-left: 44px;
+	border-left: 1.5px dashed var(--diagram-line);
+}
+.mmap-flow::after {
+	content: "";
+	position: absolute;
+	bottom: -1px;
+	left: -6px;
+	border: 5px solid transparent;
+	border-top: 6px solid var(--diagram-line);
+	border-bottom: 0;
+}
+.mmap-flow span {
+	position: absolute;
+	top: 50%;
+	left: 10px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	transform: translateY(-50%);
+	font-size: 12px;
+	color: var(--text-dim);
+	white-space: nowrap;
+}
+.mmap-flow.off {
+	border-left-color: var(--border-hover);
+}
+.mmap-flow.off::after {
+	border-top-color: var(--border-hover);
+}
+.mmap-zone.over {
+	border-color: var(--text);
+	background: rgb(var(--ink) / 0.03);
+}
+.mmap-tag {
+	position: absolute;
+	top: -10px;
+	left: var(--mmap-pad);
+	max-width: calc(100% - 2 * var(--mmap-pad));
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-right: 6px;
+	background: var(--bg);
+	pointer-events: none;
+}
+.mmap-tag b {
+	flex: none;
+	padding: 1px 7px;
+	border: 1px solid var(--diagram-border);
+	border-radius: 5px;
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--text);
+}
+.mmap-zone.shelf .mmap-tag b {
+	border-color: var(--border-hover);
+	color: var(--text-dim);
+}
+.mmap-tag span {
+	font-size: 12px;
+	color: var(--text-dim);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* Square tiles, as Dawnguard draws a node. */
+.mmap-tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+	gap: 14px;
+}
+.mmap-slot {
+	display: grid;
+	place-items: center;
+	min-height: 118px;
+	padding: 12px;
+	border: 1px dashed var(--border-hover);
+	border-radius: 8px;
+	font-size: 12px;
+	color: var(--text-faint);
+	text-align: center;
+}
+.mmap-empty {
+	grid-column: 1 / -1;
+	padding: 12px 4px;
+	font-size: 12px;
+	color: var(--text-faint);
+	text-align: center;
+}
+.mmap-card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 118px;
+	min-width: 0;
+	padding: 10px 12px 11px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+.mmap-card:hover {
+	border-color: var(--border-hover);
+}
+.mmap-card.asleep {
+	background: var(--bg);
+}
+.mmap-card.lifted {
+	opacity: 0.35;
+}
+.mmap-card.ghost {
+	position: fixed;
+	z-index: 1000;
+	pointer-events: none;
+	border-color: var(--border-focus);
+	box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+	opacity: 0.95;
+}
+.mmap-r1 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.mmap-foot {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin-top: auto;
+	min-width: 0;
+}
+.mmap-icon {
+	flex: none;
+	color: var(--text-dim);
+}
+/* The machine's own icon carries its state: green connected, amber connecting,
+   red not connected, blue asleep. */
+.mmap-state {
+	flex: none;
+}
+.mmap-state.on {
+	color: var(--green);
+}
+.mmap-state.busy {
+	color: var(--amber);
+}
+.mmap-state.off {
+	color: var(--red);
+}
+.mmap-state.asleep {
+	color: var(--blue);
+}
+.mmap-name {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: ui-monospace, Menlo, monospace;
+	font-size: 13px;
+	color: var(--text);
+}
+.mmap-card.asleep .mmap-name {
+	color: var(--text-dim);
+}
+.mmap-grow {
+	flex: 1;
+}
+.mmap-lead {
+	flex: none;
+	padding: 1px 7px;
+	border-radius: 4px;
+	background: var(--primary);
+	color: var(--primary-fg);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	cursor: grab;
+	touch-action: none;
+}
+.mmap-lead.static,
+.mmap-fallback.static {
+	cursor: default;
+	margin: 0 4px;
+}
+.mmap-fallback {
+	flex: none;
+	padding: 0 6px;
+	border: 1px solid var(--text-dim);
+	border-radius: 4px;
+	color: var(--text);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+}
+.mmap-lead.ghost {
+	position: fixed;
+	z-index: 1000;
+	pointer-events: none;
+}
+.mmap-badge {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 17px;
+	height: 17px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--red) 18%, transparent);
+	color: var(--red);
+	font-size: 11px;
+	font-weight: 700;
+}
+.mmap-more {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--text-dim);
+	cursor: pointer;
+}
+.mmap-more:hover {
+	background: var(--bg-hover);
+	color: var(--text);
+}
+.mmap-more:focus-visible {
+	outline: 1px solid var(--text);
+}
+.mmap-meta,
+.mmap-problem {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.mmap-meta.faint {
+	color: var(--text-faint);
+}
+.mmap-failed {
+	color: var(--red);
+}
+.mmap-problem {
+	color: var(--red);
+}
+.mmap-port,
+.mmap-in {
+	position: absolute;
+	top: 50%;
+	width: 14px;
+	height: 14px;
+	margin-top: -7px;
+	border: 2px solid var(--text-faint);
+	border-radius: 50%;
+	background: var(--bg-elev);
+}
+.mmap-port {
+	right: -8px;
+	z-index: 3;
+	cursor: crosshair;
+	touch-action: none;
+}
+.mmap-port::after {
+	content: "";
+	position: absolute;
+	inset: -9px;
+}
+.mmap-port:hover {
+	border-color: var(--text);
+}
+.mmap-port.on {
+	border-color: var(--diagram-line);
+	background: var(--diagram-line);
+}
+.mmap-host {
+	position: relative;
+	margin-top: 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev);
+}
+.mmap-hhead {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.mmap-offer {
+	position: relative;
+	display: flex;
+	gap: 8px;
+	padding: 8px 12px 9px 18px;
+	border-top: 1px solid var(--border);
+}
+.mmap-hhead + .mmap-offer {
+	border-top: none;
+}
+.mmap-offer .mmap-icon {
+	margin-top: 2px;
+}
+.mmap-in {
+	left: -8px;
+}
+.mmap-offer.used .mmap-in {
+	border-color: var(--diagram-line);
+	background: var(--diagram-line);
+}
+.mmap-offer.hot:hover {
+	background: var(--bg-hover);
+}
+.mmap-offer.hot:hover .mmap-in {
+	border-color: var(--text);
+}
+.mmap-offer-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	font-size: 13px;
+	color: var(--text);
+}
+.mmap-offer-text small {
+	font-size: 12px;
+	color: var(--text-dim);
+}
 .box-pair {
 	display: flex;
 	gap: 14px;
@@ -3627,6 +4190,35 @@ input {
 .box-pair img {
 	border-radius: 6px;
 	background: #fff;
+}
+.box-pair-side {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.box-pair-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.box-pair-done {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--green) 12%, transparent);
+	color: var(--text);
+	font-size: 13px;
+}
+.box-pair-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
 }
 .box-pair-code {
 	font-family: var(--mono, ui-monospace, monospace);
@@ -3698,7 +4290,35 @@ input {
 }
 .settings-section {
 	max-width: 760px;
-	margin-bottom: 28px;
+	margin: 0 auto 28px;
+}
+/* Boxes takes the whole width, its heading lined up with the map; the other sections
+   stay in a centered column. */
+.settings-section.wide {
+	display: flex;
+	flex-direction: column;
+	max-width: none;
+	min-height: 100%;
+	margin-bottom: 0;
+}
+/* The map's Workspace grows into the height the section has free. */
+.settings-section.wide > .boxes-settings,
+.boxes-settings > .mmap-wrap,
+.mmap-workspace {
+	flex: 1;
+}
+.mmap-wrap,
+.mmap-workspace {
+	display: flex;
+	flex-direction: column;
+}
+/* With the list's 12px gap, the space a settings section leaves before the next. */
+.boxes-settings > .mmap-wrap {
+	margin-bottom: 16px;
+}
+.mmap-workspace > .mmap {
+	flex: 1;
+	align-items: stretch;
 }
 .settings-section h3 {
 	margin: 0 0 8px;
@@ -3909,7 +4529,7 @@ input {
 /* Its slim top strip: as tall as the top bar beside it, with the same bottom
    border, so the two read as one header line; draggable like it. */
 .lead-side-head {
-	height: 44px;
+	height: var(--header-h);
 	flex: none;
 	display: flex;
 	align-items: center;
@@ -4582,7 +5202,6 @@ input {
 	gap: 8px;
 	padding: 10px 12px;
 	border: 1px solid var(--border);
-	border-left: 2px solid var(--amber);
 	border-radius: 8px;
 	background: var(--bg-elev);
 	font-size: 13px;
@@ -4593,9 +5212,22 @@ input {
 	gap: 8px;
 	min-width: 0;
 }
-.question-icon {
-	flex: none;
-	color: var(--amber);
+/* The question's first line (lib/question-text.ts). It wraps; the controls
+   beside it stay on its first line. */
+.question-head:has(.question-title) {
+	align-items: flex-start;
+}
+.question-title {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 22px;
+	overflow-wrap: anywhere;
+}
+.question-title ~ .question-when {
+	line-height: 22px;
 }
 .question-who {
 	font-size: 12px;
@@ -4608,6 +5240,7 @@ input {
 	color: var(--text-dim);
 }
 .question-dismiss,
+.question-open,
 .question-fold {
 	flex: none;
 	width: 22px;
@@ -4639,6 +5272,26 @@ input {
 .question-text {
 	line-height: 1.5;
 }
+/* About three lines (a paragraph break takes some of it), then Show more:
+   the options under it stay in view. */
+.question-text.clamped {
+	max-height: 5.4em;
+	overflow: hidden;
+}
+.question-text.long {
+	mask-image: linear-gradient(#000 55%, transparent);
+}
+.question-more {
+	padding: 0;
+	font-size: 12px;
+	color: var(--text-dim);
+	background: none;
+	border: 0;
+}
+.question-more:hover {
+	color: var(--text);
+	background: none;
+}
 /* When the card is capped (the Lead's tray), the question gives up room and
    scrolls, never the options or the reply box: those keep their size as flex
    items, and only this scroller can shrink. A block, not a flex column, or the
@@ -4656,23 +5309,48 @@ input {
 .question-body > * + * {
 	margin-top: 8px;
 }
+/* A row each, not a card each: a short option beside a long one left a
+   mostly empty card, and rows fit the narrow Lead as well as the wide one. */
 .choices {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-	gap: 8px;
-}
-.choice {
 	display: flex;
 	flex-direction: column;
-	align-items: stretch;
-	gap: 6px;
-	padding: 10px;
-	text-align: left;
+	flex: none;
+	overflow: hidden;
 	background: var(--bg);
+	border: 1px solid var(--border);
 	border-radius: 8px;
 }
+/* Keep the left edge square when a row carries the recommended bar, so the
+   rounded corner never clips into the bar. */
+.choices:has(.choice.recommended) {
+	border-top-left-radius: 0;
+	border-bottom-left-radius: 0;
+}
+.choice {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	align-items: start;
+	gap: 3px 10px;
+	padding: 8px 12px;
+	text-align: left;
+	background: none;
+	border: 0;
+	border-top: 1px solid var(--border);
+	border-radius: 0;
+}
+.choice:first-child {
+	border-top: 0;
+}
+.choice > .choice-desc,
+.choice > .choice-tradeoffs {
+	grid-column: 1 / -1;
+}
+.choice > .choice-tradeoffs {
+	flex-flow: row wrap;
+	gap: 2px 14px;
+}
 .choice.recommended {
-	border-color: var(--text);
+	box-shadow: inset 2px 0 0 var(--text);
 }
 .choice-head {
 	display: flex;
@@ -4796,6 +5474,32 @@ input {
 .question-reply textarea:focus {
 	border-color: var(--border-focus);
 }
+/* On a question the field and Send are one box, like the Lead's composer. */
+.question > .question-reply {
+	gap: 0;
+	padding: 3px;
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+.question > .question-reply:focus-within {
+	border-color: var(--border-focus);
+}
+.question > .question-reply textarea {
+	padding: 3px 7px;
+	background: none;
+	border: 0;
+}
+.question-send {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border-radius: 50%;
+}
 .question-error {
 	margin: 0;
 	font-size: 12px;
@@ -4805,8 +5509,8 @@ input {
    option cards with tradeoffs run ~310px, so the old 40% left the question
    none. 60% of the Lead, and on a short window up to 460px as long as the
    thread keeps ~3 lines (the 200px is the Lead's header, composer and those
-   lines). The title stays put; the list scrolls between cards, and each card
-   is at most the list's height, so a card in view shows its options. */
+   lines). One question shows at a time, picked by the task tabs beside the
+   title; its card is at most the room left and scrolls inside itself. */
 .lead-asking {
 	display: flex;
 	flex-direction: column;
@@ -4818,17 +5522,48 @@ input {
 	margin: 0 auto;
 	padding: 16px 20px 20px;
 }
-.lead-asking-list {
+.lead-asking-list,
+.lead-asking-list > :not([hidden]) {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
 	min-height: 0;
-	overflow-y: auto;
 }
-.lead-asking-list > .question {
+.lead-asking-list .question {
+	min-height: 0;
+}
+.lead-asking-bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+/* Scrolls sideways when the tasks outnumber the room; no bar for one row. */
+.lead-asking-tabs {
+	display: flex;
+	gap: 4px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.lead-asking-tab {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 200px;
+	padding: 2px 8px;
+	font-size: 12px;
+	color: var(--text-dim);
+	background: none;
+	border-color: transparent;
+}
+.lead-asking-tab[aria-selected="true"] {
+	color: var(--text);
+	background: var(--bg-elev-2);
+	border-color: var(--border);
 }
 .lead-asking-title {
+	flex: none;
 	font-size: 11px;
 	text-transform: uppercase;
 	letter-spacing: 0.06em;

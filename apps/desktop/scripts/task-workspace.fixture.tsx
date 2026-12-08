@@ -35,6 +35,35 @@ let changeMode: (mode: "side" | "full") => void;
 let nextBrowserView: (() => Promise<{ url: string }>) | undefined;
 let installPrompts = 0;
 
+const macListeners = new Set<() => void>();
+let grantTerminal = "b";
+let grantState: "pending" | "allowed" | null = null;
+let browserRoute: SessionDTO["browserRoute"];
+let macOnline = false;
+window.ateamHost = {
+	macBrowserSessions: async () =>
+		grantState
+			? [
+					{
+						id: "grant",
+						box: "test-box",
+						task: "Task workspace",
+						taskId: "task",
+						terminalId: grantTerminal,
+						state: grantState,
+						expiresAt: Date.now() + 3600000,
+					},
+				]
+			: [],
+	onMacBrowserSessions: (fn: () => void) => {
+		macListeners.add(fn);
+		return () => macListeners.delete(fn);
+	},
+	macBrowserDecide: async (_id: string, allow: boolean) => {
+		grantState = allow ? "allowed" : null;
+		for (const fn of macListeners) fn();
+	},
+} as typeof window.ateamHost;
 window.ateam = {
 	pty: {
 		listForTask: async (id: string) =>
@@ -42,6 +71,7 @@ window.ateam = {
 				? (live.map((terminalId) => ({
 						terminalId,
 						taskId: id,
+						browserRoute: terminalId === "a" ? browserRoute : undefined,
 						agentId: "shell",
 						status: "idle",
 					})) as SessionDTO[])
@@ -72,6 +102,12 @@ window.ateam = {
 	settings: { get: async () => ({ settings: { client: { pinnedSkills: [] } } }) },
 	skills: { list: async () => [] },
 	browser: {
+		selectSession: async (task: string, terminal: string, target: string) => {
+			if (task !== "task" || terminal !== "a") throw new Error("Wrong session");
+			if (target === "preferred" && !macOnline) throw new Error("Browser unavailable");
+			browserRoute = target === "preferred" ? "preferred" : "own";
+			for (const fn of exits) fn();
+		},
 		view: async (id: string) => {
 			const next = nextBrowserView;
 			nextBrowserView = undefined;
@@ -80,12 +116,6 @@ window.ateam = {
 	},
 	utils: {},
 } as unknown as AteamApi;
-Object.assign(window, {
-	ateamHost: {
-		macBrowserSessions: async () => [],
-		onMacBrowserSessions: () => () => {},
-	},
-});
 
 function Harness() {
 	const [task, setTask] = useState(initial);
@@ -152,6 +182,73 @@ Object.assign(window, {
 			if (!ok) throw new Error(name);
 			checks.push(name);
 		};
+		await pause();
+		changeTask({ ...initial, browserHost: "mac:fixture" });
+		grantState = "pending";
+		for (const fn of macListeners) fn();
+		await pause();
+		const byText = (text: string) =>
+			[...document.querySelectorAll<HTMLButtonElement>("button")].find(
+				(b) => b.textContent?.trim() === text,
+			)!;
+		const row = () => document.querySelector<HTMLElement>(".panel .actions")!;
+		const height = row().offsetHeight;
+		byText("Allow for this task session").click();
+		await pause();
+		check(
+			!document.querySelector(".panel-question") && document.querySelector(".browser-grant"),
+			"approval collapses into the session toolbar",
+		);
+		for (const mode of ["side", "full"] as const) {
+			changeMode(mode);
+			await pause();
+			const pill = document.querySelector<HTMLElement>(".browser-grant")!;
+			const editor = pill.nextElementSibling!.getBoundingClientRect();
+			check(
+				row().offsetHeight === height &&
+					pill.getBoundingClientRect().right <= editor.left &&
+					row().scrollWidth <= row().clientWidth + 1,
+				`grant and editor fit in the ${mode} toolbar`,
+			);
+		}
+		clickButton("Stop Mac Chrome access for this session");
+		await pause();
+		check(!document.querySelector(".browser-grant"), "Stop removes the grant pill");
+		grantTerminal = "a";
+		grantState = "pending";
+		for (const fn of macListeners) fn();
+		await pause();
+		byText("Allow for this task session").click();
+		await pause();
+		check(terminal("a") && document.querySelector(".browser-grant"), "approving a sibling selects its session and exposes Stop");
+		clickButton("Stop Mac Chrome access for this session");
+		await pause();
+		browserRoute = "unavailable";
+		for (const fn of exits) fn();
+		await pause();
+		byText("Use own browser").click();
+		await pause();
+		check(
+			document.querySelector(".browser-session-choice")?.textContent?.includes("Using this box"),
+			"explicit choice selects the box browser",
+		);
+		byText("Retry Mac Chrome").click();
+		await pause();
+		check(
+			String(errors.pop()).includes("unavailable") && !!byText("Retry Mac Chrome"),
+			"failed retry keeps the box browser and retry control",
+		);
+		macOnline = true;
+		byText("Retry Mac Chrome").click();
+		await pause();
+		check(
+			document.querySelector(".browser-session-choice")?.textContent ===
+				"Preferred browser is ready.",
+			"successful retry returns to the preferred browser on the same terminal",
+		);
+		browserRoute = undefined;
+		for (const fn of exits) fn();
+		changeTask(initial);
 		await pause();
 		const firstSnapshot = snapshots.get("a");
 		tab("Plan")!.click();

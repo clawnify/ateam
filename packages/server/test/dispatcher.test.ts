@@ -1063,6 +1063,14 @@ describe("createDispatcher", () => {
 				return t;
 			};
 			const vanished = mk("vanished", join(dir, "gone"), 210);
+			// The project folder is a repo with work of its own, and a task folder
+			// inside it is a plain folder again (its worktree removed, a tool's
+			// settings file written back). Its verdict must not count the project's.
+			await gitFor(dir).raw(["init", "-q"]);
+			await Bun.write(join(dir, "project-only.txt"), "p");
+			const strandedTree = join(dir, "stranded");
+			await Bun.write(join(strandedTree, ".claude", "settings.local.json"), "{}");
+			const stranded = mk("stranded", strandedTree, 5);
 			const cleanTree = join(dir, "clean");
 			await gitFor(dir).raw(["init", "-q", cleanTree]);
 			const clean = mk("clean", cleanTree, 2);
@@ -1085,6 +1093,12 @@ describe("createDispatcher", () => {
 				reason: "merged, worktree folder already gone",
 			});
 			expect(by(vanished.id).task.gitStatus).toBeNull();
+			// Folder there but no longer a worktree: as gone, said as such.
+			expect(by(stranded.id)).toMatchObject({
+				recommended: true,
+				reason: "merged, folder is no longer a git worktree",
+			});
+			expect(by(stranded.id).task.gitStatus).toBeNull();
 			// On disk and clean: the stored 2 gives way to what git status says.
 			expect(by(clean.id).recommended).toBe(true);
 			expect(by(clean.id).task.gitStatus?.dirty).toBe(0);
@@ -1181,6 +1195,54 @@ describe("pty sizing across clients", () => {
 		await d2.handle(CH.ptyResize, ["t", 11, 11]);
 		await d2.handle(CH.ptyWrite, ["t", "k"]);
 		expect(e.calls).toEqual(["resize t 10x10", "resize t 11x11", "write t k"]);
+	});
+
+	it("loops:delete archives the loop's task when a move asks, and only then", async () => {
+		const db = createTestDb();
+		const { engine, taskUpdated } = makeEngine(db);
+		(engine.services as unknown as { loopRunner: unknown }).loopRunner = {
+			describe: () => [],
+			deleteUserLoop: (id: string) => {
+				repo.deleteLoop(db, id);
+				return [];
+			},
+		};
+		const d = createDispatcher(engine);
+		const project = repo.upsertProject(db, { repoPath: "/r/m", name: "M", defaultBranch: "main" });
+		const seed = (n: string) => {
+			const task = repo.createTask(db, {
+				projectId: project!.id,
+				name: n,
+				slug: n,
+				branch: n,
+				baseBranch: "main",
+				worktreePath: `/r/m/.ateam/worktrees/${n}`,
+			});
+			repo.ensureLoop(db, {
+				id: `loop-${n}`,
+				definitionId: `loop-${n}`,
+				scopeKey: null,
+				kind: "user",
+				templateId: "agent-session",
+				name: n,
+				projectId: project!.id,
+				config: { prompt: "p", taskId: task.id },
+				enabled: true,
+			});
+			return task.id;
+		};
+		const moved = seed("moved");
+		const deleted = seed("deleted");
+
+		await d.handle(CH.loopsDelete, ["loop-moved", { archiveTask: true }]);
+		expect(repo.getTask(db, moved)?.archivedAt).toBeNumber();
+		expect(taskUpdated).toEqual([moved]);
+
+		// A plain delete, as the Loops panel's trash button sends it (and as an
+		// RPC carries a missing option: null), leaves the task as it was.
+		await d.handle(CH.loopsDelete, ["loop-deleted", null]);
+		expect(repo.getTask(db, deleted)?.archivedAt ?? null).toBeNull();
+		expect(repo.getLoop(db, "loop-deleted")).toBeUndefined();
 	});
 
 	describe("loop schedules", () => {

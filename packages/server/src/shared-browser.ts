@@ -41,7 +41,12 @@ export class SharedBrowserHost {
 		return this.pending > 0;
 	}
 
-	async call(service: unknown, body: unknown, allowed: () => boolean): Promise<BrowserReply> {
+	async call(
+		service: unknown,
+		body: unknown,
+		allowed: () => boolean,
+		signal?: AbortSignal,
+	): Promise<BrowserReply> {
 		if (service !== "desktop" && service !== "taskwindow")
 			throw new Error("Unknown browser service.");
 		if (typeof body !== "string" || Buffer.byteLength(body) > MAX_BROWSER_BYTES)
@@ -62,6 +67,7 @@ export class SharedBrowserHost {
 			const health = new URL("/health", config.url);
 			const until = Date.now() + 20_000;
 			for (;;) {
+				signal?.throwIfAborted();
 				const probe = await fetch(health, {
 					signal: AbortSignal.timeout(1500),
 					redirect: "error",
@@ -86,7 +92,10 @@ export class SharedBrowserHost {
 				},
 				body,
 				redirect: "error",
-				signal: AbortSignal.timeout(BROWSER_TIMEOUT - 25_000),
+				signal: AbortSignal.any([
+					AbortSignal.timeout(BROWSER_TIMEOUT - 25_000),
+					...(signal ? [signal] : []),
+				]),
 			});
 			return { status: res.status, body: await res.text() };
 		} finally {

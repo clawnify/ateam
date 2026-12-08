@@ -7,6 +7,7 @@ import {
 	buildAgentEnv,
 	codexBoardMcpArgs,
 	codexHookArgs,
+	customOpenCodeTuiConfig,
 	ensureBoardMcpConfig,
 	ensureClaudeHooks,
 	ensureNotifyScript,
@@ -354,6 +355,77 @@ test("an existing browser-only hook is upgraded in place", async () => {
 	);
 	expect(browser).toHaveLength(1);
 	expect(browser[0].matcher).toBe("mcp__(taskwindow|desktop)__.*");
+});
+
+test("the explicit OpenCode TUI config keeps relative plugins and file references", async () => {
+	const file = join(dir, "custom-tui.jsonc");
+	await writeFile(
+		file,
+		'{ // keep settings\n "theme": "{file:theme}", "tui":{"plugin": [["./local.js", {"active":true}]],"attention":{"sounds":{"done":"sounds/done.wav","error":"file:///opt/sounds/error.wav"}}}, }',
+	);
+	const result = await customOpenCodeTuiConfig(join(dir, "hooks"), file);
+	const config = JSON.parse(await readFile(result, "utf8"));
+	expect(config.attention.sounds.error).toBe("file:///opt/sounds/error.wav");
+	expect(await customOpenCodeTuiConfig(join(dir, "unwritable-missing-parent"), file)).toBe(file);
+	expect(config.attention.sounds.done).toBe(join(dir, "sounds/done.wav"));
+	expect(config.theme).toBe("{file:" + join(dir, "theme") + "}");
+	expect(fileURLToPath(config.plugin[0][0])).toBe(join(dir, "local.js"));
+	expect(config.plugin[0][1].active).toBe(true);
+	expect(fileURLToPath(config.plugin[1])).toBe(join(dir, "hooks/opencode-tui/inbox.mjs"));
+});
+
+test("the TUI checks the visible route before submitting a leased message", async () => {
+	const probe = join(dir, "opencode-picker-probe.mjs");
+	await writeFile(
+		probe,
+		`
+		import plugin from "./hooks/opencode-tui/inbox.mjs";
+		const route = { current: { name: "session", params: { sessionID: "first" } } };
+		const delivered = [], receipts = [], requests = [];
+		let tick, dispose;
+		globalThis.setInterval = fn => { tick = fn; };
+		globalThis.fetch = async (url) => {
+			if (url.pathname.endsWith("/ack")) {
+				receipts.push(url.searchParams.get("entered"));
+				return new Response(null, {status:204});
+			}
+			return new Promise(resolve => requests.push({url, resolve}));
+		};
+		const lifecycle = { signal: new AbortController().signal, onDispose: fn => { dispose = fn; } };
+		await plugin.tui({route, state:{session:{get: id => id === "child" ? {parentID:"first"} : {id}, status:()=>({type:"idle"})}}, lifecycle,
+			client:{session:{message: async () => ({response:{status:404}}), promptAsync: async ({sessionID}) => { delivered.push(sessionID); return {}; }}}});
+		const reply = (id) => Response.json({deliveryId:id, messageId:"msg_abc", text:"test"});
+		if (requests[0].url.searchParams.get("conversationId") !== "first") throw Error("missing initial selection");
+		route.current.params.sessionID = "second";
+		requests[0].resolve(reply("stale"));
+		await new Promise(resolve => setTimeout(resolve, 0));
+		route.current.params.sessionID = "child";
+		tick();
+		if (requests[1].url.searchParams.get("conversationId") || requests[1].url.searchParams.get("state") !== "busy") throw Error("inspected subagent adopted");
+		route.current.params.sessionID = "second";
+		const pending = tick();
+		if (requests[2].url.searchParams.get("conversationId") !== "second") throw Error("picker switch missed");
+		requests[2].resolve(reply("current"));
+		await pending;
+		dispose();
+		console.log(JSON.stringify({delivered, receipts}));
+	`,
+	);
+	const child = Bun.spawn([process.execPath, probe], {
+		env: {
+			...process.env,
+			ATEAM_HOOK_PORT: "1",
+			ATEAM_TERMINAL_ID: "pane",
+			ATEAM_TERMINAL_TOKEN: "test",
+		},
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	expect(await child.exited).toBe(0);
+	expect(JSON.parse(await new Response(child.stdout).text())).toEqual({
+		delivered: ["second"],
+		receipts: ["0", "1"],
+	});
 });
 
 test("OpenCode desktop and browser calls send BrowserUse through the shipped plugin", async () => {

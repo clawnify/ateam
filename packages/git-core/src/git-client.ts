@@ -1,3 +1,4 @@
+import { dirname, resolve } from "node:path";
 import simpleGit, {
 	type SimpleGit,
 	type SimpleGitOptions,
@@ -47,6 +48,29 @@ export function gitFor(
 		GIT_OPTIONAL_LOCKS: "0",
 		GIT_TERMINAL_PROMPT: "0",
 		...options?.env,
+	});
+}
+
+/**
+ * `gitFor` for a task's worktree, which is always the top of its own checkout
+ * (`git worktree add` made it). Git is stopped from climbing above it: a task
+ * folder that is no longer a worktree (removed by hand or another tool, then
+ * recreated by something writing into it) sits inside the project's main
+ * checkout, and plain git would walk up into that checkout, reporting its
+ * changes as the task's and committing onto whatever branch it has out. With
+ * the parent as a ceiling, git there fails as "not a git repository", which
+ * every reader already treats as "can't read this worktree".
+ *
+ * Only for task worktrees: a project may be registered at a subfolder of its
+ * repository, where climbing is how git finds the repo.
+ */
+export function worktreeGit(
+	worktreePath: string,
+	options?: { abort?: AbortSignal; env?: Record<string, string> },
+): SimpleGit {
+	return gitFor(worktreePath, {
+		...options,
+		env: { GIT_CEILING_DIRECTORIES: dirname(resolve(worktreePath)), ...options?.env },
 	});
 }
 

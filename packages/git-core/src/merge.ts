@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { GitCoreError } from "./errors";
-import { gitFor, safeRaw } from "./git-client";
+import { gitFor, safeRaw, worktreeGit } from "./git-client";
 import { push, trackingStatus } from "./sync";
 import { parseWorktreeList } from "./worktree-list";
 
@@ -149,7 +149,7 @@ export async function detectMerged(input: {
 	branch: string;
 	baseBranch: string;
 }): Promise<DetectMergedResult> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	// Ask about the branch the worktree is ON, not the one the task was created
 	// with: an agent often cuts a fresh branch inside its worktree (a loop opens
 	// one per run), and that is the branch whose PR gets merged. Detached HEAD,

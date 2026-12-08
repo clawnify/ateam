@@ -68,6 +68,8 @@ export const HOST_CH = {
 	macBrowserDecide: "host:macBrowserDecide",
 	evtMacBrowserSessions: "host:evtMacBrowserSessions",
 	macLinkSet: "host:macLinkSet",
+	/** Put this Mac (null) or a box in Linked, or take it out (the Settings → Boxes map). */
+	linkedSet: "host:linkedSet",
 	/** Clone+register a repo onto a specific box (connect it first). */
 	provision: "host:provision",
 	/** Install the ateam engine on a reachable SSH box, then connect to it. */
@@ -222,6 +224,10 @@ export interface PhonePairingBox {
 	/** locked: in the link with a code. open: in it by its address alone. noPort:
 	 *  the phone can't reach it. failed: the box didn't answer (`error` says how). */
 	state: "locked" | "open" | "noPort" | "failed";
+	/** The one-time pairing code issued for this box when `state === "locked"`. */
+	code?: string;
+	/** Paired device count sampled right before issuing the code, when `state === "locked"`. */
+	devices?: number;
 	error?: string;
 }
 
@@ -264,6 +270,8 @@ export interface CrossBoxStatusDTO {
 	pending: number;
 	waiting: string[];
 	on: boolean;
+	/** Boxes taken out of Linked on the map (client.unlinked). */
+	unlinked?: string[];
 	boxes: {
 		alias: string;
 		/** Why it is left out, or why other boxes can't reach it. */
@@ -343,9 +351,10 @@ export interface AteamHost {
 	pairingRevoke(alias: string, id: string): Promise<PairingStatusDTO>;
 	/** Lock an open box to the devices paired with it, starting with this Mac. */
 	pairingLock(alias: string): Promise<PairingStatusDTO>;
-	/** The QR that puts every box this Mac holds on a phone: a fresh code for each
-	 *  locked one, the address alone for an open one. */
-	phonePairing(): Promise<PhonePairing>;
+	/** The QR and link that puts held boxes on a phone: a fresh code for each
+	 *  locked one, the address alone for an open one. Pass `aliases` to include
+	 *  only selected boxes. */
+	phonePairing(aliases?: string[]): Promise<PhonePairing>;
 	/** Whether the boxes reach each other (cross-box, v30), and how each one's
 	 *  links are doing. */
 	sharedBrowserSet(
@@ -366,6 +375,12 @@ export interface AteamHost {
 	onMacBrowserSessions(cb: () => void): () => void;
 	/** Turn that on or off: this Mac joins, or leaves, the links of every box it holds. */
 	macLinkSet(on: boolean): Promise<MacLinkStatusDTO>;
+	/** Put this Mac (`null`) or a box in Linked on the Settings → Boxes map, or take
+	 *  it out: everything in Linked reaches everything else in it. */
+	linkedSet(
+		member: string | null,
+		linked: boolean,
+	): Promise<{ cross: CrossBoxStatusDTO; mac: MacLinkStatusDTO }>;
 	/** Connect the box if needed, then clone+register a repo ON it from its remote URL
 	 *  (so a task can run there). Returns the box's project row for that repo. */
 	provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO>;

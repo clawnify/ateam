@@ -168,9 +168,9 @@ export function droppedIdentities(before: SavedConnection[], after: SavedConnect
 	return [...new Set(dropped)];
 }
 
-/** What a card is called: the box's name at its provider, else its host. */
+/** What a card is called: the box's name at its provider, its paired label, else its host. */
 export function boxTitle(b: SavedConnection): string {
-	return wakeMachineName(b.provider) || b.host;
+	return wakeMachineName(b.provider) || b.label || b.host;
 }
 
 /** The line under the title: the address the title doesn't already show, then the provider. */
@@ -204,6 +204,7 @@ function isConnection(v: unknown): v is SavedConnection {
 	if (typeof v !== "object" || v === null) return false;
 	const c = v as Record<string, unknown>;
 	if (typeof c.host !== "string" || !c.host.trim() || typeof c.port !== "string") return false;
+	if (c.label !== undefined && typeof c.label !== "string") return false;
 	if (c.ssh !== undefined) {
 		if (!c.ssh || typeof c.ssh !== "object") return false;
 		const ssh = c.ssh as Record<string, unknown>;

@@ -6,6 +6,7 @@ import { boxSupports, type CallView, heldReason, UNDO_MS } from "@ateam/protocol
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import Svg, { Rect } from "react-native-svg";
 import {
 	callsAvailable,
 	leadCall,
@@ -32,8 +33,21 @@ function callWords(call: CallView): string {
 	return "";
 }
 
+/** Symmetric audio-bars glyph for the resting voice button inside the Lead pill. */
+function VoiceBarsIcon({ size = 18, color }: { size?: number; color: string }) {
+	return (
+		<Svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+			<Rect x="2.5" y="8.5" width="2" height="3" rx="1" fill={color} />
+			<Rect x="6" y="5.5" width="2" height="9" rx="1" fill={color} />
+			<Rect x="9.5" y="3" width="2" height="14" rx="1" fill={color} />
+			<Rect x="13" y="5.5" width="2" height="9" rx="1" fill={color} />
+			<Rect x="16.5" y="8.5" width="2" height="3" rx="1" fill={color} />
+		</Svg>
+	);
+}
+
 /** Whether this phone can call at all (src/lead-call.ts callsAvailable). */
-function useCallsAvailable(): boolean {
+export function useCallsAvailable(): boolean {
 	const [on, setOn] = useState(false);
 	useEffect(() => {
 		let live = true;
@@ -52,6 +66,7 @@ export function CallButton({
 	onUpdateBox,
 	keyMissing,
 	onAddKey,
+	variant = "icon",
 }: {
 	boxLabel?: string | null;
 	boxVersion: number;
@@ -61,6 +76,8 @@ export function CallButton({
 	keyMissing?: () => Promise<boolean>;
 	/** That box's AI keys page (AiKeysScreen). */
 	onAddKey?: () => void;
+	/** "icon" for header actions; "pill" for the 38pt solid circle inside the Lead input pill. */
+	variant?: "icon" | "pill";
 }) {
 	const call = useLeadCall();
 	const available = useCallsAvailable();
@@ -106,6 +123,24 @@ export function CallButton({
 		}
 		void leadCall.start();
 	};
+
+	if (variant === "pill") {
+		return (
+			<Pressable
+				style={[styles.pillBtn, on && styles.pillBtnLive]}
+				onPress={() => (on ? leadCall.hangUp() : void start())}
+				hitSlop={6}
+				accessibilityRole="button"
+				accessibilityLabel={on ? "Hang up" : "Call the Lead"}
+			>
+				{on ? (
+					<Feather name="phone-off" size={16} color="#15151a" />
+				) : (
+					<VoiceBarsIcon size={18} color="#15151a" />
+				)}
+			</Pressable>
+		);
+	}
 
 	return (
 		<Pressable
@@ -204,6 +239,15 @@ function Button({
 }
 
 const styles = StyleSheet.create({
+	pillBtn: {
+		width: 38,
+		height: 38,
+		borderRadius: 19,
+		backgroundColor: C.ink,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	pillBtnLive: { backgroundColor: C.green },
 	wrap: { gap: 6 },
 	state: { gap: 8 },
 	row: { flexDirection: "row", alignItems: "center", gap: 8 },

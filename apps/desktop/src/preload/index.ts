@@ -24,7 +24,6 @@ import {
 	type InstallLogEvent,
 } from "../shared/host";
 import { type AteamTheme, THEME_CH, themeOrDefault } from "../shared/theme";
-import { type AteamWindow, WINDOW_CH } from "../shared/window";
 
 // A notification can open a new window before React subscribes. Keep the
 // latest destination until the dashboard is ready to take it.
@@ -98,7 +97,9 @@ const api: AteamApi = {
 		install: (taskId) => ipcRenderer.invoke(CH.editorInstall, taskId),
 	},
 	browser: {
-		view: (taskId) => ipcRenderer.invoke(CH.browserViewUrl, taskId),
+		selectSession: (taskId, terminalId, target) =>
+			ipcRenderer.invoke(CH.browserSessionSelect, taskId, terminalId, target),
+		view: (taskId, terminalId) => ipcRenderer.invoke(CH.browserViewUrl, taskId, terminalId),
 		install: (taskId) => ipcRenderer.invoke(CH.browserInstall, taskId),
 	},
 	search: {
@@ -119,7 +120,8 @@ const api: AteamApi = {
 		templates: () => ipcRenderer.invoke(CH.loopsTemplates),
 		create: (input) => ipcRenderer.invoke(CH.loopsCreate, input),
 		update: (input) => ipcRenderer.invoke(CH.loopsUpdate, input),
-		remove: (id) => ipcRenderer.invoke(CH.loopsDelete, id),
+		remove: (id, opts) => ipcRenderer.invoke(CH.loopsDelete, id, opts),
+		state: (id) => ipcRenderer.invoke(CH.loopsState, id),
 		onUpdated: (cb: (loops: LoopDTO[]) => void) => {
 			const handler = (_: unknown, loops: LoopDTO[]) => cb(loops);
 			ipcRenderer.on(CH.evtLoopsUpdated, handler);
@@ -218,7 +220,7 @@ const host: AteamHost = {
 	pairingInvite: (alias) => ipcRenderer.invoke(HOST_CH.pairingInvite, alias),
 	pairingRevoke: (alias, id) => ipcRenderer.invoke(HOST_CH.pairingRevoke, alias, id),
 	pairingLock: (alias) => ipcRenderer.invoke(HOST_CH.pairingLock, alias),
-	phonePairing: () => ipcRenderer.invoke(HOST_CH.phonePairing),
+	phonePairing: (aliases) => ipcRenderer.invoke(HOST_CH.phonePairing, aliases),
 	sharedBrowserSet: (worker, owner, access) =>
 		ipcRenderer.invoke(HOST_CH.sharedBrowserSet, worker, owner, access),
 	sharedBrowserRevoke: (owner, device) =>
@@ -235,6 +237,7 @@ const host: AteamHost = {
 	},
 	macLinkStatus: () => ipcRenderer.invoke(HOST_CH.macLinkStatus),
 	macLinkSet: (on) => ipcRenderer.invoke(HOST_CH.macLinkSet, on),
+	linkedSet: (member, linked) => ipcRenderer.invoke(HOST_CH.linkedSet, member, linked),
 	provision: (alias, input) => ipcRenderer.invoke(HOST_CH.provision, alias, input),
 	install: (dest, opts) => ipcRenderer.invoke(HOST_CH.install, dest, opts),
 	createBox: (spec) => ipcRenderer.invoke(HOST_CH.createBox, spec),
@@ -328,7 +331,7 @@ const lead: AteamLead = {
 	callStart: (sdp, input) => ipcRenderer.invoke(LEAD_CH.callStart, sdp, input),
 	callJudge: (pieces, context, opts) =>
 		ipcRenderer.invoke(LEAD_CH.callJudge, pieces, context, opts),
-	callActive: (on) => ipcRenderer.invoke(LEAD_CH.callActive, on),
+	callActive: (on, lease) => ipcRenderer.invoke(LEAD_CH.callActive, on, lease),
 	callNudge: (task, reply) => ipcRenderer.invoke(LEAD_CH.callNudge, task, reply),
 };
 contextBridge.exposeInMainWorld("ateamLead", lead);
@@ -346,13 +349,3 @@ const theme: AteamTheme = {
 	},
 };
 contextBridge.exposeInMainWorld("ateamTheme", theme);
-
-const nativeWindow: AteamWindow = {
-	isFullScreen: () => ipcRenderer.sendSync(WINDOW_CH.fullScreen),
-	onFullScreen: (cb) => {
-		const handler = (_: unknown, fullScreen: boolean) => cb(fullScreen);
-		ipcRenderer.on(WINDOW_CH.evtFullScreen, handler);
-		return () => ipcRenderer.off(WINDOW_CH.evtFullScreen, handler);
-	},
-};
-contextBridge.exposeInMainWorld("ateamWindow", nativeWindow);

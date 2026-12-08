@@ -74,13 +74,16 @@ export function bootstrap(db: SqliteExecutor): void {
 			agent_id TEXT NOT NULL,
 			terminal_id TEXT NOT NULL UNIQUE,
 			agent_session_id TEXT,
+			peer_route_id TEXT,
+			peer_initial_conversation TEXT,
 			status TEXT NOT NULL DEFAULT 'idle',
 			pid INTEGER,
 			cwd TEXT NOT NULL,
 			started_at INTEGER,
 			last_event_at INTEGER,
 			exited_at INTEGER,
-			exit_reason TEXT
+			exit_reason TEXT,
+			browser_route TEXT
 		);
 		CREATE INDEX IF NOT EXISTS agent_sessions_task_idx ON agent_sessions (task_id);
 
@@ -267,7 +270,10 @@ export function bootstrap(db: SqliteExecutor): void {
 		// no known conversation to resume, and no claim about how it ended — so
 		// history is never mistaken for tabs that were open at shutdown.
 		"ALTER TABLE agent_sessions ADD COLUMN agent_session_id TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN peer_route_id TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN peer_initial_conversation TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN browser_route TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
@@ -285,5 +291,8 @@ export function bootstrap(db: SqliteExecutor): void {
 		"UPDATE settings SET installation_id = lower(hex(randomblob(16))) WHERE installation_id IS NULL",
 	);
 	// The column must exist before an older database can create this index.
+	db.exec(
+		"CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_peer_route_idx ON agent_sessions (peer_route_id)",
+	);
 	db.exec("CREATE INDEX IF NOT EXISTS tasks_issue_url_idx ON tasks (issue_url)");
 }

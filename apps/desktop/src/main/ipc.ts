@@ -98,7 +98,7 @@ export interface NativeHandlers {
 	 *  Client-native because reaching the port is transport knowledge (host.ts). */
 	editorUrl: (taskId: string) => Promise<{ url: string } | { needsInstall: true }>;
 	/** Resolve a task's box browser URL, for the same reason as editorUrl. */
-	browserUrl: (taskId: string) => Promise<{ url: string }>;
+	browserUrl: (taskId: string, terminalId?: string) => Promise<{ url: string }>;
 }
 
 /**
@@ -170,7 +170,7 @@ export function registerIpc(router: Router, native: NativeHandlers): void {
 	// Detach a project into its own OS window. Not an engine method — it drives
 	// BrowserWindows, which only the desktop host has.
 	ipcMain.handle(CH.editorOpenUrl, (_e, taskId: string) => native.editorUrl(taskId));
-	ipcMain.handle(CH.browserViewUrl, (_e, taskId: string) => native.browserUrl(taskId));
+	ipcMain.handle(CH.browserViewUrl, (_e, taskId: string, terminalId?: string) => native.browserUrl(taskId, terminalId));
 
 	ipcMain.handle(CH.windowOpenProject, async (_e, projectId: string) => {
 		native.openProjectWindow(projectId);

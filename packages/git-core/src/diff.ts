@@ -2,7 +2,7 @@ import { copyFile, mkdir, mkdtemp, open, rm, stat, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SimpleGit } from "simple-git";
-import { baseRef, gitFor, safeRaw } from "./git-client";
+import { baseRef, safeRaw, worktreeGit } from "./git-client";
 
 export interface DiffFile {
 	path: string;
@@ -249,7 +249,7 @@ async function withWorktreeSnapshot<T>(
 			await copyFile(index, join(dir, "index"));
 			await mkdir(join(dir, "objects"));
 			await writeFile(join(dir, "paths"), include.join("\0"));
-			const snap = gitFor(worktreePath, {
+			const snap = worktreeGit(worktreePath, {
 				env: {
 					GIT_INDEX_FILE: join(dir, "index"),
 					GIT_OBJECT_DIRECTORY: join(dir, "objects"),
@@ -318,7 +318,7 @@ async function landedSets(
  * plus unstaged changes. Nothing is written to the worktree or its repo.
  */
 export async function diff(input: DiffInput): Promise<DiffResult> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	const files = new Map<string, DiffFile>();
 
 	const base = input.baseBranch ? await baseRef(git, input.baseBranch) : null;
@@ -414,7 +414,7 @@ async function filePatch(
 
 /** The unified patch for a single file (lazily fetched by the viewer). */
 export async function fileDiff(input: FileDiffInput): Promise<string> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	const base = input.baseBranch ? await baseRef(git, input.baseBranch) : null;
 	const landed = base ? await landedSets(input.worktreePath, git, base) : null;
 	return filePatch(git, base, landed, input.file);
@@ -434,7 +434,7 @@ export interface PatchesInput {
  * in memory, and doing it per file made a 40-file change cost 40 merges.
  */
 export async function patches(input: PatchesInput): Promise<{ path: string; patch: string }[]> {
-	const git = gitFor(input.worktreePath);
+	const git = worktreeGit(input.worktreePath);
 	const base = input.baseBranch ? await baseRef(git, input.baseBranch) : null;
 	const landed = base ? await landedSets(input.worktreePath, git, base) : null;
 	const out: { path: string; patch: string }[] = [];

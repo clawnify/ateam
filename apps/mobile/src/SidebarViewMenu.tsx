@@ -30,8 +30,9 @@ export const SIDEBAR_STATUSES: { value: KanbanColumn; label: string }[] = [
 	{ value: "todo", label: "Backlog" },
 	{ value: "merged", label: "Done" },
 ];
-const GROUPINGS: { value: TaskGrouping; label: string }[] = [
+const GROUPINGS: { value: TaskGrouping; label: string; allOnly?: boolean }[] = [
 	{ value: "none", label: "None" },
+	{ value: "project", label: "Project", allOnly: true },
 	{ value: "status", label: "Status" },
 	{ value: "machine", label: "Machine" },
 	{ value: "updated", label: "Last updated" },
@@ -100,6 +101,7 @@ export function SidebarViewMenu({
 	onMarkAllRead,
 	marking,
 	error,
+	allProjects = false,
 }: {
 	view: SidebarView;
 	onView: (v: SidebarView) => void;
@@ -111,7 +113,10 @@ export function SidebarViewMenu({
 	onMarkAllRead: () => void;
 	marking: boolean;
 	error?: string | null;
+	/** Show the "Project" grouping option while browsing All projects. */
+	allProjects?: boolean;
 }) {
+	const groupings = allProjects ? GROUPINGS : GROUPINGS.filter((g) => !g.allOnly);
 	const button = useRef<View>(null);
 	const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
 	const [menu, setMenu] = useState<Menu>("root");
@@ -196,7 +201,7 @@ export function SidebarViewMenu({
 								<>
 									<Row
 										label="Grouping"
-										value={GROUPINGS.find((g) => g.value === view.grouping)?.label ?? "None"}
+										value={groupings.find((g) => g.value === view.grouping)?.label ?? "None"}
 										onPress={() => setMenu("Grouping")}
 									/>
 									<Row
@@ -234,7 +239,7 @@ export function SidebarViewMenu({
 								</>
 							)}
 							{menu === "Grouping" &&
-								GROUPINGS.map((g) => (
+								groupings.map((g) => (
 									<Row
 										key={g.value}
 										label={g.label}

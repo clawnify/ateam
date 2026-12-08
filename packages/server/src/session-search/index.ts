@@ -103,7 +103,7 @@ export interface SessionSearchInput {
 	query: string;
 	/** Run the model re-rank. Off = the lexical answer alone.
 	 *  The desktop only ever asks with `ai: true`: typing is answered from the
-	 *  tasks already in the window (name, branch, description), and reading the
+	 *  tasks already in the window (name, branch, summary, description), and reading the
 	 *  transcripts is what the "find the session that did this" row buys. */
 	ai?: boolean;
 	/** Which agent answers the re-rank; defaults to the configured agent. */

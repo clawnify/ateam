@@ -37,7 +37,7 @@ export function linkUrlOf(
 /** The `ateamgo://pair` link in the QR for pairing a phone with `box`: the phone
  *  reaches it where the other boxes do. Null when no other device can reach it. */
 export function pairLinkOf(
-	box: Pick<CrossBoxBox, "alias" | "wsAddr">,
+	box: Pick<CrossBoxBox, "alias" | "wsAddr"> & { name?: string | null },
 	code: string,
 ): string | null {
 	return phonePairLinkOf([{ ...box, code }]).link;
@@ -46,41 +46,68 @@ export function pairLinkOf(
 /** A box in the phone's QR, and the code it pairs with when it's locked. */
 export interface PhoneBox extends Pick<CrossBoxBox, "alias" | "wsAddr"> {
 	code: string | null;
+	/** Optional friendly name (shown on the phone instead of a raw IP). Omitted when
+	 *  absent or identical to the box's host. */
+	name?: string | null;
+}
+
+/** Friendly name from a box alias (strip `:port` on `host:port`, drop raw IPs). */
+export function friendlyBoxName(alias: string): string | undefined {
+	const trimmed = alias.trim();
+	const bare = trimmed.replace(/:\d+$/, "");
+	if (
+		!bare ||
+		/^(\[[0-9A-Fa-f:.]+\]|\d{1,3}(\.\d{1,3}){3}|(?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+)$/.test(bare)
+	) {
+		return undefined;
+	}
+	return bare;
 }
 
 /**
  * The `ateamgo://pair` link that puts every box on a phone in one scan (Settings →
- * Boxes → Pair your iPhone): `b=host,port,code` per box, with no code for an open box,
+ * Boxes → Pair a phone): `b=host,port,code` per box, with no code for an open box,
  * which the phone adds by its address alone. One locked box keeps the older form
- * (`host`, `port`, `code`), which every Ateam Go that pairs can read. Also the boxes
- * the phone can't reach (no network port, or one only the box itself can use).
+ * (`host`, `port`, `code`), which every Ateam Go that pairs can read. Optional
+ * friendly names ride in separate query params (`name` or parallel `n`), which older
+ * Ateam Go builds ignore. Also the boxes the phone can't reach (no network port, or
+ * one only the box itself can use).
  */
 export function phonePairLinkOf(boxes: PhoneBox[]): { link: string | null; unreachable: string[] } {
-	const at: { host: string; port: string; code: string | null }[] = [];
+	const at: { host: string; port: string; code: string | null; name: string }[] = [];
 	const unreachable: string[] = [];
 	for (const box of boxes) {
 		const url = linkUrlOf(box);
 		const m = "url" in url ? /^ws:\/\/(.+):(\d+)$/.exec(url.url) : null;
-		if (m?.[1] && m[2]) at.push({ host: m[1], port: m[2], code: box.code });
-		else unreachable.push(box.alias);
+		if (m?.[1] && m[2]) {
+			const rawName = box.name?.trim() ?? "";
+			const name = rawName && rawName.toLowerCase() !== m[1].toLowerCase() ? rawName : "";
+			at.push({ host: m[1], port: m[2], code: box.code, name });
+		} else unreachable.push(box.alias);
 	}
 	const enc = encodeURIComponent;
 	const [only, ...rest] = at;
 	if (!only) return { link: null, unreachable };
 	if (rest.length === 0 && only.code) {
+		const namePart = only.name ? `&name=${enc(only.name)}` : "";
 		return {
-			link: `ateamgo://pair?host=${enc(only.host)}&port=${only.port}&code=${enc(only.code)}`,
+			link: `ateamgo://pair?host=${enc(only.host)}&port=${only.port}&code=${enc(only.code)}${namePart}`,
 			unreachable,
 		};
 	}
 	const params = at.map((a) => `b=${enc(`${a.host},${a.port},${a.code ?? ""}`)}`);
+	if (at.some((a) => a.name)) {
+		for (const a of at) params.push(`n=${enc(a.name)}`);
+	}
 	return { link: `ateamgo://pair?${params.join("&")}`, unreachable };
 }
 
 /**
  * The links each held box should have. With cross-box on: one to every other held
  * box the others can reach, by its alias, and every link it has now to a box the
- * Mac isn't holding but still knows. Off: none. Plus why a box is left out.
+ * Mac isn't holding but still knows. Off: none. A box left out of Linked
+ * (`excluded`, client.unlinked) has none and is no other box's link. Plus why a
+ * box is left out.
  */
 export function planLinks(input: {
 	on: boolean;
@@ -89,7 +116,10 @@ export function planLinks(input: {
 	known: ReadonlySet<string>;
 	/** Each held box's links now (absent: it couldn't say). */
 	current: ReadonlyMap<string, BoxLinkDTO[]>;
+	/** Boxes the user took out of Linked on the Settings → Boxes map. */
+	excluded?: ReadonlySet<string>;
 }): { want: Map<string, { name: string; url: string }[]>; problems: Map<string, string> } {
+	const excluded = input.excluded ?? new Set<string>();
 	const want = new Map<string, { name: string; url: string }[]>();
 	const problems = new Map<string, string>();
 	const able: CrossBoxBox[] = [];
@@ -105,7 +135,7 @@ export function planLinks(input: {
 	}
 	const heldNames = new Set(input.held.map((b) => b.alias));
 	for (const b of able) {
-		if (!input.on) {
+		if (!input.on || excluded.has(b.alias)) {
 			want.set(b.alias, []);
 			continue;
 		}
@@ -116,11 +146,12 @@ export function planLinks(input: {
 		};
 		for (const other of able) {
 			const url = urlOf.get(other.alias);
-			if (other.alias !== b.alias && url) add(other.alias, url);
+			if (other.alias !== b.alias && url && !excluded.has(other.alias)) add(other.alias, url);
 		}
 		// A box the Mac isn't holding right now: the link stays while it is known.
 		for (const l of input.current.get(b.alias) ?? [])
-			if (!heldNames.has(l.name) && input.known.has(l.name)) add(l.name, l.url);
+			if (!heldNames.has(l.name) && input.known.has(l.name) && !excluded.has(l.name))
+				add(l.name, l.url);
 		want.set(b.alias, links);
 	}
 	return { want, problems };

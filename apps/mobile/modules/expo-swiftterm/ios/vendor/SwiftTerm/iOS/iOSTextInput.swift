@@ -130,17 +130,17 @@ extension TerminalView: UITextInput {
         }        
     }
     
+    // ATEAM PATCH (re-apply on SwiftTerm bump): autocorrect-safe replace using common-prefix
+    // diff (handles end-of-buffer and retroactive earlier-word fixes) and Kitty-aware sends.
     public func replace(_ range: UITextRange, withText text: String) {
-        guard let r = range as? TextRange else { return }
+        guard let r = coerceTextRange(range) else { return }
 
         guard _markedTextRange == nil else { return }
         uitiLog ("replace(range:\(r), withText:\(text.debugDescription)) \(textInputStateDescription())")
 
-        beginTextInputEdit()
-
-        // Send the edits to the terminal
-        // Delete the old by sending as many backspaces as needed
-        let oldText = textInputStorage[r.fullRange(in: textInputStorage)]
+        let oldStorage = textInputStorage
+        let fullRange = r.fullRange(in: oldStorage)
+        let oldText = oldStorage[fullRange]
         if !isAutoPeriodReplacement(text) {
             pendingAutoPeriodDeleteWasSpace = false
         }
@@ -148,28 +148,52 @@ extension TerminalView: UITextInput {
         if let normalized = normalizedAutoPeriodReplacementText(text, oldText: oldText, rangeToReplace: r) {
             replacementText = normalized
         }
-        let backspaces = oldText.count
-        for _ in 0..<backspaces {
-            self.send ([0x7f])
+
+        // Only rewrite when UIKit's selection ends at the end of textInputStorage (including
+        // a selected suffix word). UIKit's selectedTextRange setter does not move the PTY
+        // cursor, so mid-buffer replacements cannot safely assume PTY cursor alignment.
+        guard _selectedTextRange.endPosition.offset == oldStorage.count else {
+            return
         }
-        self.send (txt: replacementText)
+
+        var newStorage = oldStorage
+        newStorage.replaceSubrange(fullRange, with: replacementText)
+
+        let oldChars = Array(oldStorage)
+        let newChars = Array(newStorage)
+        var same = 0
+        while same < oldChars.count && same < newChars.count && oldChars[same] == newChars[same] {
+            same += 1
+        }
+        let backspaces = oldChars.count - same
+        let tail = String(newChars[same...])
+
+        beginTextInputEdit()
 
         let insertionIndex = r.startPosition.offset
-        textInputStorage.replaceSubrange(r.fullRange(in: textInputStorage), with: replacementText)
+        textInputStorage = newStorage
         if r.endPosition.offset <= _selectedTextRange.startPosition.offset {
             let selectionOffset = _selectedTextRange.startPosition.offset - insertionIndex
             let newSelectionOffset = selectionOffset - r.length + replacementText.count
-            let newSelectionIndex = newSelectionOffset + insertionIndex
-            _selectedTextRange = TextRange(from: TextPosition(offset:newSelectionIndex), 
-                                            to: TextPosition(offset: newSelectionIndex + _selectedTextRange.length))
+            let newSelectionIndex = clampOffset(newSelectionOffset + insertionIndex)
+            _selectedTextRange = TextRange(from: TextPosition(offset: newSelectionIndex),
+                                            to: TextPosition(offset: clampOffset(newSelectionIndex + _selectedTextRange.length)))
         } else if r.startPosition.offset >= _selectedTextRange.endPosition.offset {
             // NOOP
         } else {
-            let insertionEndPosition = TextPosition(offset:insertionIndex + replacementText.count)            
-            _selectedTextRange = TextRange(from: insertionEndPosition,  to: insertionEndPosition)
+            let insertionEndPosition = TextPosition(offset: clampOffset(insertionIndex + replacementText.count))
+            _selectedTextRange = TextRange(from: insertionEndPosition, to: insertionEndPosition)
         }
 
         endTextInputEdit()
+
+        for _ in 0..<backspaces {
+            self.sendBackspaceKey()
+        }
+        if !tail.isEmpty {
+            self.sendReplacementText(tail)
+        }
+        queuePendingDisplay()
     }
 
     /*
@@ -334,12 +358,23 @@ extension TerminalView: UITextInput {
         return result
     }
             
+    // ATEAM PATCH (re-apply on SwiftTerm bump): anchor UIKit autocorrect/QuickType geometry
+    // at the terminal cursor cell rather than the entire terminal bounds.
+    private func currentCursorRect() -> CGRect {
+        let buffer = terminal.displayBuffer
+        let vy = buffer.yBase + buffer.y
+        let doublePosition: CGFloat = (vy >= 0 && vy < buffer.lines.count && buffer.lines[vy].renderMode != .single) ? 2.0 : 1.0
+        let x = cellDimension.width * doublePosition * CGFloat(buffer.x)
+        let y = cellDimension.height * CGFloat(vy)
+        return CGRect(x: x, y: y, width: max(1, cellDimension.width), height: max(1, cellDimension.height))
+    }
+
     public func firstRect(for range: UITextRange) -> CGRect {
-        return bounds
+        return currentCursorRect()
     }
     
     public func caretRect(for position: UITextPosition) -> CGRect {
-        return bounds
+        return currentCursorRect()
     }
     
     public func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {

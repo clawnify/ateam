@@ -588,7 +588,8 @@ fi
 # ------------------------------------------------------------ browser -------
 
 # Only an explicit request installs it. New-box clients pass --browser by
-# default; reconnects and engine upgrades do not change the user's choice.
+# default; reconnects and engine upgrades do not change the user's choice, but
+# they do keep an installed browser's TaskWindow at the version they pin.
 # Before starting the engine: a phone can launch its first task as soon as the
 # engine answers. Never fetch main's script for a different/pinned engine release.
 if [ "$WANT_BROWSER" = 1 ]; then
@@ -602,6 +603,21 @@ if [ "$WANT_BROWSER" = 1 ]; then
 		info "WARNING: browser setup failed; terminal work is available. See $DATA_DIR/browser-install.log and retry from the Browser panel"
 		tail -5 "$DATA_DIR/browser-install.log"
 	fi
+elif [ -s "$DATA_DIR/browser/vnc-password" ] && [ -f "$TMP/install-browser.sh" ] &&
+	grep -qF -- '--taskwindow-only' "$APP_DIR/install-browser.sh"; then
+	# A browser installed earlier moves to the TaskWindow this release pins, so a
+	# box's TaskWindow is updated by updating the box and never by hand. Only
+	# TaskWindow: Chrome, apt and the desktop are left alone. An installer without
+	# --taskwindow-only (an older release) would run the whole install instead, so
+	# it is skipped. A failure keeps the TaskWindow already there and the update goes on.
+	step "update the browser's TaskWindow"
+	if TW_LOG="$(ATEAM_DATA_DIR="$DATA_DIR" bash "$APP_DIR/install-browser.sh" --taskwindow-only 2>&1)"; then
+		info "$(printf '%s\n' "$TW_LOG" | tail -1 | sed 's/^ *//')"
+	else
+		info "WARNING: TaskWindow wasn't updated; the browser keeps the one it has. See $DATA_DIR/browser-install.log"
+		printf '%s\n' "$TW_LOG" | tail -3
+	fi
+	printf '%s\n' "$TW_LOG" >>"$DATA_DIR/browser-install.log"
 fi
 
 install_state starting
