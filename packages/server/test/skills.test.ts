@@ -581,13 +581,13 @@ describe("sessionCommands: what was sent in this conversation", () => {
 		});
 
 	test("antigravity: counts prompts that open with a slash command, in that conversation's log only", async () => {
-		const id = "7bea8b47-191e-4edb-9aa6-1fd5a4ef2d8c";
+		const id = "11111111-2222-4333-8444-555555555555";
 		const brain = join(home, ".gemini", "antigravity-cli", "brain");
 		const log = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
 		write(
 			join(
 				brain,
-				"0f321b63-0000-4000-8000-000000000000",
+				"66666666-7777-4888-8999-000000000000",
 				".system_generated",
 				"logs",
 				"transcript.jsonl",
