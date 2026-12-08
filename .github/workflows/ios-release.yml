@@ -45,8 +45,9 @@ jobs:
   check:
     name: Build (unsigned)
     if: github.event_name == 'pull_request'
-    # Pinned: Xcode 26.6 is this image's default. `macos-latest` moves on its own.
-    runs-on: macos-26
+    # Pinned to the Xcode 27 image: Apple requires the iOS 27 SDK for uploads from April 2027
+    # (altool warning 90725 on every upload built with Xcode 26). `macos-latest` moves on its own.
+    runs-on: xcode-27
     timeout-minutes: 60
     defaults:
       run:
@@ -121,7 +122,7 @@ jobs:
     name: Build and upload to TestFlight
     needs: bump
     if: needs.bump.outputs.release == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     environment: ios-release
     defaults:
