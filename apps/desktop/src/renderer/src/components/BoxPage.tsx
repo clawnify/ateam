@@ -521,7 +521,8 @@ export function BoxPage({
 									: "Active Lead unknown."}
 						</span>
 						{actions.role.pair.fallback === row.alias &&
-							(!actions.role.pair.shareHistory || !actions.role.pair.allowControl) && (
+							(!actions.role.pair.shareHistory || !actions.role.pair.allowControl) &&
+							(row.supportsMainChatControl ? (
 								<Button
 									size="xs"
 									variant="outline"
@@ -531,7 +532,9 @@ export function BoxPage({
 										? "Allow remote control"
 										: "Allow remote control & history"}
 								</Button>
-							)}
+							) : row.state === "connected" ? (
+								<span className="gh-access-muted">Update the box to enable remote control.</span>
+							) : null)}
 						{actions.role.pair.fallback === row.alias && (
 							<Button
 								size="xs"
@@ -565,15 +568,20 @@ export function BoxPage({
 						<Button size="xs" variant="outline" onClick={() => void actions.moveLead(row)}>
 							Run the Lead here
 						</Button>
-						{row.supportsLeadRole && (
-							<Button
-								size="xs"
-								variant="outline"
-								onClick={() => void actions.setFallback(row, true)}
-							>
-								Use as fallback (with remote control & history)
-							</Button>
-						)}
+						{row.supportsLeadRole &&
+							(row.supportsMainChatControl ? (
+								<Button
+									size="xs"
+									variant="outline"
+									onClick={() => void actions.setFallback(row, true)}
+								>
+									Use as fallback (with remote control & history)
+								</Button>
+							) : (
+								<span className="gh-access-muted">
+									Update the box to use it as fallback with remote control.
+								</span>
+							))}
 					</div>
 				)}
 			</div>

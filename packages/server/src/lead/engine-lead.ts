@@ -243,7 +243,10 @@ export function engineLead(
 						typeof args[1] === "string" && args[1].trim() ? args[1].trim().slice(0, 128) : null;
 					const holder = lease ? `call:${lease}` : "legacy";
 					if (args[0] === true) {
-						if (lease && releasedLeases.has(holder)) return l.setCall(callHolders.size > 0);
+						if (lease && releasedLeases.has(holder)) {
+							const until = callHolders.size > 0 ? Math.max(...callHolders.values()) : 0;
+							return l.setCall(until > now, until);
+						}
 						callHolders.set(holder, now + 90_000);
 					} else {
 						callHolders.delete(holder);
@@ -256,7 +259,8 @@ export function engineLead(
 							}
 						}
 					}
-					return l.setCall(callHolders.size > 0);
+					const until = callHolders.size > 0 ? Math.max(...callHolders.values()) : 0;
+					return l.setCall(until > now, until);
 				}
 				// v33: a client without its own keys (Ateam Go) calls this Lead:
 				// the box opens the voice session, judges and words replies.

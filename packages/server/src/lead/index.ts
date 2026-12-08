@@ -82,7 +82,7 @@ export interface Lead {
 	 *  call is on, the Lead's messages and answers to tasks wait as permission
 	 *  cards for the user's tap: a call's words are transcribed, and may have
 	 *  been misheard or said to someone else in the room. */
-	setCall(on: boolean): void;
+	setCall(on: boolean, until?: number): void;
 	/** The user created (`taskId` when it was a task) or dismissed a proposal. */
 	proposal(id: string, outcome: "created" | "dismissed", taskId?: string): Promise<void>;
 	/** The user talks to a task's agent straight from the chat. */
@@ -248,8 +248,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 			if (res.isError) throw new Error(res.text);
 		},
 		setAuto: (on) => (deps.preferences ? deps.preferences.update({ auto: on }) : lead.setAuto(on)),
-		setCall(on) {
-			callUntil = on ? Date.now() + CALL_GUARD_MS : 0;
+		setCall(on, until) {
+			callUntil = on ? (until ?? Date.now() + CALL_GUARD_MS) : 0;
 		},
 		// A task made from a proposal is followed, as one the Lead messaged is:
 		// its replies come here.

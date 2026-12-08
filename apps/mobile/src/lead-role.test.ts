@@ -68,10 +68,19 @@ describe("the phone's shared Lead", () => {
 		const chat = mainChatClient(rpc, pair.id);
 		const received: unknown[] = [];
 		const off = chat.onEvent((e) => received.push(e));
-		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: "other", event: { type: "delta", text: "skip" } });
-		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: pair.id, event: { type: "delta", text: "live" } });
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({
+			id: "other",
+			event: { type: "delta", text: "skip" },
+		});
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({
+			id: pair.id,
+			event: { type: "delta", text: "live" },
+		});
 		off();
-		handlers.get(LEAD_ROLE.mainChatEvent)?.({ id: pair.id, event: { type: "delta", text: "after" } });
+		handlers.get(LEAD_ROLE.mainChatEvent)?.({
+			id: pair.id,
+			event: { type: "delta", text: "after" },
+		});
 		await chat.send("For the main");
 		await chat.interrupt();
 		await chat.older("first", 20);
@@ -79,10 +88,13 @@ describe("the phone's shared Lead", () => {
 		expect(calls).toEqual([
 			[
 				LEAD_ROLE.mainChat,
-				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []] }],
+				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []], live: false }],
 			],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "unsubscribe" }]],
-			[LEAD_ROLE.mainChat, [pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [] }]],
+			[
+				LEAD_ROLE.mainChat,
+				[pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [], live: false }],
+			],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
 		]);
 	});
