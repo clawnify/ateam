@@ -420,6 +420,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			};
 		},
 		createSession: (req) => createSessionInCallerTask(services, sendTaskUpdated, req),
+		listSessions: async (callerTerminalId) => {
+			await ptyReady;
+			return peers.listSessions(callerTerminalId);
+		},
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
 		setWaiting: async (req) => applySetWaiting(db, req, waits, sendTaskUpdated),
 		listPeers: async (callerTerminalId, search) => {
@@ -443,6 +447,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			};
 		},
 		sendMessage: async (req) => {
+			if (req.to.trim().startsWith("tab:")) await ptyReady;
 			const relay = opts.peerRelay;
 			const address = peerAddress(req.to);
 			if (!relay?.active() || !peers.missing(address.task)) return peers.send(req);
@@ -450,9 +455,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			const found = await relay.find(address.task);
 			if (found.box === null) return { ok: false, reason: found.reason };
 			const out = peers.outgoing({
-				fromTerminalId: req.fromTerminalId,
+				...req,
 				to: found.taskId,
-				body: req.body,
 			});
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {
@@ -607,9 +611,9 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.
-		wait: (terminalId) => {
+		wait: (terminalId, conversationId, generation, openCode) => {
 			boardConnections.up(terminalId, false);
-			return peers.wait(terminalId);
+			return peers.wait(terminalId, conversationId, generation, openCode);
 		},
 		waitUser: (terminalId) => {
 			boardConnections.up(terminalId, false);

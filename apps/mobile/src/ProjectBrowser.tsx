@@ -39,14 +39,29 @@ const C = {
 
 type Mode = "menu" | "github" | "browse";
 
+/** A GitHub-backed project already on another connected box, offered for 1-tap cloning
+ *  so this box becomes another machine the project can run tasks on. */
+export interface ExtendProjectOption {
+	name: string;
+	fullName: string;
+	cloneUrl: string;
+	onBoxes: string;
+}
+
 export function ProjectBrowser({
 	conn,
+	boxName,
+	extendable,
 	onClose,
 	onRegistered,
 	onOpenTerminal,
 	onOpenGithub,
 }: {
 	conn: Connection;
+	/** Shown when more than one box is connected so it's clear which box gets the project. */
+	boxName?: string;
+	/** Projects on other connected boxes that aren't on this box yet. */
+	extendable?: ExtendProjectOption[];
 	onClose: () => void;
 	onRegistered: (project: ProjectDTO) => void;
 	/** Leave for the box terminal, where an older box's gh gets signed in. */
@@ -262,6 +277,45 @@ export function ProjectBrowser({
 
 			{mode === "menu" ? (
 				<ScrollView contentContainerStyle={styles.listContent}>
+					{boxName ? <Text style={styles.boxBanner}>On {boxName}</Text> : null}
+					{extendable && extendable.length > 0 ? (
+						<View style={styles.extendSection}>
+							<Text style={styles.sectionLabel}>Extend an existing project</Text>
+							<Text style={styles.sectionHint}>
+								Clone onto this box so tasks can run on either machine.
+							</Text>
+							{extendable.map((p) => {
+								const busy = busyPath === p.cloneUrl;
+								return (
+									<Pressable
+										key={p.fullName}
+										style={styles.extendRow}
+										disabled={busyPath !== null}
+										onPress={() => void cloneRepo(p.cloneUrl)}
+										accessibilityRole="button"
+										accessibilityLabel={`Clone ${p.name} onto this box`}
+									>
+										<View style={styles.extendText}>
+											<Text style={styles.choiceLabel} numberOfLines={1}>
+												{p.name}
+											</Text>
+											<Text style={styles.choiceDetail} numberOfLines={1}>
+												{p.fullName} · on {p.onBoxes}
+											</Text>
+										</View>
+										{busy ? (
+											<ActivityIndicator size="small" color={C.ink} />
+										) : (
+											<View style={styles.clonePill}>
+												<Text style={styles.clonePillText}>Clone</Text>
+											</View>
+										)}
+									</Pressable>
+								);
+							})}
+							<Text style={[styles.sectionLabel, styles.sectionGap]}>Or add another project</Text>
+						</View>
+					) : null}
 					<Choice
 						label="Bring one over from GitHub"
 						detail={
@@ -449,6 +503,52 @@ const styles = StyleSheet.create({
 	center: { flex: 1, alignItems: "center", justifyContent: "center" },
 	list: { flex: 1 },
 	listContent: { paddingBottom: 40 },
+	boxBanner: {
+		color: C.muted,
+		fontSize: 12,
+		fontWeight: "600",
+		paddingHorizontal: 16,
+		paddingTop: 12,
+		paddingBottom: 4,
+	},
+	extendSection: { paddingTop: 8 },
+	sectionLabel: {
+		color: C.muted,
+		fontSize: 11,
+		fontWeight: "700",
+		letterSpacing: 0.6,
+		textTransform: "uppercase",
+		paddingHorizontal: 16,
+		paddingTop: 8,
+	},
+	sectionHint: {
+		color: C.faint,
+		fontSize: 13,
+		lineHeight: 18,
+		paddingHorizontal: 16,
+		paddingTop: 4,
+		paddingBottom: 6,
+	},
+	sectionGap: { paddingTop: 20, paddingBottom: 4 },
+	extendRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 12,
+		paddingHorizontal: 16,
+		paddingVertical: 14,
+		borderBottomWidth: 1,
+		borderBottomColor: C.line,
+	},
+	extendText: { flex: 1, minWidth: 0 },
+	clonePill: {
+		paddingHorizontal: 12,
+		paddingVertical: 6,
+		borderRadius: 999,
+		backgroundColor: C.sunken,
+		borderWidth: 1,
+		borderColor: C.line,
+	},
+	clonePillText: { color: C.ink, fontSize: 13, fontWeight: "600" },
 	row: {
 		flexDirection: "row",
 		alignItems: "center",

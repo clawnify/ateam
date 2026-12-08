@@ -3,13 +3,14 @@
 		"name": "Ateam Go",
 		"slug": "ateam",
 		"scheme": "ateamgo",
-		"version": "1.4.6",
+		"version": "1.4.8",
 		"orientation": "portrait",
 		"icon": "./assets/icon.png",
 		"userInterfaceStyle": "light",
 		"newArchEnabled": false,
 		"plugins": [
 			"./plugins/withFmtConstevalFix",
+		"./plugins/withMinPodDeploymentTarget",
 			"./plugins/withoutPushEntitlement",
 			[
 				"expo-image-picker",
@@ -29,7 +30,7 @@
 		"ios": {
 			"supportsTablet": true,
 			"bundleIdentifier": "com.clawnify.ateam",
-			"buildNumber": "40",
+			"buildNumber": "43",
 			"infoPlist": {
 				"ITSAppUsesNonExemptEncryption": false,
 				"UISupportedInterfaceOrientations~ipad": [

@@ -15,20 +15,21 @@ import {
 	type LeadBlock,
 	type LeadClient,
 	type LeadItem,
-	leadSubmission,
-	mergeLeadTail,
 	type LeadPermissionAnswer,
 	type LeadSnapshot,
 	type LeadTaskRef,
 	type LeadToolItem,
+	leadSubmission,
 	leadToolResult,
 	leadToolStep,
 	leadToolTask,
+	mergeLeadTail,
 	summarizeLeadTools,
 	type TaskDTO,
 	toLeadBlocks,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
+import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
@@ -50,12 +51,13 @@ import {
 	type PickedFile,
 	previews,
 } from "./attach";
-import { CallBar, CallButton } from "./CallBar";
+import { CallBar, CallButton, useCallsAvailable } from "./CallBar";
+import { GLASS, GlassPill } from "./GlassPill";
 import { LeadMarkdown } from "./LeadMarkdown";
-import { randomUUID } from "expo-crypto";
 import type { mainChatClient } from "./main-chat";
 import { type QuestionAnswer, QuestionCard } from "./QuestionCard";
 import { C, CONTENT_MAX } from "./theme";
+import { useKeyboardVisible } from "./useKeyboardVisible";
 
 const INK_ON_WHITE = "#15151a";
 
@@ -534,6 +536,7 @@ export function LeadScreen({
 	readOnly,
 	historyToggle,
 	historyVersion,
+	relaySession,
 	mainChat,
 	chatKey,
 	lead,
@@ -545,6 +548,7 @@ export function LeadScreen({
 	onUpdateBox,
 	updating,
 	onStartProposal,
+	onAnswerQuestion,
 	callKeyMissing,
 	onAddCallKey,
 }: {
@@ -552,6 +556,7 @@ export function LeadScreen({
 	readOnly?: boolean;
 	historyToggle?: { label: string; run(): void };
 	historyVersion?: string;
+	relaySession?: string;
 	control?: { label: string; run(): Promise<void> };
 	mainChat?: ReturnType<typeof mainChatClient> | null;
 	chatKey: string;
@@ -568,6 +573,7 @@ export function LeadScreen({
 	updating: boolean;
 	/** "Start it" on a proposal card: the app opens its sheet or form. */
 	onStartProposal?: (item: Extract<LeadItem, { kind: "proposal" }>) => void;
+	onAnswerQuestion?: LeadClient["answer"];
 	/** Whether the box has no OpenAI key for calls, and its AI keys page (CallButton). */
 	callKeyMissing?: () => Promise<boolean>;
 	onAddCallKey?: () => void;
@@ -603,7 +609,7 @@ export function LeadScreen({
 		let live = true;
 		setSnap(null);
 		setLoadError(null);
-		if (mainChat) return;
+		if (mainChat && readOnly) return;
 		// Listening first: the box starts pushing on our first call, and anything
 		// pushed before the snapshot's reply is already in it.
 		const off = lead.onEvent((e) => setSnap((s) => (s ? applyLeadEvent(s, e) : s)));
@@ -617,12 +623,38 @@ export function LeadScreen({
 			live = false;
 			off();
 		};
-	}, [lead, supported, reload, mainChat]);
+	}, [lead, supported, reload, mainChat, readOnly]);
 
-	// Role discovery already verifies the main revision. Refresh only when
-	// it changes, including after reconnecting, while retaining paged history.
+	const lastRelaySession = useRef<string | undefined>(relaySession);
 	useEffect(() => {
-		if (!mainChat || !supported) return;
+		const prev = lastRelaySession.current;
+		lastRelaySession.current = relaySession;
+		if (!mainChat || readOnly || !supported || !relaySession || !prev || prev === relaySession)
+			return;
+		let live = true;
+		// Upstream main reconnected to the fallback: re-read the tail so we
+		// re-subscribe live events and reconcile anything emitted during the gap.
+		void mainChat.snapshot({ tail: PAGE }).then(
+			(next) => {
+				if (live) {
+					setSnap((cur) => mergeLeadTail(cur, next));
+					setLoadError(null);
+				}
+			},
+			(error) => {
+				if (live) setLoadError(cleanError(error));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [mainChat, readOnly, supported, relaySession]);
+
+	// Read-only main history has no live event stream: refresh when role
+	// discovery reports a new main revision while retaining paged history.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reload and historyVersion intentionally trigger a refresh
+	useEffect(() => {
+		if (!mainChat || !readOnly || !supported) return;
 		let live = true;
 		void mainChat.snapshot({ tail: PAGE }).then(
 			(next) => {
@@ -638,7 +670,7 @@ export function LeadScreen({
 		return () => {
 			live = false;
 		};
-	}, [mainChat, supported, reload, historyVersion]);
+	}, [mainChat, readOnly, supported, reload, historyVersion]);
 
 	const openTask = useCallback(
 		(ref: string) => {
@@ -657,9 +689,9 @@ export function LeadScreen({
 				if (t) onOpenTask(t);
 			},
 			knowsLink: (ref, label) => findLinkedTask(tasks, ref, label) != null,
-			startProposal: mainChat || readOnly ? undefined : onStartProposal,
+			startProposal: readOnly ? undefined : onStartProposal,
 		}),
-		[tasks, openTask, onOpenTask, onStartProposal, mainChat, readOnly],
+		[tasks, openTask, onOpenTask, onStartProposal, readOnly],
 	);
 	const blocks = useMemo(() => (snap ? toLeadBlocks(snap.items) : []), [snap]);
 	// Scrolled back to the oldest item held: the page before it, if the box has one.
@@ -695,6 +727,10 @@ export function LeadScreen({
 		[tasks],
 	);
 
+	const kbVisible = useKeyboardVisible();
+	const callsOk = useCallsAvailable();
+	// Dissolve the capsule glass if a multiline draft grows tall so .capsule() never clips lines.
+	const [pillTall, setPillTall] = useState(false);
 	const controlButton = control && (
 		<Pressable
 			style={styles.secondary}
@@ -751,15 +787,10 @@ export function LeadScreen({
 	if (!lead) return null;
 
 	const busy = snap?.busy ?? false;
+	const hasContent = text.trim().length > 0 || files.length > 0;
 	const last = blocks[blocks.length - 1];
 	const toolRunning = last?.kind === "tools" && last.tools.some((t) => t.result === undefined);
-	const canSend =
-		(text.trim().length > 0 || files.length > 0) &&
-		!attaching &&
-		!sending &&
-		!readOnly &&
-		snap !== null &&
-		!(mainChat && busy);
+	const canSend = hasContent && !attaching && !sending && !readOnly && snap !== null;
 
 	const send = async (body = text, attach = files) => {
 		if (admitting.current || readOnly || (!body.trim() && !attach.length)) return;
@@ -790,10 +821,16 @@ export function LeadScreen({
 	};
 
 	const attach = async () => {
+		if (attaching) return;
 		setNote(null);
-		const picked = await chooseAttachments();
-		if (picked.files.length) setFiles([...draft.files, ...picked.files]);
-		setNote(picked.note);
+		setAttaching(true);
+		try {
+			const picked = await chooseAttachments();
+			if (picked.files.length) setFiles([...draft.files, ...picked.files]);
+			setNote(picked.note);
+		} finally {
+			setAttaching(false);
+		}
 	};
 
 	const newConversation = () =>
@@ -808,15 +845,8 @@ export function LeadScreen({
 				<Text style={styles.eyebrow} numberOfLines={1}>
 					Lead · {boxLabel ?? "this box"}
 				</Text>
-				{!mainChat && !readOnly && (
+				{!readOnly && (
 					<View style={styles.headActions}>
-						<CallButton
-							boxLabel={boxLabel}
-							boxVersion={boxVersion}
-							onUpdateBox={onUpdateBox}
-							keyMissing={callKeyMissing}
-							onAddKey={onAddCallKey}
-						/>
 						<Pressable
 							onPress={newConversation}
 							disabled={!snap?.items.length}
@@ -852,7 +882,7 @@ export function LeadScreen({
 				<ScrollView contentContainerStyle={styles.empty} keyboardShouldPersistTaps="handled">
 					<Text style={styles.centerTitle}>{readOnly ? "No messages yet" : "Ask the Lead"}</Text>
 					<Text style={styles.centerText}>
-						{mainChat
+						{mainChat && readOnly
 							? "Messages sent to the main Lead appear here."
 							: "Ask about this box's tasks, or tell their agents what to do."}
 					</Text>
@@ -873,7 +903,7 @@ export function LeadScreen({
 					keyExtractor={(b) => (b.kind === "item" ? b.item.id : b.id)}
 					renderItem={({ item }) => (
 						<View style={styles.row}>
-							<Block block={item} ctx={ctx} lead={mainChat || readOnly ? null : lead} />
+							<Block block={item} ctx={ctx} lead={readOnly ? null : lead} />
 						</View>
 					)}
 					// The top of an inverted list is its end: what streams in now.
@@ -906,52 +936,39 @@ export function LeadScreen({
 				/>
 			)}
 
-			{!mainChat && !readOnly && asking.length > 0 && (
-				<Waiting tasks={asking} ctx={ctx} onAnswer={lead.answer} />
+			{!readOnly && asking.length > 0 && (
+				<Waiting tasks={asking} ctx={ctx} onAnswer={onAnswerQuestion ?? lead.answer} />
 			)}
 
 			{!readOnly && (
-				<View style={styles.composer}>
-					{!mainChat && <CallBar />}
+				<View style={[styles.composer, !kbVisible && styles.composerResting]}>
+					<CallBar />
 					{note && <Text style={[styles.errorText, styles.note]}>{note}</Text>}
 					<AttachmentStrip
 						files={files}
 						onRemove={(f) => setFiles(draft.files.filter((x) => x !== f))}
 					/>
-					<View style={styles.box}>
-						{!mainChat && (
-							<>
-								<Pressable
-									onPress={() => void attach()}
-									disabled={attaching}
-									hitSlop={8}
-									style={styles.boxIcon}
-									accessibilityRole="button"
-									accessibilityLabel="Attach photos or files"
-								>
-									{attaching ? (
-										<ActivityIndicator size="small" color={C.muted} />
-									) : (
-										<Feather name="paperclip" size={18} color={C.muted} />
-									)}
-								</Pressable>
-								{/* The ⚡ a new task gets, for the box Lead's own Claude: it applies at
-					    once, mid-turn included, and stays on for the next conversation. */}
-								<Pressable
-									onPress={() =>
-										snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
-									}
-									disabled={!snap}
-									hitSlop={8}
-									style={styles.boxIcon}
-									accessibilityRole="switch"
-									accessibilityLabel="Auto mode"
-									accessibilityState={{ checked: snap?.auto === true }}
-								>
-									<Feather name="zap" size={17} color={snap?.auto ? C.amber : C.muted} />
-								</Pressable>
-							</>
+					<View
+						style={[styles.box, GLASS && !pillTall && styles.boxGlass]}
+						onLayout={(e) => setPillTall(e.nativeEvent.layout.height > 66)}
+					>
+						{GLASS && (
+							<GlassPill pointerEvents="none" style={StyleSheet.absoluteFill} hidden={pillTall} />
 						)}
+						<Pressable
+							onPress={() => void attach()}
+							disabled={attaching}
+							hitSlop={6}
+							style={styles.circleBtn}
+							accessibilityRole="button"
+							accessibilityLabel="Attach photos or files"
+						>
+							{attaching ? (
+								<ActivityIndicator size="small" color={C.muted} />
+							) : (
+								<Feather name="plus" size={20} color={C.ink} />
+							)}
+						</Pressable>
 						<TextInput
 							style={styles.input}
 							value={text}
@@ -961,7 +978,24 @@ export function LeadScreen({
 							multiline
 							accessibilityLabel="Message the Lead"
 						/>
-						{busy && !mainChat ? (
+						{!mainChat && (
+							/* The ⚡ a new task gets, for this machine's Chat preferences (machine-wide,
+							   not shown over a conversation-scoped main-chat relay). */
+							<Pressable
+								onPress={() =>
+									snap && void lead.setAuto(!snap.auto).catch((e) => setNote(cleanError(e)))
+								}
+								disabled={!snap}
+								hitSlop={6}
+								style={[styles.circleBtn, snap?.auto && styles.circleBtnAuto]}
+								accessibilityRole="switch"
+								accessibilityLabel="Auto mode"
+								accessibilityState={{ checked: snap?.auto === true }}
+							>
+								<Feather name="zap" size={16} color={snap?.auto ? C.amber : C.muted} />
+							</Pressable>
+						)}
+						{busy ? (
 							<Pressable
 								style={styles.sendBtn}
 								onPress={() => void lead.interrupt().catch(() => {})}
@@ -970,6 +1004,15 @@ export function LeadScreen({
 							>
 								<Feather name="square" size={13} color={INK_ON_WHITE} />
 							</Pressable>
+						) : !hasContent && callsOk ? (
+							<CallButton
+								variant="pill"
+								boxLabel={boxLabel}
+								boxVersion={boxVersion}
+								onUpdateBox={onUpdateBox}
+								keyMissing={callKeyMissing}
+								onAddKey={onAddCallKey}
+							/>
 						) : (
 							<Pressable
 								style={[styles.sendBtn, !canSend && styles.off]}
@@ -978,7 +1021,7 @@ export function LeadScreen({
 								accessibilityRole="button"
 								accessibilityLabel="Send"
 							>
-								<Feather name="arrow-up" size={17} color={INK_ON_WHITE} />
+								<Feather name="arrow-up" size={18} color={INK_ON_WHITE} />
 							</Pressable>
 						)}
 					</View>
@@ -1150,39 +1193,61 @@ const styles = StyleSheet.create({
 	waitingLine: { flex: 1, color: C.muted, fontSize: 13 },
 	waitingList: { maxHeight: 380, marginTop: 8 },
 	composer: {
-		paddingHorizontal: 12,
+		paddingHorizontal: 14,
 		paddingTop: 6,
 		paddingBottom: 10,
 		width: "100%",
 		maxWidth: CONTENT_MAX,
 		alignSelf: "center",
-		gap: 6,
+		gap: 8,
 	},
+	composerResting: { paddingBottom: 34 },
 	note: { paddingHorizontal: 4 },
 	box: {
 		flexDirection: "row",
 		alignItems: "flex-end",
-		gap: 6,
+		gap: 8,
+		minHeight: 54,
 		backgroundColor: C.surface,
 		borderColor: C.line,
 		borderWidth: StyleSheet.hairlineWidth,
-		borderRadius: 20,
-		paddingHorizontal: 6,
-		paddingVertical: 5,
+		borderRadius: 27,
+		paddingHorizontal: 8,
+		paddingVertical: 7,
+		shadowColor: "#000",
+		shadowOpacity: 0.35,
+		shadowRadius: 14,
+		shadowOffset: { width: 0, height: 4 },
 	},
-	boxIcon: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+	boxGlass: {
+		backgroundColor: "transparent",
+		borderWidth: 0,
+		shadowOpacity: 0,
+	},
+	circleBtn: {
+		width: 38,
+		height: 38,
+		borderRadius: 19,
+		backgroundColor: GLASS ? "rgba(255,255,255,0.10)" : C.sunken,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	circleBtnAuto: { backgroundColor: "rgba(251,191,36,0.16)" },
 	input: {
 		flex: 1,
 		color: C.ink,
 		fontSize: 16,
+		lineHeight: 20,
+		minHeight: 38,
 		maxHeight: 130,
-		paddingTop: 7,
-		paddingBottom: 7,
+		paddingHorizontal: 6,
+		paddingTop: 9,
+		paddingBottom: 9,
 	},
 	sendBtn: {
-		width: 32,
-		height: 32,
-		borderRadius: 16,
+		width: 38,
+		height: 38,
+		borderRadius: 19,
 		backgroundColor: C.ink,
 		alignItems: "center",
 		justifyContent: "center",

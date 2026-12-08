@@ -28,6 +28,7 @@ import {
 	CH,
 	createAggregate,
 	LEAD_CH,
+	LEAD_EVENT,
 	type LeadItem,
 	type LeadSnapshot,
 	splitServerTransport,
@@ -86,6 +87,7 @@ let sleepControl: SleepControl | null = null;
 // Served beside the dispatcher on every connection, once the engine is up.
 let extensions: RpcExtension[] = [];
 let peerChat: import("./rpc").ServeOptions["peerChat"];
+let peerChatEvents: import("./rpc").ServeOptions["peerChatEvents"];
 // The links this box holds (links.ts), once the engine is up: the computer on a
 // connection can offer itself as one (links:offer).
 let boxLinks: BoxLinks | null = null;
@@ -253,9 +255,51 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 	});
 	const shared = sharedMainChat();
 	lead.subscribe(() => shared.changed());
+	const peerCallSeq = new Map<string, number>();
+	const nextPeerCallSeq = (holder: string) => {
+		const seq = (peerCallSeq.get(holder) ?? 0) + 1;
+		peerCallSeq.delete(holder);
+		peerCallSeq.set(holder, seq);
+		if (peerCallSeq.size > 500) {
+			const oldest = peerCallSeq.keys().next().value;
+			if (oldest !== undefined) peerCallSeq.delete(oldest);
+		}
+		return seq;
+	};
 	peerChat = async (id, key, request) => {
-		if (!(await links.acceptsMainChat(id, key)))
-			throw new Error("This fallback does not have access to the main chat.");
+		const req = request as {
+			op?: unknown;
+			method?: unknown;
+			args?: unknown;
+			caller?: unknown;
+		} | null;
+		const op = req?.op;
+		const isRpc = op === "rpc";
+		const isCall = isRpc && req?.method === LEAD_CH.callActive;
+		const isCallRelease = isCall && Array.isArray(req.args) && req.args[0] === false;
+		const requireActive = isRpc && !isCallRelease;
+		let callHolder: string | null = null;
+		let callSeq: number | undefined;
+		if (isCall && links.matchesMainChatGrant(id, key, true)) {
+			const lease =
+				Array.isArray(req.args) && typeof req.args[1] === "string" && req.args[1].trim()
+					? req.args[1].trim().slice(0, 128)
+					: null;
+			callHolder = lease ? `call:${lease}` : "legacy";
+			callSeq = nextPeerCallSeq(callHolder);
+		}
+		const access = await links.mainChatAccess(id, key);
+		const allowed = access.read && (!isRpc || access.control) && (!requireActive || access.active);
+		if (!allowed)
+			throw new Error(
+				requireActive
+					? "This box is not the active Lead or does not have remote control access."
+					: isRpc
+						? "This fallback does not have remote control access to the main chat."
+						: "This fallback does not have access to the main chat.",
+			);
+		if (callHolder && peerCallSeq.get(callHolder) !== callSeq) return;
+		const canControl = isRpc || (op === "probe" && access.control);
 		return shared.handle(
 			{
 				snapshot: (tail) => lead.handle(LEAD_CH.snapshot, [{ tail }]) as Promise<LeadSnapshot>,
@@ -264,9 +308,25 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 						items: LeadItem[];
 						more: boolean;
 					}>,
+				...(canControl && {
+					rpc: (method, args, caller) =>
+						lead.handle(method, args, caller ? `relay:${caller}` : "relay"),
+				}),
+				epoch: () => links.authorityEpoch(),
 			},
 			request,
 		);
+	};
+	peerChatEvents = async (id, key, emit) => {
+		// Check the local secret control grant synchronously so the first relayed
+		// snapshot makes only one authority round trip (in peerChat); every event
+		// still requires a live confirmed authority grant via hasMainChatGrant.
+		if (!links.matchesMainChatGrant(id, key, true)) return null;
+		return lead.subscribe((event, payload) => {
+			if (event !== LEAD_EVENT) return;
+			if (!links.hasMainChatGrant(id, key, true)) return;
+			emit(payload);
+		});
 	};
 	// links:list and links:set, for the Mac that sets the links up. Nothing pushed.
 	const linkMethods: RpcExtension = {
@@ -289,7 +349,13 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 				})
 			: null;
 	proxy?.start();
-	extensions = [lead, links.leadExtension(), linkMethods, ...(proxy ? [proxy.extension] : [])];
+	extensions = [
+		lead,
+		links.leadExtension(),
+		links.mainChatExtension(),
+		linkMethods,
+		...(proxy ? [proxy.extension] : []),
+	];
 	links.start();
 	wsAddr = resolveWsAddr(process.env, DATA_DIR) ?? null;
 	// A box listening on 127.0.0.1 behind Tailscale Serve (boxd) is reached at the
@@ -371,6 +437,7 @@ function serveClient(
 	serveRpc(engine, dispatcher, main, offer ? [...extensions, offer] : extensions, {
 		trusted,
 		peerChat,
+		peerChatEvents,
 		pairing,
 		wsAddr,
 		provider: providerReport(

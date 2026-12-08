@@ -95,7 +95,7 @@ export interface RemoteLead {
 	reset(): Promise<void>;
 	permission(id: string, answer: LeadPermissionAnswer): Promise<void>;
 	setAuto(on: boolean): Promise<void>;
-	setCall(on: boolean): Promise<void>;
+	setCall(on: boolean, lease?: string): Promise<void>;
 	proposal(id: string, outcome: "created" | "dismissed", taskId?: string): Promise<void>;
 	reply(taskId: string, text: string): Promise<void>;
 	react(id: string, emoji: string): Promise<void>;
@@ -245,13 +245,13 @@ export function remoteLead(deps: RemoteLeadDeps): RemoteLead {
 			await (await live()).setAuto(on);
 		},
 		// Never a call with a box that would act on the Lead's messages unasked.
-		async setCall(on) {
+		async setCall(on, lease) {
 			const client = await live();
 			if (!bound || !boxSupports("leadCall", bound.version)) {
 				if (on) throw new Error(`Update ${box} to call its Lead.`);
 				return;
 			}
-			await client.callActive(on);
+			await client.callActive(on, lease);
 		},
 		async proposal(id, outcome, taskId) {
 			const client = await live();

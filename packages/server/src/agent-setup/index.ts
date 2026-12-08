@@ -1,7 +1,8 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import JSON5 from "json5";
 import type { DesktopMcpConfig, TaskWindowMcpConfig } from "../browser";
 import { BOARD_INSTRUCTIONS } from "../hooks/board-mcp";
 import { writeAntigravityHelpers } from "./antigravity";
@@ -209,85 +210,101 @@ CODE=$(printf '%s\\n' "$OUT" | tail -n 1)
 exit 0
 `;
 
-/**
- * OpenCode's peer-message listener: a plugin, loaded per launch through
- * OPENCODE_CONFIG_CONTENT so the user's own config is untouched. It long-polls
- * the same inbox and hands each batch to the session as a prompt through
- * OpenCode's own server (`client.session.promptAsync`), which starts a turn on
- * an idle session (verified on OpenCode 1.18.34). A batch that arrives mid-turn
- * waits for that session's next idle.
- */
-const OPENCODE_INBOX_PLUGIN = `// Ateam peer inbox for OpenCode. Written by Ateam; edits are overwritten.
-export const AteamInbox = async ({ client }) => {
-	const port = process.env.ATEAM_HOOK_PORT;
-	const terminalId = process.env.ATEAM_TERMINAL_ID;
+// Board calls run in the server. Only the TUI can identify the session on screen.
+const OPENCODE_INBOX_PLUGIN = `export const AteamInbox = async () => ({
+	"tool.execute.before": async (input, output) => {
+		if (input.tool === "ateam_board_send_message" || input.tool === "ateam_board_ask_user")
+			output.args.conversationId = input.sessionID;
+		if (input.tool !== "desktop_computer" && input.tool !== "desktop_control" && !input.tool.startsWith("taskwindow_")) return;
+		const url = new URL("/hook/complete", "http://127.0.0.1:" + process.env.ATEAM_HOOK_PORT);
+		url.searchParams.set("terminalId", process.env.ATEAM_TERMINAL_ID);
+		url.searchParams.set("eventType", "BrowserUse");
+		await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => {});
+	},
+});
+`;
+
+const OPENCODE_TUI_PLUGIN = `export default { id: "ateam.inbox", tui: async (api) => {
+	const terminal = process.env.ATEAM_TERMINAL_ID;
 	const token = process.env.ATEAM_TERMINAL_TOKEN;
-	if (!port || !terminalId || !token) return {};
-
-	// Subagent sessions report too; only the conversation the TUI shows counts.
-	const children = new Set();
-	let sessionID = null;
-	let busy = false;
-	const held = [];
-
-	const flush = async () => {
-		if (busy || !sessionID || held.length === 0) return;
-		const text = held.splice(0).join("\\n\\n---\\n\\n");
-		busy = true;
-		const res = await client.session
-			.promptAsync({ path: { id: sessionID }, body: { parts: [{ type: "text", text }] } })
-			.catch((e) => ({ error: e }));
-		if (res?.error) {
-			busy = false;
-			held.unshift(text);
+	if (!terminal || !token || !process.env.ATEAM_HOOK_PORT) return;
+	const base = "http://127.0.0.1:" + process.env.ATEAM_HOOK_PORT;
+	const headers = { "x-ateam-terminal-token": token };
+	let version = Date.now() * 1000;
+	let active = null;
+	let previous;
+	let retryAt = 0;
+	let submitting = false;
+	const current = () => {
+		const route = api.route.current;
+		const id = route.name === "session" ? route.params.sessionID : "";
+		if (id) {
+			const session = api.state.session.get(id);
+			// Inspection and loading are not changes to the task agent's identity.
+			if (!session || session.parentID) return { id: "", state: "busy" };
 		}
+		const status = id && api.state.session.status(id);
+		return { id, state: !id ? "home" : status && status.type !== "idle" ? "busy" : "idle" };
 	};
-
-	(async () => {
-		let misses = 0;
-		for (;;) {
-			let res;
+	const ack = async (deliveryId, accepted) => {
+		const url = new URL("/inbox/user/ack", base);
+		url.search = new URLSearchParams({ terminalId: terminal, deliveryId, entered: accepted ? "1" : "0" });
+		for (let attempt = 0; attempt < 3; attempt++) {
 			try {
-				res = await fetch(\`http://127.0.0.1:\${port}/inbox/wait?terminalId=\${encodeURIComponent(terminalId)}\`, {
-					headers: { "x-ateam-terminal-token": token },
-				});
-			} catch {
-				if (++misses > 60) return;
-				await new Promise((r) => setTimeout(r, 30000));
-				continue;
-			}
-			misses = 0;
-			if (res.status === 204) continue;
-			if (res.status !== 200) return;
-			held.push(await res.text());
-			await flush();
+				const res = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(3000) });
+				if (res.ok || res.status === 404) return;
+			} catch {}
+			await new Promise(resolve => setTimeout(resolve, 300));
 		}
-	})();
-
-	return {
-		"tool.execute.before": async (input) => {
-			if (input.tool !== "desktop_computer" && input.tool !== "desktop_control" && !input.tool.startsWith("taskwindow_")) return;
-			await fetch(\`http://127.0.0.1:\${port}/hook/complete?terminalId=\${encodeURIComponent(terminalId)}&eventType=BrowserUse\`, {
-				signal: AbortSignal.timeout(2000),
-			}).catch(() => {});
-		},
-		event: async ({ event }) => {
-			const p = event.properties ?? {};
-			if (event.type === "session.created" || event.type === "session.updated") {
-				if (p.info?.parentID) children.add(p.info.id);
-				else if (p.info) sessionID = p.info.id;
-				return;
-			}
-			if (p.sessionID && children.has(p.sessionID)) return;
-			if (event.type === "session.status") busy = p.status?.type !== "idle";
-			if (event.type === "session.idle") busy = false;
-			if (!busy) {
-				sessionID = p.sessionID ?? sessionID;
-				await flush();
-			}
-		},
 	};
-};
+	const tick = async () => {
+		const { id, state } = current();
+		const key = state + ":" + id;
+		if (key !== previous) {
+			previous = key;
+			version++;
+			active?.abort();
+			active = null;
+			retryAt = 0;
+		}
+		if (active || submitting || Date.now() < retryAt || api.lifecycle.signal.aborted) return;
+		const controller = new AbortController();
+		active = controller;
+		try {
+			const url = new URL("/inbox/wait", base);
+			url.search = new URLSearchParams({ terminalId: terminal, conversationId: id, generation: String(version), state });
+			const res = await fetch(url, { headers, signal: controller.signal });
+			if (res.status === 204 || res.status === 409) return;
+			if (!res.ok) throw Error("inbox HTTP " + res.status);
+			const { deliveryId, messageId, text } = await res.json();
+			const selected = current();
+			let accepted = false;
+			try {
+				if (id && selected.id === id && selected.state === "idle" && !controller.signal.aborted) {
+					submitting = true;
+					const params = { sessionID: id, messageID: messageId };
+					const prior = await api.client.session.message(params);
+					if (prior.data?.info?.id === messageId && prior.data.info.sessionID === id) accepted = true;
+					else if (prior.response?.status === 404 && current().id === id && current().state === "idle") {
+						const result = await api.client.session.promptAsync({ ...params, parts: [{ type: "text", text }] });
+						accepted = !result.error;
+					}
+				}
+			} finally {
+				await ack(deliveryId, accepted);
+				submitting = false;
+				if (!accepted) retryAt = Date.now() + 1000;
+			}
+		} catch {
+			if (!controller.signal.aborted) retryAt = Date.now() + 3000;
+		} finally {
+			if (active === controller) active = null;
+		}
+	};
+	const timer = setInterval(tick, 250);
+	api.lifecycle.onDispose(() => { clearInterval(timer); active?.abort(); });
+	void tick();
+} };
 `;
 
 /**
@@ -433,6 +450,10 @@ export async function ensureNotifyScript(userDataDir: string): Promise<string> {
 	await writeFile(permissionPath, PERMISSION_SCRIPT, "utf8");
 	await chmod(permissionPath, 0o755);
 	await writeFile(join(hooksDir, "opencode-inbox.js"), OPENCODE_INBOX_PLUGIN, "utf8");
+	const tuiDir = join(hooksDir, "opencode-tui");
+	await mkdir(tuiDir, { recursive: true });
+	await writeIfChanged(join(tuiDir, "inbox.mjs"), OPENCODE_TUI_PLUGIN);
+	await writeIfChanged(join(tuiDir, "tui.json"), JSON.stringify({ plugin: ["./inbox.mjs"] }));
 	for (const [rel, text] of Object.entries(CLAUDE_MOD_FILES)) {
 		await writeIfChanged(join(claudeModDir(hooksDir), rel), text);
 	}
@@ -763,6 +784,7 @@ function boardConfig(opts: BoardMcpOptions) {
 export const BOARD_MCP_TOOLS = [
 	"mcp__ateam_board__get_board",
 	"mcp__ateam_board__create_session",
+	"mcp__ateam_board__list_sessions",
 	"mcp__ateam_board__set_status",
 	"mcp__ateam_board__set_waiting",
 	"mcp__ateam_board__list_peers",
@@ -808,6 +830,45 @@ export function codexBoardMcpArgs(
 				`-c 'mcp_servers.ateam_board.tools.${t.replace("mcp__ateam_board__", "")}.approval_mode="approve"'`,
 		),
 	].join(" ");
+}
+
+export async function customOpenCodeTuiConfig(hooksDir: string, file: string): Promise<string> {
+	// OpenCode merges this explicit layer with the global, project, and config-dir layers.
+	// Keep relative plugin and file references relative to the original config.
+	const dir = dirname(file);
+	const source = (await readFile(file, "utf8")).replace(
+		/\{file:([^}]+)\}/g,
+		(token, path: string) =>
+			path.startsWith("~/") || isAbsolute(path) ? token : "{file:" + resolve(dir, path) + "}",
+	);
+	const { tui, ...top } = JSON5.parse(source);
+	const config = { ...tui, ...top };
+	if (config.attention?.sounds) {
+		config.attention.sounds = Object.fromEntries(Object.entries(config.attention.sounds).map(([key, value]) => [
+			key, typeof value === "string" && value && !value.startsWith("~/") && !value.startsWith("file:") ? resolve(dir, value) : value,
+		]));
+	}
+	const absolute = (spec: string) =>
+		spec.startsWith("./") || spec.startsWith("../") ? pathToFileURL(resolve(dir, spec)).href : spec;
+	const plugins = (config.plugin ?? []).map((spec: string | [string, unknown]) =>
+		Array.isArray(spec) ? [absolute(spec[0]), spec[1]] : absolute(spec),
+	);
+	const content = JSON.stringify({
+		...config,
+		plugin: [...plugins, pathToFileURL(join(hooksDir, "opencode-tui", "inbox.mjs")).href],
+	});
+	const hash = createHash("sha256").update(content).digest("hex");
+	const path = join(hooksDir, "opencode-tui", hash + ".json");
+	const tmp = path + "." + randomBytes(8).toString("hex");
+	try {
+		await writeFile(tmp, content, { mode: 0o600 });
+		await rename(tmp, path);
+		return path;
+	} catch {
+		await rm(tmp, { force: true }).catch(() => {});
+		console.warn("[ateam] Could not write the OpenCode inbox config; using the original TUI config");
+		return file;
+	}
 }
 
 /**
@@ -891,6 +952,9 @@ export function buildAgentEnv(opts: {
 		...(opts.token ? { ATEAM_TERMINAL_TOKEN: opts.token } : {}),
 		...(opts.agentId === "opencode"
 			? {
+					...(process.env.OPENCODE_TUI_CONFIG && !process.env.OPENCODE_CONFIG_DIR
+						? { OPENCODE_CONFIG_DIR: join(opts.hooksDir, "opencode-tui") }
+						: { OPENCODE_TUI_CONFIG: join(opts.hooksDir, "opencode-tui", "tui.json") }),
 					OPENCODE_CONFIG_CONTENT: opencodeConfigContent({
 						desktop: opts.desktop,
 						taskwindow: opts.taskwindow,

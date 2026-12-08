@@ -190,6 +190,8 @@ export interface Links {
 	forget(key: string): void;
 	/** Reach nothing (the demo): every socket closed, every try stopped. */
 	pause(): void;
+	/** Clear paused without triggering holdAll (safe on Fast Refresh remount). */
+	unpause(): void;
 	resume(): void;
 	/** A connection made elsewhere (the demo's), live from now. */
 	adopt(key: string, conn: Connection): void;
@@ -579,6 +581,9 @@ export function createLinks(deps: LinkDeps): Links {
 			conns.clear();
 			state = {};
 			deps.onLinks(state);
+		},
+		unpause() {
+			paused = false;
 		},
 		resume() {
 			paused = false;

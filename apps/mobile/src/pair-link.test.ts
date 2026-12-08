@@ -63,3 +63,26 @@ test("a link for a box already on the list pairs it as saved, so it can still be
 	// A box that isn't there is added as the link names it.
 	expect(pairTarget([named], link)).toEqual({ host: "100.64.0.10", port: "8787" });
 });
+
+test("accepts ateamgo-dev links and optional friendly box names", () => {
+	expect(
+		parsePairLinks("ateamgo-dev://pair?host=100.115.71.94&port=8787&code=FC8HQGMZ&name=ateam-c5s2"),
+	).toEqual([
+		{ box: { host: "100.115.71.94", port: "8787", label: "ateam-c5s2" }, code: "FC8HQGMZ" },
+	]);
+	expect(
+		parsePairLinks(
+			"  ateamgo://pair?b=100.64.0.10%2C8787%2CFC8HQGMZ&b=100.64.0.11%2C8787%2C&n=&n=sprite-box  ",
+		),
+	).toEqual([
+		{ box: { host: "100.64.0.10", port: "8787" }, code: "FC8HQGMZ" },
+		{ box: { host: "100.64.0.11", port: "8787", label: "sprite-box" }, code: null },
+	]);
+	// Existing saved box inherits the link's label when it didn't have one.
+	const saved = { host: "100.115.71.94", port: "8787", lastUsedAt: 1 };
+	const namedLink = one(
+		"ateamgo://pair?host=100.115.71.94&port=8787&code=FC8HQGMZ&name=ateam-c5s2",
+	);
+	if (!namedLink) throw new Error("link didn't parse");
+	expect(pairTarget([saved], namedLink)).toEqual({ ...saved, label: "ateam-c5s2" });
+});

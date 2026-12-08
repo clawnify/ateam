@@ -31,38 +31,24 @@ export function TerminalStrip({
 }) {
 	return (
 		<StripBar
-			lead={
-				onShell ? (
-					<View style={styles.tabs}>
-						<Pressable
-							style={[styles.tab, !shell && styles.tabOn]}
-							onPress={() => onShell(false)}
-							hitSlop={{ top: 4, bottom: 4 }}
-							accessibilityRole="button"
-							accessibilityLabel="Agent"
-							accessibilityState={{ selected: !shell }}
-						>
-							<AgentIcon agentId={task.agentId} size={12} />
-						</Pressable>
-						<Pressable
-							style={[styles.tab, shell && styles.tabOn]}
-							onPress={() => onShell(true)}
-							hitSlop={{ top: 4, bottom: 4 }}
-							accessibilityRole="button"
-							accessibilityLabel="Shell"
-							accessibilityState={{ selected: shell }}
-						>
-							<Feather name="terminal" size={12} color={shell ? C.ink : C.muted} />
-							<Text style={[styles.tabText, shell && styles.tabTextOn]}>Shell</Text>
-						</Pressable>
-					</View>
-				) : (
-					<AgentIcon agentId={task.agentId} size={12} />
-				)
-			}
+			lead={<AgentIcon agentId={task.agentId} size={13} />}
 			title={task.name}
 			place={place}
 			dotColor={statusColor(task)}
+			trailing={
+				onShell ? (
+					<Pressable
+						style={[styles.shellBtn, shell && styles.shellBtnOn]}
+						onPress={() => onShell(!shell)}
+						hitSlop={8}
+						accessibilityRole="button"
+						accessibilityLabel={shell ? "Back to agent" : "Open worktree shell"}
+						accessibilityState={{ selected: shell }}
+					>
+						<Feather name="terminal" size={13} color={shell ? C.ink : C.muted} />
+					</Pressable>
+				) : undefined
+			}
 			expanded={expanded}
 			onToggle={onToggle}
 		/>
@@ -75,6 +61,7 @@ export function StripBar({
 	title,
 	place,
 	dotColor,
+	trailing,
 	expanded,
 	onToggle,
 }: {
@@ -83,6 +70,8 @@ export function StripBar({
 	/** Where it runs, dimmer, beside the title. */
 	place?: string | null;
 	dotColor?: string;
+	/** Optional action sitting just to the left of the expand / collapse toggle. */
+	trailing?: ReactNode;
 	expanded: boolean;
 	onToggle: () => void;
 }) {
@@ -99,6 +88,7 @@ export function StripBar({
 				</Text>
 			) : null}
 			{dotColor ? <View style={[styles.dot, { backgroundColor: dotColor }]} /> : null}
+			{trailing}
 			<Pressable
 				style={styles.toggle}
 				onPress={onToggle}
@@ -118,7 +108,7 @@ const styles = StyleSheet.create({
 		alignItems: "center",
 		gap: 6,
 		paddingHorizontal: 12,
-		height: 30,
+		height: 32,
 		backgroundColor: C.surface,
 		borderTopWidth: 1,
 		borderTopColor: C.line,
@@ -128,16 +118,14 @@ const styles = StyleSheet.create({
 	name: { flex: 1, color: C.ink, fontSize: 12, fontWeight: "600" },
 	place: { flexShrink: 1, maxWidth: "40%", color: C.muted, fontSize: 11 },
 	dot: { width: 6, height: 6, borderRadius: 3 },
-	toggle: { marginLeft: 8 },
-	tabs: {
-		flexDirection: "row",
-		borderWidth: 1,
-		borderColor: C.line,
+	shellBtn: {
+		marginLeft: 6,
+		width: 24,
+		height: 22,
 		borderRadius: 6,
-		overflow: "hidden",
+		alignItems: "center",
+		justifyContent: "center",
 	},
-	tab: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, height: 22 },
-	tabOn: { backgroundColor: C.line },
-	tabText: { color: C.muted, fontSize: 11, fontWeight: "600" },
-	tabTextOn: { color: C.ink },
+	shellBtnOn: { backgroundColor: C.line },
+	toggle: { marginLeft: 4 },
 });

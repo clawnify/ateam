@@ -7,7 +7,6 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor }
 import { autoUpdater } from "electron-updater";
 import { HOST_CH } from "../shared/host";
 import { windowBackground } from "../shared/theme";
-import { WINDOW_CH } from "../shared/window";
 import { APP_NAME } from "./app-name";
 import { startCrossBox } from "./cross-box";
 import { createHost, macLabel, registerHostIpc } from "./host";
@@ -210,6 +209,8 @@ function createWindow(projectId?: string): BrowserWindow {
 		title: APP_NAME,
 		backgroundColor: windowBackground(savedTheme()),
 		titleBarStyle: "hiddenInset",
+		// Center the 12px macOS traffic lights on the 44px header band (--header-h).
+		trafficLightPosition: { x: 14, y: 16 },
 		webPreferences: {
 			preload: join(__dirname, "../preload/index.js"),
 			sandbox: false,
@@ -218,9 +219,6 @@ function createWindow(projectId?: string): BrowserWindow {
 	});
 	windowProject.set(win, projectId ?? null);
 	guardPageFrames(win.webContents);
-	// Native full screen hides the traffic lights; maximized windows keep them.
-	win.on("enter-full-screen", () => win.webContents.send(WINDOW_CH.evtFullScreen, true));
-	win.on("leave-full-screen", () => win.webContents.send(WINDOW_CH.evtFullScreen, false));
 
 	// Pin the project by stamping the renderer URL; the preload reads it back via
 	// window.boundProjectId(). A hash keeps loadFile working (no querystring file).
@@ -274,9 +272,6 @@ app
 	.then(async () => {
 		app.setName(APP_NAME);
 		registerTaskPins();
-		ipcMain.on(WINDOW_CH.fullScreen, (event) => {
-			event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
-		});
 
 		// Show the app icon in the macOS dock during dev (packaged builds use the
 		// .icns in build/). Best-effort: the icon lives at build/icon.png.
@@ -403,6 +398,10 @@ app
 			async (alias, id, request) => {
 				if (!lead) throw new Error("The main Lead is starting.");
 				return lead.mainChat(alias, id, request);
+			},
+			async (alias, id, emit) => {
+				if (!lead) return null;
+				return lead.onMainChatEvent(alias, id, emit);
 			},
 		);
 		const boardUrl = new URL(

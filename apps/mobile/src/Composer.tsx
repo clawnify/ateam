@@ -16,19 +16,22 @@
 // files, held here and uploaded on send to where the message goes (attach.tsx).
 
 import type { AgentDTO, AteamApi, Effort, LeadClient } from "@ateam/protocol";
-import { leadSubmission } from "@ateam/protocol";
-import { randomUUID } from "expo-crypto";
+import { effortLabel, leadSubmission } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
+import { randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
 import {
 	ActionSheetIOS,
 	Alert,
 	Animated,
 	findNodeHandle,
+	Keyboard,
 	Modal,
 	Platform,
 	Pressable,
+	ScrollView,
 	StyleSheet,
+	Switch,
 	Text,
 	TextInput,
 	View,
@@ -41,15 +44,20 @@ import {
 	type PickedFile,
 	useLeadAuto,
 } from "./attach";
-import { EffortPicker } from "./EffortPicker";
+import { EffortPicker, useAgentEffort } from "./EffortPicker";
 import { GLASS, GlassPill } from "./GlassPill";
+import type { ProjectRow } from "./HomeScreen";
+import { ProjectMark } from "./ProjectSwitcher";
 import { type ComposerTarget, loadComposerTarget, saveComposerTarget } from "./storage";
 import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { useKeyboardVisible } from "./useKeyboardVisible";
 
 // The last choice, read once from storage and then kept here, so a composer
-// that remounts (a tab switch) starts on it with no flicker.
+// that remounts (a tab switch or reopening from +) starts on it with no flicker.
 let lastTarget: ComposerTarget | null = null;
+
+// Preserved across overlay close/reopen so dismissing by accident never drops a draft.
+let savedDrafts: Record<string, { text: string; files: PickedFile[] }> = {};
 
 // The newest "new task" ask a composer has answered (its `newTaskSeq` prop).
 let answeredNewTask = 0;
@@ -88,12 +96,48 @@ export interface ComposerSubmit {
 /** The floating switch's band, laid over the bottom of the content above. */
 const FLOAT = 48;
 
+/** Which project a new task starts in while browsing All projects. */
+export interface ProjectChoice {
+	options: ProjectRow[];
+	value: string | null;
+	onChange: (key: string) => void;
+}
+
 /** Which box a new task starts on, when its project is on more than one. */
 export interface RunOn {
 	/** `away`: why the box isn't up right now (boxes.ts awayOf), null while it is. */
 	options: { key: string; label: string; away: "asleep" | "offline" | null }[];
 	value: string;
 	onChange: (key: string) => void;
+}
+
+/** The floating toast ("Started …", "Sent to the Lead", or a task's question)
+ *  shown above whichever bottom bar is currently visible. */
+export function ComposerSnack({
+	snack,
+	onOpen,
+	onDismiss,
+	gap = true,
+}: {
+	snack: string;
+	onOpen: () => void;
+	onDismiss: () => void;
+	gap?: boolean;
+}) {
+	return (
+		<View pointerEvents="box-none" style={styles.snackAnchor}>
+			<View style={[styles.snack, gap && styles.snackGap]} accessibilityLiveRegion="polite">
+				<Pressable style={styles.snackMain} onPress={onDismiss}>
+					<Text style={styles.snackText} numberOfLines={1}>
+						{snack}
+					</Text>
+				</Pressable>
+				<Pressable onPress={onOpen} hitSlop={10} accessibilityRole="button">
+					<Text style={styles.snackAction}>Open</Text>
+				</Pressable>
+			</View>
+		</View>
+	);
 }
 
 export function Composer({
@@ -112,7 +156,11 @@ export function Composer({
 	onOpenSnack,
 	onDismissSnack,
 	runOn,
+	projectPicker,
 	newTaskSeq = 0,
+	autoFocus = false,
+	keyboardUp: keyboardUpProp,
+	onClose,
 }: {
 	agents: AgentDTO[];
 	preferences: TaskPreferences;
@@ -135,9 +183,18 @@ export function Composer({
 	onDismissSnack: () => void;
 	/** The Run on choice; absent when the project is on one box. */
 	runOn?: RunOn;
-	/** Counts asks for a new task from elsewhere (the sidebar's +): each one turns
-	 *  the switch to Task and takes the keyboard. */
+	/** Target project choice while browsing All projects. */
+	projectPicker?: ProjectChoice;
+	/** Counts asks for a new task from elsewhere (the + bubble or sidebar's +): each one
+	 *  turns the switch to Task and takes the keyboard. */
 	newTaskSeq?: number;
+	/** Take focus immediately when mounted on demand. */
+	autoFocus?: boolean;
+	/** Overrides the internal keyboard listener when a parent already tracks it. */
+	keyboardUp?: boolean;
+	/** Present when opened on demand from the + bubble: adds a close button and
+	 *  dismisses itself once a task starts. */
+	onClose?: () => void;
 }) {
 	const { options: pickable, current } = taskAgentOptions(agents, preferences.agentId);
 	const agentId = current.id;
@@ -148,7 +205,27 @@ export function Composer({
 	const [effort, setEffort] = useState<Effort | null>(null);
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
-	const keyboardUp = useKeyboardVisible();
+	const [sheetPage, setSheetPage] = useState<"main" | "effort" | "runOn" | "project">("main");
+	const directProjectRef = useRef(false);
+	const effortState = useAgentEffort(api, effortProjectId, agentId, undefined, effort);
+	const activeProject =
+		projectPicker && projectPicker.options.length > 1
+			? (projectPicker.options.find((p) => p.key === projectPicker.value) ??
+				projectPicker.options[0])
+			: null;
+	const openOptions = (page: "main" | "effort" | "runOn" | "project" = "main") => {
+		directProjectRef.current = page === "project";
+		setSheetPage(page);
+		Keyboard.dismiss();
+		setPickerOpen(true);
+	};
+	const closeOptions = () => {
+		directProjectRef.current = false;
+		setPickerOpen(false);
+		setSheetPage("main");
+	};
+	const localKeyboardUp = useKeyboardVisible();
+	const keyboardUp = keyboardUpProp ?? localKeyboardUp;
 	const [target, setTargetState] = useState<ComposerTarget>(lastTarget ?? "task");
 	useEffect(() => {
 		if (lastTarget) return;
@@ -164,9 +241,16 @@ export function Composer({
 	};
 	const offersLead = !!lead || !!leadNotice;
 	const toLead = target === "lead" && offersLead;
-	// The composer may only be mounting now (the ask came from over a terminal), so
+	// The composer may only be mounting now (the ask came from + or a terminal), so
 	// what was already answered is kept outside it. Not saved as the remembered target.
 	const inputRef = useRef<TextInput>(null);
+	useEffect(() => {
+		if (!autoFocus) return;
+		const timer = setTimeout(() => {
+			if (!inputRef.current?.isFocused()) inputRef.current?.focus();
+		}, 60);
+		return () => clearTimeout(timer);
+	}, [autoFocus]);
 	useEffect(() => {
 		if (newTaskSeq <= answeredNewTask) return;
 		answeredNewTask = newTaskSeq;
@@ -182,8 +266,19 @@ export function Composer({
 		}).start();
 	}, [switchFaded, switchOpacity]);
 	const [leadAuto, toggleLeadAuto] = useLeadAuto(lead, toLead);
-	// Keep an unfinished Lead message with its machine across automatic switches.
-	const [drafts, setDrafts] = useState<Record<string, { text: string; files: PickedFile[] }>>({});
+	// Keep an unfinished message across automatic switches and overlay dismissals.
+	const [drafts, setDraftsState] =
+		useState<Record<string, { text: string; files: PickedFile[] }>>(savedDrafts);
+	const setDrafts = (
+		updater: (
+			all: Record<string, { text: string; files: PickedFile[] }>,
+		) => Record<string, { text: string; files: PickedFile[] }>,
+	) =>
+		setDraftsState((all) => {
+			const next = updater(all);
+			savedDrafts = next;
+			return next;
+		});
 	const submissions = useRef(new Map<string, ReturnType<typeof leadSubmission>>());
 	const key = toLead ? `lead:${leadChatKey ?? ""}` : "task";
 	const { text, files } = drafts[key] ?? { text: "", files: [] };
@@ -242,6 +337,7 @@ export function Composer({
 					return { ...all, [key]: { text: "", files: [] } };
 				});
 				onLeadSent?.(open);
+				onClose?.();
 			} catch (e) {
 				setNote(e instanceof Error ? e.message : String(e));
 			} finally {
@@ -268,6 +364,7 @@ export function Composer({
 		);
 		if (!failed) {
 			setEffort(null);
+			onClose?.();
 			return;
 		}
 		// Not started: say why, with what was typed back in the field to send again
@@ -346,18 +443,7 @@ export function Composer({
 			    the panel with bottom: "100%": that percentage resolves against the
 			    panel's content box here, which put it under the input. */}
 			{snack ? (
-				<View pointerEvents="box-none" style={styles.snackAnchor}>
-					<View style={[styles.snack, !lead && styles.snackGap]} accessibilityLiveRegion="polite">
-						<Pressable style={styles.snackMain} onPress={onDismissSnack}>
-							<Text style={styles.snackText} numberOfLines={1}>
-								{snack}
-							</Text>
-						</Pressable>
-						<Pressable onPress={onOpenSnack} hitSlop={10} accessibilityRole="button">
-							<Text style={styles.snackAction}>Open</Text>
-						</Pressable>
-					</View>
-				</View>
+				<ComposerSnack snack={snack} onOpen={onOpenSnack} onDismiss={onDismissSnack} gap={!lead} />
 			) : null}
 			{offersLead ? (
 				<Animated.View
@@ -397,21 +483,31 @@ export function Composer({
 					</GlassPill>
 				</Animated.View>
 			) : null}
-			<View style={[styles.wrap, keyboardUp && styles.wrapKeyboard]}>
-				<View style={styles.inner}>
-					{toLead && leadNotice ? <Text style={styles.note}>{leadNotice}</Text> : null}
-					{note ? <Text style={styles.note}>{note}</Text> : null}
+			<View
+				style={[
+					styles.wrap,
+					onClose && styles.wrapFloating,
+					keyboardUp && (onClose ? styles.wrapFloatingKeyboard : styles.wrapKeyboard),
+				]}
+			>
+				<View style={[styles.inner, onClose && styles.card]}>
+					{toLead && leadNotice ? (
+						<Text style={[styles.note, onClose && styles.noteCard]}>{leadNotice}</Text>
+					) : null}
+					{note ? <Text style={[styles.note, onClose && styles.noteCard]}>{note}</Text> : null}
 					<AttachmentStrip
-						style={styles.strip}
+						style={[styles.strip, onClose && styles.stripCard]}
 						files={files}
 						onRemove={(f) => setFiles((cur) => cur.filter((x) => x !== f))}
 					/>
 					{/* Agent mode passes no prompt — but we still need to name the worktree, so
 			    the field becomes an explicit task-name input (clearly labelled). */}
-					{agentMode && !toLead ? <Text style={styles.fieldLabel}>TASK NAME</Text> : null}
+					{agentMode && !toLead ? (
+						<Text style={[styles.fieldLabel, onClose && styles.fieldLabelCard]}>TASK NAME</Text>
+					) : null}
 					<TextInput
 						ref={inputRef}
-						style={styles.input}
+						style={[styles.input, onClose && styles.inputBorderless]}
 						placeholder={
 							toLead ? "Ask the Lead" : agentMode ? "Name this task" : "What do you want to do?"
 						}
@@ -420,9 +516,11 @@ export function Composer({
 						onChangeText={setText}
 						multiline={toLead || !agentMode}
 						editable={toLead ? !!lead : !busy}
+						autoFocus={autoFocus}
 					/>
-					{/* On its own line: a box's name (often its address) doesn't fit beside the tools. */}
-					{!toLead && runOn && runOnLabel ? (
+					{/* On its own line in docked mode (in floating mode, Run on lives in the options sheet
+					    and is shown inline on the pill when multiple boxes exist). */}
+					{!toLead && !onClose && runOn && runOnLabel ? (
 						<Pressable
 							ref={runOnRef}
 							style={styles.runOn}
@@ -442,22 +540,22 @@ export function Composer({
 							<Text style={styles.caret}>▾</Text>
 						</Pressable>
 					) : null}
-					<View style={styles.row}>
+					<View style={[styles.row, onClose && styles.rowCard]}>
 						<Pressable
-							style={[styles.iconBtn, !canAttach && styles.sendOff]}
+							style={[styles.iconBtn, onClose && styles.circleBtn, !canAttach && styles.sendOff]}
 							onPress={() => void attach()}
 							disabled={!canAttach}
 							hitSlop={4}
 							accessibilityRole="button"
 							accessibilityLabel="Attach photos or files"
 						>
-							<Feather name="paperclip" size={16} color={C.muted} />
+							<Feather name="paperclip" size={16} color={C.ink} />
 						</Pressable>
 						{toLead && lead && (
 							// The Lead's own ⚡: Claude's auto mode for the box's Lead, kept
 							// across conversations (the chat has the same switch).
 							<Pressable
-								style={styles.iconBtn}
+								style={[styles.iconBtn, onClose && styles.circleBtn]}
 								onPress={toggleLeadAuto}
 								hitSlop={4}
 								accessibilityRole="switch"
@@ -468,7 +566,336 @@ export function Composer({
 							</Pressable>
 						)}
 						{/* The agent and how it starts are a task's. */}
-						{!toLead && (
+						{!toLead && onClose && (
+							<>
+								{activeProject && (
+									<Pressable
+										style={[styles.chip, styles.pillChip, styles.projectChip]}
+										onPress={() => openOptions("project")}
+										hitSlop={4}
+										accessibilityRole="button"
+										accessibilityLabel={`Project, ${activeProject.name}`}
+									>
+										<ProjectMark owner={activeProject.githubOwner} size={14} />
+										<Text style={styles.chipTextOn} numberOfLines={1}>
+											{activeProject.name}
+										</Text>
+										<Feather name="chevron-down" size={12} color={C.muted} />
+									</Pressable>
+								)}
+								{/* Single combined options pill (matches iOS 26 sheet trigger): agent,
+								    effort / agents mode, auto zap indicator, and optional box name. */}
+								<Pressable
+									style={[styles.chip, styles.pillChip, styles.optionsTrigger]}
+									onPress={() => openOptions("main")}
+									hitSlop={4}
+									accessibilityRole="button"
+									accessibilityLabel={`Task options, ${current.label}${effort && !agentMode ? `, ${effortLabel(effort)}` : ""}${yolo ? ", auto mode" : ""}${agentMode ? ", agents mode" : ""}`}
+								>
+									<AgentIcon agentId={current.id} size={14} />
+									<Text style={styles.chipTextOn} numberOfLines={1}>
+										{current.label.replace(/ Code$/, "")}
+									</Text>
+									{agentMode ? (
+										<Text style={styles.pillSecondary} numberOfLines={1}>
+											Agents
+										</Text>
+									) : effort ? (
+										<Text style={styles.pillSecondary} numberOfLines={1}>
+											{effortLabel(effort)}
+										</Text>
+									) : null}
+									{yolo ? <Feather name="zap" size={12} color={C.amber} /> : null}
+									{runOnLabel ? (
+										<Text style={styles.pillBox} numberOfLines={1}>
+											· {runOnLabel}
+										</Text>
+									) : null}
+								</Pressable>
+								<View style={styles.spacer} />
+								<Modal
+									visible={pickerOpen}
+									transparent
+									animationType="slide"
+									onRequestClose={closeOptions}
+									onDismiss={() => inputRef.current?.focus()}
+								>
+									<View style={styles.sheetBackdrop}>
+										<Pressable
+											style={StyleSheet.absoluteFill}
+											onPress={closeOptions}
+											accessibilityRole="button"
+											accessibilityLabel="Close options"
+										/>
+										<View style={styles.sheetContainer}>
+											<View style={styles.sheetGrabber} />
+											<View style={styles.sheetHeader}>
+												<Pressable
+													style={styles.sheetCircleBtn}
+													onPress={() =>
+														sheetPage === "main" ||
+														(sheetPage === "project" && directProjectRef.current)
+															? closeOptions()
+															: setSheetPage("main")
+													}
+													hitSlop={8}
+													accessibilityRole="button"
+													accessibilityLabel={
+														sheetPage === "main" ||
+														(sheetPage === "project" && directProjectRef.current)
+															? "Close"
+															: "Back"
+													}
+												>
+													<Feather
+														name={
+															sheetPage === "main" ||
+															(sheetPage === "project" && directProjectRef.current)
+																? "x"
+																: "chevron-left"
+														}
+														size={18}
+														color={C.ink}
+													/>
+												</Pressable>
+												<Text style={styles.sheetHeaderTitle}>
+													{sheetPage === "main"
+														? "Select agent"
+														: sheetPage === "project"
+															? "Project"
+															: sheetPage === "effort"
+																? "Effort"
+																: "Run on"}
+												</Text>
+												<View style={styles.sheetHeaderSpacer} />
+											</View>
+											<ScrollView
+												bounces={false}
+												showsVerticalScrollIndicator={false}
+												contentContainerStyle={styles.sheetBody}
+											>
+												{sheetPage === "main" && (
+													<>
+														{activeProject && (
+															<Pressable
+																style={[styles.sheetCard, styles.sheetNavRow]}
+																onPress={() => setSheetPage("project")}
+																accessibilityRole="button"
+																accessibilityLabel={`Project, ${activeProject.name}`}
+															>
+																<Text style={styles.sheetRowTitle}>Project</Text>
+																<View style={styles.sheetNavRight}>
+																	<ProjectMark owner={activeProject.githubOwner} size={16} />
+																	<Text style={styles.sheetNavValue} numberOfLines={1}>
+																		{activeProject.name}
+																	</Text>
+																	<Feather name="chevron-right" size={17} color={C.faint} />
+																</View>
+															</Pressable>
+														)}
+														<View style={styles.sheetCard}>
+															{pickable.map((a, idx) => (
+																<View key={a.id}>
+																	{idx > 0 && <View style={styles.sheetDivider} />}
+																	<Pressable
+																		style={styles.sheetRow}
+																		disabled={!a.available}
+																		onPress={() => preferences.pickAgent(a.id)}
+																		accessibilityRole="radio"
+																		accessibilityState={{
+																			selected: a.id === agentId && a.available,
+																			disabled: !a.available,
+																		}}
+																	>
+																		<AgentIcon agentId={a.id} size={18} />
+																		<View style={styles.sheetRowText}>
+																			<Text
+																				style={[
+																					styles.sheetRowTitle,
+																					!a.available && styles.popTextOff,
+																				]}
+																			>
+																				{a.label}
+																			</Text>
+																			{!a.available ? (
+																				<Text style={styles.sheetRowSub}>
+																					Not installed on this box
+																				</Text>
+																			) : null}
+																		</View>
+																		{a.id === agentId && a.available ? (
+																			<Feather name="check" size={18} color={C.ink} />
+																		) : null}
+																	</Pressable>
+																</View>
+															))}
+														</View>
+														{!agentMode && effortState.available ? (
+															<Pressable
+																style={[styles.sheetCard, styles.sheetNavRow]}
+																onPress={() => setSheetPage("effort")}
+																accessibilityRole="button"
+																accessibilityLabel={`Effort, ${effortLabel(effort)}`}
+															>
+																<Text style={styles.sheetRowTitle}>Effort</Text>
+																<View style={styles.sheetNavRight}>
+																	<Text style={styles.sheetNavValue}>{effortLabel(effort)}</Text>
+																	<Feather name="chevron-right" size={17} color={C.faint} />
+																</View>
+															</Pressable>
+														) : null}
+														{runOn && runOnLabel ? (
+															<Pressable
+																style={[styles.sheetCard, styles.sheetNavRow]}
+																onPress={() => setSheetPage("runOn")}
+																accessibilityRole="button"
+																accessibilityLabel={`Run on, ${runOnLabel}`}
+															>
+																<Text style={styles.sheetRowTitle}>Run on</Text>
+																<View style={styles.sheetNavRight}>
+																	<Text style={styles.sheetNavValue} numberOfLines={1}>
+																		{runOnLabel}
+																		{runOnPick?.away ? ` (${runOnPick.away})` : ""}
+																	</Text>
+																	<Feather name="chevron-right" size={17} color={C.faint} />
+																</View>
+															</Pressable>
+														) : null}
+														<View style={styles.sheetCard}>
+															<View style={styles.sheetRow}>
+																<View style={styles.sheetRowText}>
+																	<Text style={styles.sheetRowTitle}>Auto mode</Text>
+																	<Text style={styles.sheetRowSub}>
+																		Run without confirmation prompts
+																	</Text>
+																</View>
+																<Switch
+																	value={yolo}
+																	onValueChange={(v) => preferences.setAuto(v)}
+																	trackColor={{ true: C.amber, false: C.line }}
+																	thumbColor="#ffffff"
+																/>
+															</View>
+															<View style={styles.sheetDivider} />
+															<View style={styles.sheetRow}>
+																<View style={styles.sheetRowText}>
+																	<Text style={styles.sheetRowTitle}>Agents mode</Text>
+																	<Text style={styles.sheetRowSub}>
+																		Start a multi-agent board by name
+																	</Text>
+																</View>
+																<Switch
+																	value={agentMode}
+																	onValueChange={setAgentMode}
+																	trackColor={{ true: C.ink, false: C.line }}
+																	thumbColor={agentMode ? INK_ON_WHITE : "#ffffff"}
+																/>
+															</View>
+														</View>
+													</>
+												)}
+												{sheetPage === "effort" && (
+													<View style={styles.sheetCard}>
+														{effortState.options.map((level, idx) => (
+															<View key={level ?? "default"}>
+																{idx > 0 && <View style={styles.sheetDivider} />}
+																<Pressable
+																	style={styles.sheetRow}
+																	onPress={() => {
+																		setEffort(level);
+																		setSheetPage("main");
+																	}}
+																	accessibilityRole="radio"
+																	accessibilityState={{ selected: level === effort }}
+																>
+																	<View style={styles.sheetRowText}>
+																		<Text style={styles.sheetRowTitle}>{effortLabel(level)}</Text>
+																		{effortState.data &&
+																		level &&
+																		level === effort &&
+																		level !== effortState.applied ? (
+																			<Text style={styles.sheetRowSub}>
+																				Uses {effortLabel(effortState.applied)}
+																			</Text>
+																		) : null}
+																	</View>
+																	{level === effort ? (
+																		<Feather name="check" size={18} color={C.ink} />
+																	) : null}
+																</Pressable>
+															</View>
+														))}
+													</View>
+												)}
+												{sheetPage === "project" && projectPicker && (
+													<View style={styles.sheetCard}>
+														{projectPicker.options.map((p, idx) => (
+															<View key={p.key}>
+																{idx > 0 && <View style={styles.sheetDivider} />}
+																<Pressable
+																	style={styles.sheetRow}
+																	onPress={() => {
+																		projectPicker.onChange(p.key);
+																		if (directProjectRef.current) closeOptions();
+																		else setSheetPage("main");
+																	}}
+																	accessibilityRole="radio"
+																	accessibilityState={{ selected: p.key === activeProject?.key }}
+																>
+																	<ProjectMark owner={p.githubOwner} size={20} />
+																	<View style={styles.sheetRowText}>
+																		<Text style={styles.sheetRowTitle} numberOfLines={1}>
+																			{p.name}
+																		</Text>
+																		{p.on ? (
+																			<Text style={styles.sheetRowSub} numberOfLines={1}>
+																				{p.on}
+																			</Text>
+																		) : null}
+																	</View>
+																	{p.key === activeProject?.key ? (
+																		<Feather name="check" size={18} color={C.ink} />
+																	) : null}
+																</Pressable>
+															</View>
+														))}
+													</View>
+												)}
+												{sheetPage === "runOn" && runOn && (
+													<View style={styles.sheetCard}>
+														{runOn.options.map((o, idx) => (
+															<View key={o.key}>
+																{idx > 0 && <View style={styles.sheetDivider} />}
+																<Pressable
+																	style={styles.sheetRow}
+																	onPress={() => {
+																		runOn.onChange(o.key);
+																		setSheetPage("main");
+																	}}
+																	accessibilityRole="radio"
+																	accessibilityState={{ selected: o.key === runOn.value }}
+																>
+																	<View style={styles.sheetRowText}>
+																		<Text style={styles.sheetRowTitle}>{o.label}</Text>
+																		{o.away ? (
+																			<Text style={styles.sheetRowSub}>{o.away}</Text>
+																		) : null}
+																	</View>
+																	{o.key === runOn.value ? (
+																		<Feather name="check" size={18} color={C.ink} />
+																	) : null}
+																</Pressable>
+															</View>
+														))}
+													</View>
+												)}
+											</ScrollView>
+										</View>
+									</View>
+								</Modal>
+							</>
+						)}
+						{!toLead && !onClose && (
 							<>
 								{/* Agent picker: show only the current agent; tap to open the popover. */}
 								<Pressable
@@ -556,7 +983,7 @@ export function Composer({
 						{/* Send */}
 						<Pressable
 							ref={sendRef}
-							style={[styles.send, !canSubmit && styles.sendOff]}
+							style={[styles.send, onClose && styles.sendCircle, !canSubmit && styles.sendOff]}
 							onPress={() => void submit(tapOpens)}
 							onLongPress={chooseLanding}
 							disabled={!canSubmit}
@@ -573,7 +1000,7 @@ export function Composer({
 						>
 							{/* What a tap does, as on the desktop: ↑ opens, + stays here. */}
 							{tapOpens ? (
-								<Text style={styles.sendText}>↑</Text>
+								<Feather name="arrow-up" size={18} color={INK_ON_WHITE} />
 							) : (
 								<Feather name="plus" size={20} color={INK_ON_WHITE} />
 							)}
@@ -604,8 +1031,10 @@ const styles = StyleSheet.create({
 	},
 	switchRow: { flexDirection: "row", gap: 2 },
 	strip: { marginBottom: 8 },
+	stripCard: { paddingHorizontal: 8, paddingTop: 6, marginBottom: 2 },
 	iconBtn: { width: 30, height: 30, alignItems: "center", justifyContent: "center" },
 	note: { color: "#f87171", fontSize: 12.5, marginBottom: 6 },
+	noteCard: { paddingHorizontal: 8, paddingTop: 6, marginBottom: 2 },
 	switchSeg: {
 		flexDirection: "row",
 		alignItems: "center",
@@ -629,7 +1058,159 @@ const styles = StyleSheet.create({
 		paddingBottom: 42,
 		gap: 8,
 	},
+	wrapFloating: {
+		borderTopWidth: 0,
+		backgroundColor: "transparent",
+		paddingHorizontal: 10,
+		paddingTop: 0,
+		paddingBottom: 28,
+		gap: 0,
+	},
+	wrapFloatingKeyboard: { paddingBottom: 8 },
 	wrapKeyboard: { paddingBottom: 10 },
+	card: {
+		backgroundColor: C.surface,
+		borderRadius: 24,
+		borderWidth: 1,
+		borderColor: C.line,
+		paddingTop: 6,
+		paddingBottom: 10,
+		paddingHorizontal: 10,
+		shadowColor: "#000",
+		shadowOpacity: 0.45,
+		shadowRadius: 16,
+		shadowOffset: { width: 0, height: 6 },
+	},
+	circleBtn: {
+		width: 34,
+		height: 34,
+		borderRadius: 17,
+		backgroundColor: C.sunken,
+	},
+	inputBorderless: {
+		backgroundColor: "transparent",
+		borderWidth: 0,
+		borderRadius: 0,
+		fontSize: 16,
+		lineHeight: 22,
+		paddingHorizontal: 8,
+		paddingTop: 8,
+		paddingBottom: 10,
+		minHeight: 44,
+		maxHeight: 130,
+	},
+	fieldLabelCard: { paddingLeft: 8, paddingTop: 6, marginBottom: -4 },
+	rowCard: { marginTop: 4, gap: 6 },
+	pillChip: {
+		height: 34,
+		borderRadius: 999,
+		borderWidth: 0,
+		paddingHorizontal: 13,
+		gap: 6,
+	},
+	optionsTrigger: { flexShrink: 1 },
+	pillSecondary: { color: C.muted, fontSize: 13, fontWeight: "500" },
+	pillBox: { color: C.faint, fontSize: 12.5, flexShrink: 1 },
+	sendCircle: {
+		width: 36,
+		height: 36,
+		borderRadius: 18,
+	},
+	// Floating iOS 26 options sheet
+	sheetBackdrop: {
+		flex: 1,
+		backgroundColor: "rgba(0,0,0,0.48)",
+		justifyContent: "flex-end",
+		paddingHorizontal: 8,
+		paddingBottom: 12,
+	},
+	sheetContainer: {
+		width: "100%",
+		maxWidth: CONTENT_MAX,
+		alignSelf: "center",
+		maxHeight: "82%",
+		backgroundColor: C.surface,
+		borderRadius: 34,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		paddingTop: 8,
+		paddingHorizontal: 16,
+		paddingBottom: 18,
+		shadowColor: "#000",
+		shadowOpacity: 0.55,
+		shadowRadius: 24,
+		shadowOffset: { width: 0, height: 10 },
+	},
+	sheetGrabber: {
+		width: 36,
+		height: 4,
+		borderRadius: 2,
+		backgroundColor: C.line,
+		alignSelf: "center",
+		marginBottom: 10,
+	},
+	sheetHeader: {
+		flexDirection: "row",
+		alignItems: "center",
+		marginBottom: 16,
+	},
+	sheetCircleBtn: {
+		width: 36,
+		height: 36,
+		borderRadius: 18,
+		backgroundColor: C.sunken,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		alignItems: "center",
+		justifyContent: "center",
+	},
+	sheetHeaderTitle: {
+		flex: 1,
+		textAlign: "center",
+		color: C.ink,
+		fontSize: 17,
+		fontWeight: "700",
+	},
+	sheetHeaderSpacer: { width: 36 },
+	sheetBody: { gap: 12 },
+	sheetCard: {
+		backgroundColor: C.sunken,
+		borderRadius: 22,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: C.line,
+		overflow: "hidden",
+	},
+	sheetRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 12,
+		paddingHorizontal: 16,
+		paddingVertical: 14,
+		minHeight: 54,
+	},
+	sheetRowText: { flex: 1, minWidth: 0, gap: 2 },
+	sheetRowTitle: { color: C.ink, fontSize: 16, fontWeight: "500" },
+	sheetRowSub: { color: C.muted, fontSize: 13 },
+	sheetDivider: {
+		height: StyleSheet.hairlineWidth,
+		backgroundColor: C.line,
+		marginHorizontal: 16,
+	},
+	sheetNavRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "space-between",
+		paddingHorizontal: 16,
+		minHeight: 54,
+		gap: 12,
+	},
+	sheetNavRight: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 6,
+		flexShrink: 1,
+	},
+	sheetNavValue: { color: C.muted, fontSize: 15, flexShrink: 1 },
 	// agent popover
 	backdrop: {
 		flex: 1,
@@ -693,6 +1274,7 @@ const styles = StyleSheet.create({
 		alignItems: "center",
 		justifyContent: "center",
 	},
+	projectChip: { maxWidth: 132, flexShrink: 1 },
 	chipOn: { borderColor: C.ink, backgroundColor: "rgba(230,230,234,0.12)" },
 	runOn: {
 		flexDirection: "row",

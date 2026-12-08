@@ -1,13 +1,14 @@
-// The first screen, for a phone with no box yet: two ways to one. Pair with a Mac
-// that has boxes (one scan of Settings → Boxes → Pair your iPhone), or create a box
-// on Hetzner from here (src/CreateBoxScreen.tsx). A server of your own is added over
-// SSH or by its tailnet address; and the demo needs nothing. Only the Mac's boxes need
-// Tailscale on this phone, so that's the one door that says whether it's on.
+// The chooser for adding a box, shown as Get started when a phone has no box yet and
+// as Add a box when tapping + from Boxes: three clear doors (already in Ateam for Mac,
+// create a new box, or connect an existing box outside Ateam for Mac), plus Demo on
+// first run. Only pairing from Mac needs Tailscale on this phone, so that's the door
+// that says whether it's on.
 import Feather from "@expo/vector-icons/Feather";
 import type { ReactNode } from "react";
 import { Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
 
 import { shareMacApp } from "./mac-app";
+import { PastePairButton } from "./PairSheet";
 import { ScanQrIcon } from "./ScanQrIcon";
 import { openTailscale, useTailnet } from "./tailnet";
 import { C, CONTENT_MAX } from "./theme";
@@ -117,7 +118,11 @@ function TailscaleNote() {
 
 export function GetStartedScreen({
 	leading,
+	title = "Get started",
+	intro = "Ateam Go runs your agents on a box: a Linux machine of your own, which this phone reaches over Tailscale or SSH.",
 	onScan,
+	onPasteLink,
+	onPasteError,
 	onCreate,
 	creating,
 	onHaveBox,
@@ -126,12 +131,17 @@ export function GetStartedScreen({
 	scanner,
 }: {
 	leading: ReactNode;
+	title?: string;
+	intro?: string;
 	onScan: () => void;
+	onPasteLink: (url: string) => void;
+	onPasteError: (msg: string) => void;
 	onCreate: () => void;
 	/** A box being created here, by name: the second door goes back to it. */
 	creating: string | null;
 	onHaveBox: () => void;
-	onDemo: () => void;
+	/** Offered on first run (no boxes yet); omit when adding another box from Boxes. */
+	onDemo?: (() => void) | null;
 	error: string | null;
 	scanner: ReactNode;
 }) {
@@ -140,32 +150,47 @@ export function GetStartedScreen({
 			<StatusBar barStyle="light-content" backgroundColor={C.bg} />
 			<View style={styles.navBar}>
 				{leading}
-				<Text style={styles.navTitle}>Get started</Text>
+				<Text style={styles.navTitle}>{title}</Text>
 			</View>
 			<ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
 				<View style={styles.column}>
-					<Text style={styles.intro}>
-						Ateam Go runs your agents on a box: a Linux machine of your own, which this phone
-						reaches over Tailscale or SSH.
-					</Text>
-					<Door
-						icon={<ScanQrIcon size={18} color={C.ink} />}
-						title="Pair with Ateam for Mac"
-						body="Scan the code Ateam for Mac shows, and every box it has joins this phone."
-						action="Scan the code"
-						onPress={onScan}
-						link={{ label: "Get Ateam for Mac", onPress: shareMacApp }}
-						note={<TailscaleNote />}
-					/>
+					<Text style={styles.intro}>{intro}</Text>
+					<View style={styles.door}>
+						<View style={styles.doorHead}>
+							<ScanQrIcon size={18} color={C.ink} />
+							<Text style={styles.doorTitle}>Already in Ateam for Mac</Text>
+						</View>
+						<Text style={styles.doorBody}>
+							Open Settings &gt; Boxes &gt; Pair a phone on your Mac, then scan the QR or paste the
+							link.
+						</Text>
+						<TailscaleNote />
+						<View style={styles.pairRow}>
+							<Pressable
+								style={({ pressed }) => [styles.scanBtn, pressed && styles.pressed]}
+								onPress={onScan}
+								accessibilityRole="button"
+							>
+								<ScanQrIcon size={16} color={C.ink} />
+								<Text style={styles.scanBtnText}>Scan QR</Text>
+							</Pressable>
+							<PastePairButton onLink={onPasteLink} onInvalid={onPasteError} />
+						</View>
+						{onDemo ? (
+							<Pressable onPress={shareMacApp} hitSlop={8} accessibilityRole="link">
+								<Text style={styles.link}>Get Ateam for Mac</Text>
+							</Pressable>
+						) : null}
+					</View>
 					<Door
 						icon={<Feather name="server" size={17} color={C.ink} />}
-						title="Create a box here"
+						title="Create a new box"
 						body={
 							creating
 								? `${creating} is being set up on Hetzner.`
-								: "Pick where it runs: Hetzner, set up from this phone, boxd, Sprites, exe.dev or another server."
+								: "Create one on Hetzner from this phone, or follow setup for boxd, Sprites, exe.dev, or another server."
 						}
-						action={creating ? "See how it's going" : "Create a box"}
+						action={creating ? "See how it's going" : "Choose a provider"}
 						onPress={onCreate}
 					/>
 					{error ? (
@@ -176,16 +201,18 @@ export function GetStartedScreen({
 
 					<SmallDoor
 						icon={<Feather name="link-2" size={17} color={C.ink} />}
-						title="I already have a box"
-						body="Connect using SSH or a tailnet address"
+						title="Connect an existing box"
+						body="Already running outside Ateam for Mac (Tailscale or SSH)"
 						onPress={onHaveBox}
 					/>
-					<SmallDoor
-						icon={<Feather name="play-circle" size={17} color={C.ink} />}
-						title="Try the demo"
-						body="Look around first, no box needed"
-						onPress={onDemo}
-					/>
+					{onDemo ? (
+						<SmallDoor
+							icon={<Feather name="play-circle" size={17} color={C.ink} />}
+							title="Try the demo"
+							body="Look around first, no box needed"
+							onPress={onDemo}
+						/>
+					) : null}
 				</View>
 			</ScrollView>
 			{scanner}
@@ -224,6 +251,19 @@ const styles = StyleSheet.create({
 	doorAction: { flexDirection: "row", alignItems: "center", gap: 2, marginLeft: "auto" },
 	doorActionText: { color: C.ink, fontSize: 14, fontWeight: "600" },
 	tsRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+	pairRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 },
+	scanBtn: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 8,
+		height: 44,
+		paddingHorizontal: 16,
+		borderRadius: 22,
+		backgroundColor: C.sunken,
+		borderWidth: 1,
+		borderColor: C.line,
+	},
+	scanBtnText: { color: C.ink, fontSize: 14, fontWeight: "600" },
 	tsDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: C.faint },
 	note: { color: C.faint, fontSize: 12, lineHeight: 17 },
 	link: { color: C.ink, fontSize: 13, fontWeight: "600", textDecorationLine: "underline" },

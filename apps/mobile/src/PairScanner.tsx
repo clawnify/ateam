@@ -6,6 +6,7 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useRef, useState } from "react";
 import { Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { PastePairButton } from "./PairSheet";
 import { parsePairLinks } from "./pair-link";
 import { C } from "./theme";
 
@@ -19,7 +20,7 @@ export function PairScanner({
 }) {
 	// Asks for the camera at once: opening the scanner is the request.
 	const [permission, requestPermission] = useCameraPermissions({ request: true });
-	const [notOurs, setNotOurs] = useState(false);
+	const [notOurs, setNotOurs] = useState<string | null>(null);
 	const [open, setOpen] = useState(true);
 	// How it ended (a link, or null for Close), told once the modal is gone: an alert
 	// asked for while it is still going away never shows on iOS.
@@ -40,15 +41,15 @@ export function PairScanner({
 		if (Platform.OS !== "ios") tell();
 	};
 
-	const hint = !permission
-		? null
-		: permission.granted
-			? notOurs
-				? "That isn't a code from Ateam. Point at the one under Pair your iPhone."
-				: "Point it at the code in Ateam on your Mac: Settings → Boxes → Pair your iPhone."
-			: permission.canAskAgain
-				? "Ateam Go needs the camera to read the code."
-				: "Camera access is off for Ateam Go. Turn it on in Settings, or type the code instead.";
+	const hint = notOurs
+		? notOurs
+		: !permission
+			? null
+			: permission.granted
+				? "Point at the QR in Ateam on your Mac (Settings > Boxes > Pair a phone), or paste a copied pairing link below."
+				: permission.canAskAgain
+					? "Ateam Go needs the camera to scan the code, or you can paste a copied pairing link below."
+					: "Camera access is off for Ateam Go. Turn it on in Settings, or paste a copied pairing link below.";
 
 	return (
 		<Modal
@@ -67,7 +68,9 @@ export function PairScanner({
 						onBarcodeScanned={({ data }) => {
 							if (ended.current) return;
 							if (!parsePairLinks(data)) {
-								setNotOurs(true);
+								setNotOurs(
+									"That isn't an Ateam pairing code. Point at the one under Pair a phone.",
+								);
 								return;
 							}
 							end(data);
@@ -91,15 +94,18 @@ export function PairScanner({
 						</Pressable>
 					) : null}
 				</View>
-				<Pressable
-					style={styles.close}
-					onPress={() => end(null)}
-					hitSlop={8}
-					accessibilityRole="button"
-					accessibilityLabel="Close the scanner"
-				>
-					<Text style={styles.closeText}>Close</Text>
-				</Pressable>
+				<View style={styles.bottomActions}>
+					<PastePairButton onLink={(url) => end(url)} onInvalid={(msg) => setNotOurs(msg)} />
+					<Pressable
+						style={styles.close}
+						onPress={() => end(null)}
+						hitSlop={8}
+						accessibilityRole="button"
+						accessibilityLabel="Close the scanner"
+					>
+						<Text style={styles.closeText}>Close</Text>
+					</Pressable>
+				</View>
 			</View>
 		</Modal>
 	);
@@ -127,10 +133,17 @@ const styles = StyleSheet.create({
 		justifyContent: "center",
 	},
 	buttonText: { color: C.bg, fontSize: 14, fontWeight: "600" },
-	close: {
+	bottomActions: {
 		position: "absolute",
 		bottom: 48,
-		alignSelf: "center",
+		left: 20,
+		right: 20,
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "center",
+		gap: 12,
+	},
+	close: {
 		height: 44,
 		paddingHorizontal: 22,
 		borderRadius: 22,

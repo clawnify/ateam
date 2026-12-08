@@ -8,6 +8,7 @@ import {
 	type BrowserAccess,
 	CH,
 	type ClientFrame,
+	LEAD_CH,
 	LEAD_ROLE,
 	NEEDS_PAIRING,
 	type PairingState,
@@ -163,8 +164,14 @@ export interface PairingGuard {
 }
 
 export interface ServeOptions {
-	/** The configured fallback can read main history after the owner enables sharing. */
+	/** The configured fallback can read/control the main chat after the owner enables sharing. */
 	peerChat?: (id: unknown, key: unknown, request: unknown) => Promise<unknown>;
+	/** Subscribe an authorized fallback link to live LeadEvents from the main chat. */
+	peerChatEvents?: (
+		id: unknown,
+		key: unknown,
+		emit: (event: unknown) => void,
+	) => Promise<(() => void) | null>;
 	/** Authenticated already (SSH, a local socket): never gated. */
 	trusted?: boolean;
 	/** The lock; absent, the connection is never gated (the desktop's own engine, tests). */
@@ -255,9 +262,29 @@ export function serveRpc(
 		const events = link ? BOX_EVENTS : (Object.keys(FORWARDED) as (keyof EngineEventMap)[]);
 		for (const event of events) engineSubs.push(engine.on(event, forward(event)));
 	};
+	const subscribed = new Set<RpcExtension>();
+	const subOff = new Map<RpcExtension, () => void>();
+	let confirmedMainPair: string | null = null;
+	let mainChatGen = 0;
+	const pendingMainPairs = new Map<string, number>();
+	const dropExtensionSub = (ext: RpcExtension) => {
+		const off = subOff.get(ext);
+		if (!off) return;
+		subOff.delete(ext);
+		subscribed.delete(ext);
+		const idx = unsubscribe.indexOf(off);
+		if (idx >= 0) unsubscribe.splice(idx, 1);
+		off();
+	};
 	const narrow = () => {
 		if (link) return;
 		link = true;
+		mainChatGen++;
+		confirmedMainPair = null;
+		pendingMainPairs.clear();
+		for (const ext of [...subscribed]) {
+			if (ext.methods.every((m) => !BOX_METHODS.has(m))) dropExtensionSub(ext);
+		}
 		if (!admitted) return;
 		for (const u of engineSubs) u();
 		engineSubs = [];
@@ -290,14 +317,23 @@ export function serveRpc(
 					? { state: "open" }
 					: { state: "needed" };
 
+	const peerChatSubs = new Map<string, () => void>();
+	const peerChatPending = new Map<string, { cancelled: boolean }>();
+	const peerChatConfirmed = new Set<string>();
+	const peerChatInFlight = new Map<string, number>();
 	const dispose = () => {
 		closed = true;
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
+		for (const p of peerChatPending.values()) p.cancelled = true;
+		peerChatPending.clear();
+		for (const u of peerChatSubs.values()) u();
+		peerChatSubs.clear();
+		peerChatConfirmed.clear();
+		peerChatInFlight.clear();
 		dispatcher.release(client);
 		guard?.live.remove(client);
 	};
-	const subscribed = new Set<RpcExtension>();
 	const pairingCall = async (g: PairingGuard, method: string, args: unknown[]) => {
 		const input = (args[0] ?? {}) as Record<string, unknown>;
 		switch (method) {
@@ -378,6 +414,7 @@ export function serveRpc(
 				...info,
 				...(supportsLeadRole ? { supportsLeadRole: true } : {}),
 				...(opts.peerChat && { supportsMainChat: true }),
+				...(opts.peerChat && opts.peerChatEvents && { supportsMainChatControl: true }),
 				...(installationId && admitted && !link ? { installationId } : {}),
 				...(supportsSharedBrowser ? { supportsSharedBrowser: true } : {}),
 				...(guard ? { pairing: state() } : {}),
@@ -391,8 +428,70 @@ export function serveRpc(
 		}
 		if (guard && method === CH.pairingRedeem) return pairingCall(guard, method, args);
 		if (!admitted) throw new Error(NEEDS_PAIRING);
-		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat)
-			return opts.peerChat(args[0], args[1], args[2]);
+		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat) {
+			const pairId = typeof args[0] === "string" ? args[0] : null;
+			const op = (args[2] as { op?: unknown } | null)?.op;
+			if (op === "unsubscribe") {
+				if (pairId) {
+					const pending = peerChatPending.get(pairId);
+					if (pending) {
+						pending.cancelled = true;
+						peerChatPending.delete(pairId);
+					}
+					peerChatConfirmed.delete(pairId);
+					peerChatSubs.get(pairId)?.();
+					peerChatSubs.delete(pairId);
+				}
+				return;
+			}
+			const tracksSub = !!opts.peerChatEvents && !!pairId && op !== "version" && op !== "probe";
+			if (tracksSub) peerChatInFlight.set(pairId, (peerChatInFlight.get(pairId) ?? 0) + 1);
+			try {
+				if (tracksSub && !peerChatSubs.has(pairId)) {
+					const prev = peerChatPending.get(pairId);
+					if (prev) prev.cancelled = true;
+					const token = { cancelled: false };
+					peerChatPending.set(pairId, token);
+					let off: (() => void) | null = null;
+					try {
+						off = await opts.peerChatEvents!(args[0], args[1], (event) => {
+							if (!closed && !token.cancelled)
+								transport.send({
+									t: "evt",
+									event: LEAD_ROLE.mainChatEvent,
+									payload: { id: pairId, event },
+								});
+						});
+					} finally {
+						if (peerChatPending.get(pairId) === token) peerChatPending.delete(pairId);
+					}
+					if (off) {
+						if (closed || token.cancelled) off();
+						else {
+							const stop = () => {
+								token.cancelled = true;
+								off();
+							};
+							peerChatSubs.get(pairId)?.();
+							peerChatSubs.set(pairId, stop);
+						}
+					}
+				}
+				const res = await opts.peerChat(args[0], args[1], args[2]);
+				if (tracksSub && peerChatSubs.has(pairId)) peerChatConfirmed.add(pairId);
+				return res;
+			} finally {
+				if (tracksSub) {
+					const left = (peerChatInFlight.get(pairId) ?? 1) - 1;
+					if (left <= 0) peerChatInFlight.delete(pairId);
+					else peerChatInFlight.set(pairId, left);
+					if (left <= 0 && !peerChatConfirmed.has(pairId)) {
+						peerChatSubs.get(pairId)?.();
+						peerChatSubs.delete(pairId);
+					}
+				}
+			}
+		}
 		if (
 			guard &&
 			!trusted &&
@@ -431,14 +530,55 @@ export function serveRpc(
 		if (guard && PAIRING_METHODS.has(method)) return pairingCall(guard, method, args);
 		const ext = extensions.find((x) => x.methods.includes(method));
 		if (!ext) return dispatcher.handle(method, args, { client });
+		if (
+			method === LEAD_ROLE.mainChat &&
+			(args[1] as { op?: unknown } | null)?.op === "unsubscribe"
+		) {
+			const pairId = typeof args[0] === "string" ? args[0] : null;
+			if (pairId) {
+				mainChatGen++;
+				if (confirmedMainPair === pairId) confirmedMainPair = null;
+			}
+			if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
+			return;
+		}
 		// Before the call, so nothing pushed while it runs is missed (a snapshot
 		// then the events after it).
 		if (!subscribed.has(ext) && !closed) {
 			subscribed.add(ext);
-			unsubscribe.push(
-				ext.subscribe((event, payload) => transport.send({ t: "evt", event, payload })),
-			);
+			const off = ext.subscribe((event, payload) => {
+				if (event === LEAD_ROLE.mainChatEvent) {
+					if (link) return;
+					const id = (payload as { id?: unknown } | null)?.id;
+					if (
+						id !== confirmedMainPair &&
+						!(typeof id === "string" && (pendingMainPairs.get(id) ?? 0) > 0)
+					)
+						return;
+				}
+				transport.send({ t: "evt", event, payload });
+			});
+			subOff.set(ext, off);
+			unsubscribe.push(off);
 		}
+		if (method === LEAD_ROLE.mainChat) {
+			const pairId = typeof args[0] === "string" ? args[0] : null;
+			const gen = mainChatGen;
+			if (pairId) pendingMainPairs.set(pairId, (pendingMainPairs.get(pairId) ?? 0) + 1);
+			try {
+				const res = await ext.handle(method, args, client);
+				if (pairId && !link && mainChatGen === gen) confirmedMainPair = pairId;
+				return res;
+			} finally {
+				if (pairId) {
+					const left = (pendingMainPairs.get(pairId) ?? 1) - 1;
+					if (left <= 0) pendingMainPairs.delete(pairId);
+					else pendingMainPairs.set(pairId, left);
+				}
+				if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
+			}
+		}
+		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);
 		if (
 			guard &&
 			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)

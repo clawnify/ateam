@@ -1423,6 +1423,13 @@ export function LeadChat({
 				.sort((a, b) => (b.question?.askedAt ?? 0) - (a.question?.askedAt ?? 0)),
 		[tasks],
 	);
+	// The question in view stays put until it is answered: a newer one adds a
+	// tab, and never takes the card from under an answer being typed.
+	const [askSel, setAskSel] = useState<string | null>(null);
+	const shownAsk = asking.find((t) => t.id === askSel) ?? asking[0];
+	useEffect(() => {
+		if (shownAsk && shownAsk.id !== askSel) setAskSel(shownAsk.id);
+	}, [shownAsk, askSel]);
 	const lastBlock = blocks[blocks.length - 1];
 	const toolRunning =
 		lastBlock?.kind === "tools" && lastBlock.tools.some((t) => t.result === undefined);
@@ -1740,15 +1747,61 @@ export function LeadChat({
 			    thread (main/lead/follow.ts), so a count here repeated both. */}
 			{!readOnly && asking.length > 0 && (
 				<div className="lead-asking">
-					<div className="lead-asking-title">Waiting on you</div>
+					<div className="lead-asking-bar">
+						<div className="lead-asking-title">Waiting on you</div>
+						<div
+							className="lead-asking-tabs"
+							role="tablist"
+							aria-label="Tasks waiting on you"
+							onKeyDown={(e) => {
+								const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+								if (!step) return;
+								e.preventDefault();
+								const at = asking.findIndex((t) => t.id === shownAsk?.id);
+								const next = asking[(at + step + asking.length) % asking.length];
+								if (!next) return;
+								setAskSel(next.id);
+								e.currentTarget.querySelector<HTMLElement>(`[data-task="${next.id}"]`)?.focus();
+							}}
+						>
+							{asking.map((t) => (
+								<button
+									key={t.id}
+									id={`lead-ask-tab-${t.id}`}
+									type="button"
+									role="tab"
+									data-task={t.id}
+									className="lead-asking-tab"
+									aria-selected={t.id === shownAsk?.id}
+									aria-controls={`lead-ask-panel-${t.id}`}
+									tabIndex={t.id === shownAsk?.id ? 0 : -1}
+									title={t.name}
+									onClick={() => setAskSel(t.id)}
+								>
+									<AgentIcon agentId={t.agentId} size={12} />
+									<span className="lead-chip-name">{t.name}</span>
+								</button>
+							))}
+						</div>
+					</div>
+					{/* One question in view; the others stay mounted, hidden, so an
+					    answer being typed, the ticks and a page keep their state. */}
 					<div className="lead-asking-list">
 						{asking.map((t) => (
-							<QuestionCard
-								key={t.question?.id}
-								task={t}
-								onOpenTask={onOpenTask}
-								onAnswer={answerTask}
-							/>
+							<div
+								key={t.id}
+								id={`lead-ask-panel-${t.id}`}
+								role="tabpanel"
+								aria-labelledby={`lead-ask-tab-${t.id}`}
+								hidden={t.id !== shownAsk?.id}
+							>
+								<QuestionCard
+									key={t.question?.id}
+									task={t}
+									onOpenTask={onOpenTask}
+									onAnswer={answerTask}
+								/>
+							</div>
 						))}
 					</div>
 				</div>

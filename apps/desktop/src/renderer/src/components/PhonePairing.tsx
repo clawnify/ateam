@@ -1,60 +1,102 @@
 import QRCode from "qrcode";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PhonePairing, PhonePairingBox } from "../../../shared/host";
 import type { BoxRow } from "../boxes-settings";
 import { Button } from "./ui/button";
 
-// Settings → Boxes → Pair your iPhone: one QR that puts every box this Mac holds on
-// Ateam Go, which is how a phone starts when there's a Mac. A locked box goes in with
-// a fresh code, an open one by its address alone (Host.phonePairing). Each box's own
-// page still has Pair a phone, for adding a phone to that box alone.
+// Settings → Boxes → Pair a phone: one QR and copyable link that puts chosen boxes
+// this Mac holds on Ateam Go. A locked box goes in with a fresh code, an open one
+// by its address alone (Host.phonePairing). Opened from a box's own page, only that
+// box starts selected; opened from Boxes, every connected box starts selected.
 
 const IPC_PREFIX = /^Error invoking remote method '[^']+': (Error: )?/;
 const errorText = (e: unknown) =>
 	(e instanceof Error ? e.message : String(e)).replace(IPC_PREFIX, "");
 
-function stateLine(box: PhonePairingBox | undefined): string {
+const shownCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
+
+function stateLine(
+	box: PhonePairingBox | undefined,
+	included: boolean,
+	connected: boolean,
+): string {
+	if (!connected) return "Not connected right now";
+	if (!included) return "Not included";
 	switch (box?.state) {
 		case "locked":
-			return "Goes on the phone, paired with a code of its own";
+			return "Included, paired with a one-time code";
 		case "open":
-			return "Goes on the phone by its address: it's open, so it needs no code";
+			return "Included by address (open box, no code needed)";
 		case "noPort":
 			return "Not reachable from a phone: set up phone access on its page";
 		case "failed":
-			return "Didn't answer, so it isn't in the code";
+			return "Didn't answer, so it isn't in the link";
 		default:
-			return "Not connected right now, so it isn't in the code";
+			return "Ready";
 	}
 }
 
 export function PhonePairingPage({
 	rows,
+	initialAlias,
 	onOpenBox,
 }: {
 	rows: BoxRow[];
+	/** When opened from a single box's page, pre-select only that box. */
+	initialAlias?: string;
 	onOpenBox: (alias: string) => void;
 }) {
+	const connectedAliases = useMemo(
+		() => rows.filter((r) => r.state === "connected").map((r) => r.alias),
+		[rows],
+	);
+	const [selected, setSelected] = useState<string[]>(() =>
+		initialAlias ? [initialAlias] : connectedAliases,
+	);
 	const [pairing, setPairing] = useState<PhonePairing | null>(null);
 	const [qr, setQr] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [copied, setCopied] = useState<"link" | "code" | null>(null);
+	const [paired, setPaired] = useState(false);
+	const [pairedCount, setPairedCount] = useState(0);
 	const [now, setNow] = useState(Date.now());
+	const requestSeq = useRef(0);
 
-	const make = useCallback(async () => {
+	const selectedKey = useMemo(() => [...selected].sort().join("\0"), [selected]);
+
+	const make = useCallback(async (aliases: string[]) => {
+		const seq = ++requestSeq.current;
+		// Invalidate the previous invite immediately so an excluded box's QR/link cannot
+		// stay visible while the new invite loads or if the request fails.
+		setPairing(null);
+		setQr(null);
+		setPaired(false);
+		setPairedCount(0);
+		if (aliases.length === 0) {
+			setPairing({ link: null, expiresAt: null, boxes: [] });
+			setError(null);
+			setBusy(false);
+			return;
+		}
 		setBusy(true);
 		setError(null);
 		try {
-			setPairing(await window.ateamHost.phonePairing());
+			const next = await window.ateamHost.phonePairing(aliases);
+			if (seq !== requestSeq.current) return;
+			setPairing(next);
+			setNow(Date.now());
 		} catch (e) {
-			setError(errorText(e));
+			if (seq === requestSeq.current) setError(errorText(e));
 		} finally {
-			setBusy(false);
+			if (seq === requestSeq.current) setBusy(false);
 		}
 	}, []);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: selectedKey tracks the exact alias set
 	useEffect(() => {
-		void make();
-	}, [make]);
+		void make(selected);
+	}, [make, selectedKey]);
 
 	useEffect(() => {
 		if (!pairing?.link) {
@@ -79,36 +121,120 @@ export function PhonePairingPage({
 	}, [pairing]);
 	const expired = pairing?.expiresAt != null && now >= pairing.expiresAt;
 
+	// Watch every included locked box using the pre-invite device count returned by
+	// phonePairing, confirming only once all included locked boxes have paired.
+	useEffect(() => {
+		if (!pairing?.link || expired || paired) return;
+		const locked = pairing.boxes.filter((b) => b.state === "locked");
+		if (locked.length === 0) return;
+		let cancelled = false;
+		const timer = setInterval(() => {
+			void Promise.all(
+				locked.map(async (b) => {
+					if (b.devices === undefined) return false;
+					try {
+						const st = await window.ateamHost.pairingStatus(b.alias);
+						return st.devices.length > b.devices;
+					} catch {
+						return false;
+					}
+				}),
+			).then((hits) => {
+				if (cancelled) return;
+				const done = hits.filter(Boolean).length;
+				setPairedCount(done);
+				if (done === locked.length) setPaired(true);
+			});
+		}, 2500);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [pairing, expired, paired]);
+
+	const copyText = (kind: "link" | "code", text: string) => {
+		void navigator.clipboard.writeText(text).then(() => {
+			setCopied(kind);
+			setTimeout(() => setCopied((c) => (c === kind ? null : c)), 2000);
+		});
+	};
+
+	const toggle = (alias: string) => {
+		setSelected((prev) =>
+			prev.includes(alias) ? prev.filter((a) => a !== alias) : [...prev, alias],
+		);
+	};
+
 	const byAlias = new Map(pairing?.boxes.map((b) => [b.alias, b]));
+	const selectedSet = new Set(selected);
+	const includedBoxes = pairing?.boxes.filter((b) => b.state === "locked" || b.state === "open");
+	const lockedCount = pairing?.boxes.filter((b) => b.state === "locked").length ?? 0;
+	const singleCode =
+		includedBoxes?.length === 1 && includedBoxes[0]?.state === "locked"
+			? includedBoxes[0].code
+			: undefined;
+
 	return (
 		<div className="boxes-settings">
 			<p className="settings-section-intro">
-				Scan this with the iPhone's Camera, or with Scan the code in Ateam Go. The boxes marked
-				below go on the phone. The phone reaches them over Tailscale, so it needs the Tailscale app,
-				signed in to the account your boxes are on.
+				Scan this in Ateam Go (or with the iPhone Camera), or copy the pairing link and paste it in
+				Ateam Go using Universal Clipboard. Your phone needs Tailscale signed in to the same
+				account.
 			</p>
-			{pairing === null ? (
-				<div className="gh-access-muted">{busy ? "Making the code…" : null}</div>
+			{paired ? (
+				<div className="box-pair-done">
+					<span>Phone paired.</span>
+					<Button size="xs" variant="outline" disabled={busy} onClick={() => void make(selected)}>
+						Pair another phone
+					</Button>
+				</div>
+			) : pairing === null ? (
+				<div className="gh-access-muted">{busy ? "Making the pairing link…" : null}</div>
 			) : pairing.link && !expired ? (
 				<div className="box-pair">
-					{qr && <img src={qr} alt="Code for Ateam Go" width={200} height={200} />}
-					<div className="gh-access-muted">
-						{pairing.expiresAt
-							? "The codes in it work once, for 10 minutes."
-							: "It holds no codes, so it doesn't run out."}
+					{qr && <img src={qr} alt="Pairing code for Ateam Go" width={200} height={200} />}
+					<div className="box-pair-side">
+						{singleCode ? <div className="box-pair-code">{shownCode(singleCode)}</div> : null}
+						<div className="box-pair-actions">
+							<Button
+								size="xs"
+								variant="outline"
+								onClick={() => pairing.link && copyText("link", pairing.link)}
+							>
+								{copied === "link" ? "Link copied" : "Copy pairing link"}
+							</Button>
+							{singleCode ? (
+								<Button
+									size="xs"
+									variant="ghost"
+									onClick={() => copyText("code", shownCode(singleCode))}
+								>
+									{copied === "code" ? "Code copied" : "Copy code"}
+								</Button>
+							) : null}
+						</div>
+						<div className="gh-access-muted">
+							{pairedCount > 0 && lockedCount > 1
+								? `${pairedCount} of ${lockedCount} paired…`
+								: pairing.expiresAt
+									? "One-time codes inside this link work for 10 minutes."
+									: "Open boxes only, so this link does not expire."}
+						</div>
 					</div>
 				</div>
 			) : (
 				<div className="box-lead-row">
 					<span className="gh-access-muted">
 						{expired
-							? "Its codes ran out."
-							: rows.length
-								? "None of your boxes can be reached from a phone yet."
-								: "Ateam Go reaches boxes, not this Mac. Add a box first, with phone access."}
+							? "The pairing codes expired."
+							: selected.length === 0
+								? "Pick at least one box below."
+								: rows.length
+									? "None of the selected boxes can be reached from a phone yet."
+									: "Ateam Go reaches boxes, not this Mac. Add a box first, with phone access."}
 					</span>
 					{expired ? (
-						<Button size="xs" variant="outline" disabled={busy} onClick={() => void make()}>
+						<Button size="xs" variant="outline" disabled={busy} onClick={() => void make(selected)}>
 							Make a new code
 						</Button>
 					) : null}
@@ -119,11 +245,21 @@ export function PhonePairingPage({
 				<ul className="box-devices">
 					{rows.map((row) => {
 						const box = byAlias.get(row.alias);
+						const connected = row.state === "connected";
+						const checked = connected && selectedSet.has(row.alias);
 						return (
 							<li key={row.alias}>
-								<span className="box-device-name">{row.title}</span>
+								<label className="box-pair-check">
+									<input
+										type="checkbox"
+										checked={checked}
+										disabled={!connected || busy}
+										onChange={() => toggle(row.alias)}
+									/>
+									<span className="box-device-name">{row.title}</span>
+								</label>
 								<span className="gh-access-muted" title={box?.error}>
-									{pairing ? stateLine(box) : null}
+									{stateLine(box, checked, connected)}
 								</span>
 								{box?.state === "noPort" ? (
 									<Button size="xs" variant="ghost" onClick={() => onOpenBox(row.alias)}>
