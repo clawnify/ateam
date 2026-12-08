@@ -25,10 +25,7 @@ export function mainChatClient(rpc: RpcClient, id: string) {
 			if (method === LEAD_CH.older)
 				return request({ op: "older", before: args[0], count: args[1] });
 			if (RPC_METHODS.has(method))
-				return request(
-					{ op: "rpc", method, args, ...(listeners === 0 && { live: false }) },
-					method === LEAD_CH.callStart ? 25_000 : 15_000,
-				);
+				return request({ op: "rpc", method, args }, method === LEAD_CH.callStart ? 25_000 : 15_000);
 			throw new Error("Open the main machine to use this chat action.");
 		},
 		on(event, fn) {

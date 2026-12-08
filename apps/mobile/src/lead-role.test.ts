@@ -88,13 +88,10 @@ describe("the phone's shared Lead", () => {
 		expect(calls).toEqual([
 			[
 				LEAD_ROLE.mainChat,
-				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []], live: false }],
+				[pair.id, { op: "rpc", method: LEAD_CH.send, args: ["For the main", []] }],
 			],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "unsubscribe" }]],
-			[
-				LEAD_ROLE.mainChat,
-				[pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [], live: false }],
-			],
+			[LEAD_ROLE.mainChat, [pair.id, { op: "rpc", method: LEAD_CH.interrupt, args: [] }]],
 			[LEAD_ROLE.mainChat, [pair.id, { op: "older", before: "first", count: 20 }]],
 		]);
 	});

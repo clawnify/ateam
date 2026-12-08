@@ -451,7 +451,7 @@ export function serveRpc(
 				op !== "version" &&
 				op !== "probe" &&
 				op !== "older" &&
-				req?.live !== false;
+				!(op === "snapshot" && req?.live === false);
 			if (tracksSub) peerChatInFlight.set(pairId, (peerChatInFlight.get(pairId) ?? 0) + 1);
 			try {
 				if (tracksSub && !peerChatSubs.has(pairId)) {
@@ -548,9 +548,9 @@ export function serveRpc(
 				if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
 				return;
 			}
-			// One-shot history reads (desktop mainHistory, pagination, listener-less RPCs)
-			// must not start or retain a live transcript subscription on this connection.
-			if (mainReq?.op === "older" || mainReq?.live === false) {
+			// One-shot history reads (desktop mainHistory, pagination) must not start
+			// or retain a live transcript subscription on this connection.
+			if (mainReq?.op === "older" || (mainReq?.op === "snapshot" && mainReq?.live === false)) {
 				return ext.handle(method, args, client);
 			}
 		}

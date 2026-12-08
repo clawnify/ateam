@@ -249,7 +249,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		},
 		setAuto: (on) => (deps.preferences ? deps.preferences.update({ auto: on }) : lead.setAuto(on)),
 		setCall(on, until) {
-			callUntil = on ? (until ?? Date.now() + CALL_GUARD_MS) : 0;
+			const max = Date.now() + CALL_GUARD_MS;
+			callUntil = on ? Math.min(until ?? max, max) : 0;
 		},
 		// A task made from a proposal is followed, as one the Lead messaged is:
 		// its replies come here.
