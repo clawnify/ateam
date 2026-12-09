@@ -156,6 +156,7 @@ const api: AteamApi = {
 		attachImages: (terminalId, paths) => ipcRenderer.invoke(CH.utilAttachImages, terminalId, paths),
 		attachClipboardImage: (terminalId) =>
 			ipcRenderer.invoke(CH.utilAttachClipboardImage, terminalId),
+		deliverFiles: (terminalId, paths) => ipcRenderer.invoke(CH.utilDeliverFiles, terminalId, paths),
 		writeImageBytes: (base64, ext) => ipcRenderer.invoke(CH.utilWriteImageBytes, base64, ext),
 		openInEditor: (worktreePath, alias) =>
 			ipcRenderer.invoke(CH.utilOpenInEditor, worktreePath, alias),

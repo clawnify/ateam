@@ -1516,6 +1516,19 @@ input {
 /* The right-hand group. When the bar runs out of room the pinned skills give
    way first (they shrink far faster), since a grammar fix is the thing you
    act on now. */
+/* Why files dropped or picked into the terminal did not reach its agent. Click dismisses. */
+.term-file-note {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 0 6px;
+	border: 0;
+	background: none;
+	font-size: 12px;
+	color: var(--text-dim);
+	cursor: pointer;
+}
 .term-toolbar-end {
 	display: flex;
 	align-items: center;

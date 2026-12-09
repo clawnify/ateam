@@ -36,6 +36,19 @@ const writeDelivery = (terminalId: string, d: AttachDelivery) => {
 };
 
 /**
+ * Type files' escaped paths into the PTY, as paths the agent there can open: an
+ * agent on a box gets copies sent to the box first, since a Mac path points at
+ * nothing there. Resolves to why the files could not be sent, or null.
+ */
+async function typeFiles(terminalId: string, paths: string[]): Promise<string | null> {
+	if (!paths.length) return null;
+	const d = await window.ateam.utils.deliverFiles(terminalId, paths);
+	if ("error" in d) return d.error;
+	window.ateam.pty.write(terminalId, `${d.paths.map(escapePath).join(" ")} `);
+	return null;
+}
+
+/**
  * One xterm.js view bound to a main-process PTY by terminalId. Replays the
  * ring-buffer snapshot on mount (so re-attaching shows recent scrollback),
  * streams live output, and forwards keystrokes + resize back to the PTY.
@@ -74,6 +87,8 @@ export function TerminalView({
 	const autoFocusRef = useRef(autoFocus);
 	autoFocusRef.current = autoFocus;
 	const [issues, setIssues] = useState<GrammarIssue[]>([]);
+	// Why the last files dropped, pasted or picked could not reach the agent.
+	const [fileNote, setFileNote] = useState<string | null>(null);
 	// Prompts sent from this terminal, counted so the skills bar knows to recount.
 	const [submits, setSubmits] = useState(0);
 	const grammarRef = useRef(grammar);
@@ -154,15 +169,16 @@ export function TerminalView({
 		// and does NOT scan for a droppable file path — so the image never attaches
 		// and you're left with a literal path. Typed keystrokes are what trigger its
 		// "path → [Image #N]" detection.
-		const typeFilePaths = (files: File[]) => {
-			const paths = files
-				.map((f) => window.ateam.utils.pathForFile(f))
-				.filter(Boolean)
-				.map(escapePath);
-			if (paths.length) {
-				window.ateam.pty.write(terminalId, `${paths.join(" ")} `);
-				term.focus();
-			}
+		const typeFilePaths = async (files: File[]) => {
+			const paths = files.map((f) => window.ateam.utils.pathForFile(f)).filter(Boolean);
+			if (!paths.length) return;
+			setFileNote(await typeFiles(terminalId, paths).catch((e) => String(e?.message ?? e)));
+			term.focus();
+		};
+		const showDelivery = (d: AttachDelivery) => {
+			setFileNote(d.mode === "error" ? d.error : null);
+			writeDelivery(terminalId, d);
+			term.focus();
 		};
 
 		// Bring copied/dropped file(s) into the terminal. Image files (one or many)
@@ -171,19 +187,19 @@ export function TerminalView({
 		// grabs a Finder file's generic icon), several local images come back as
 		// paths to type, and for an agent on a box the bytes are shipped over and
 		// the box-side temp paths come back instead — a typed Mac path would point
-		// at a file the box doesn't have. Non-images (or a mixed drop) type the
-		// escaped local path(s), like a real terminal.
+		// at a file the box doesn't have. Non-images (or a mixed drop) type their
+		// paths like a real terminal, after a copy to the box when the agent is on one.
 		const attachFiles = (files: File[]) => {
 			const paths = files.map((f) => window.ateam.utils.pathForFile(f)).filter(Boolean);
 			if (paths.length && paths.every((p) => IMAGE_RE.test(p))) {
 				void window.ateam.utils.attachImages(terminalId, paths).then((d) => {
-					if (d.mode === "none") typeFilePaths(files);
-					else writeDelivery(terminalId, d);
-					term.focus();
+					// None: on this Mac, an image that would not decode. Type its path.
+					if (d.mode === "none") void typeFilePaths(files);
+					else showDelivery(d);
 				});
 				return;
 			}
-			typeFilePaths(files);
+			void typeFilePaths(files);
 		};
 
 		// Pasting an image. The menu's Paste role fires a DOM `paste` event with a
@@ -208,10 +224,7 @@ export function TerminalView({
 			if (files.every((f) => window.ateam.utils.pathForFile(f))) {
 				attachFiles(files); // copied file(s) on disk
 			} else {
-				void window.ateam.utils.attachClipboardImage(terminalId).then((d) => {
-					writeDelivery(terminalId, d);
-					term.focus();
-				});
+				void window.ateam.utils.attachClipboardImage(terminalId).then(showDelivery);
 			}
 		};
 		el.addEventListener("paste", onPaste, true);
@@ -485,13 +498,12 @@ export function TerminalView({
 		};
 	}, [terminalId]);
 
-	// "+ → Files…": native picker, then type the escaped paths into the PTY —
-	// same effect as dragging the files onto the terminal.
+	// "+ → Files…": native picker, then type the paths into the PTY — same
+	// effect as dragging the files onto the terminal.
 	const addFiles = async () => {
-		const paths = (await window.ateam.utils.pickFiles()).map(escapePath);
-		if (paths.length) {
-			window.ateam.pty.write(terminalId, `${paths.join(" ")} `);
-		}
+		const paths = await window.ateam.utils.pickFiles();
+		if (paths.length)
+			setFileNote(await typeFiles(terminalId, paths).catch((e) => String(e?.message ?? e)));
 		termRef.current?.focus();
 	};
 
@@ -500,7 +512,9 @@ export function TerminalView({
 	// staged as a bitmap for our Ctrl+V, several (or any on a box) come back as
 	// paths to type. Each click re-opens the picker, so you can keep adding more.
 	const attachImages = async () => {
-		writeDelivery(terminalId, await window.ateam.utils.attachImages(terminalId, null));
+		const d = await window.ateam.utils.attachImages(terminalId, null);
+		setFileNote(d.mode === "error" ? d.error : null);
+		writeDelivery(terminalId, d);
 		termRef.current?.focus();
 	};
 
@@ -529,6 +543,16 @@ export function TerminalView({
 						onInsert={(command) => insertSkillRef.current(command)}
 						onAddSkill={onAddSkill}
 					/>
+				)}
+				{fileNote && (
+					<button
+						type="button"
+						className="term-file-note"
+						title={fileNote}
+						onClick={() => setFileNote(null)}
+					>
+						{fileNote}
+					</button>
 				)}
 				<div className="term-toolbar-end">
 					{grammar && <GrammarFixes issues={issues} onApply={(r) => applyFixRef.current(r)} />}
