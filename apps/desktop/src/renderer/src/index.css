@@ -5225,22 +5225,17 @@ input {
 	gap: 8px;
 	min-width: 0;
 }
-/* The question's first line (lib/question-text.ts). It wraps; the controls
-   beside it stay on its first line. */
-.question-head:has(.question-title) {
-	align-items: flex-start;
-}
+/* The question's first line (lib/question-text.ts), on its own row under the
+   head, which then leads with the time instead of a label. */
 .question-title {
-	flex: 1;
-	min-width: 0;
-	margin: 0;
+	margin: -4px 0 0;
 	font-size: 14px;
 	font-weight: 600;
-	line-height: 22px;
+	line-height: 20px;
 	overflow-wrap: anywhere;
 }
-.question-title ~ .question-when {
-	line-height: 22px;
+.question-head:not(:has(.question-who, .question-summary)) > .question-when {
+	margin: 0 auto 0 0;
 }
 .question-who {
 	font-size: 12px;
@@ -5522,7 +5517,7 @@ input {
    option cards with tradeoffs run ~310px, so the old 40% left the question
    none. 60% of the Lead, and on a short window up to 460px as long as the
    thread keeps ~3 lines (the 200px is the Lead's header, composer and those
-   lines). One question shows at a time, picked by the task tabs beside the
+   lines). One question shows at a time, picked by the task tabs under the
    title; its card is at most the room left and scrolls inside itself. */
 .lead-asking {
 	display: flex;
@@ -5546,8 +5541,8 @@ input {
 }
 .lead-asking-bar {
 	display: flex;
-	align-items: center;
-	gap: 10px;
+	flex-direction: column;
+	gap: 6px;
 	min-width: 0;
 }
 /* Scrolls sideways when the tasks outnumber the room; no bar for one row. */
