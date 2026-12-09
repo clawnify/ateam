@@ -317,4 +317,47 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		emitEvent?.({ type: "busy", busy: true });
 		expect(received).toEqual([{ id: "pair-1", event: { type: "busy", busy: true } }]);
 	});
+
+	it("does not start live event subscriptions on one-shot history reads (live: false or older)", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let extSubs = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: () => {
+				extSubs++;
+				return () => {};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot", count: 20, live: false }]);
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "older", before: "1", count: 20 }]);
+		expect(extSubs).toBe(0);
+
+		const peerPair = makePair();
+		let peerSubs = 0;
+		serveRpc(engine, createDispatcher(engine), peerPair.server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			peerChatEvents: async () => {
+				peerSubs++;
+				return () => {};
+			},
+		});
+		const peerRpc = createRpcClient(peerPair.client);
+		await peerRpc.call(LEAD_ROLE.peerChat, [
+			"pair-1",
+			"key-1",
+			{ op: "snapshot", count: 20, live: false },
+		]);
+		await peerRpc.call(LEAD_ROLE.peerChat, [
+			"pair-1",
+			"key-1",
+			{ op: "older", before: "1", count: 20 },
+		]);
+		expect(peerSubs).toBe(0);
+	});
 });

@@ -1365,7 +1365,9 @@ describe("the active Lead on paired machines", () => {
 			]);
 			for (let i = 0; i < 50 && phoneEvents.length === 0; i++) await tick();
 			expect(texts).toEqual(["hello from phone"]);
-			expect(phoneEvents).toEqual([{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } }]);
+			expect(phoneEvents).toEqual([
+				{ id: pair.id, event: { type: "delta", text: "reply:hello from phone" } },
+			]);
 			expect(bystanderEvents).toEqual([]);
 
 			// Machine-wide Chat settings / Auto and unbounded RPC reads are outside the relay.

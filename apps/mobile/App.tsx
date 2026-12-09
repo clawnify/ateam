@@ -4191,7 +4191,9 @@ export default function App() {
 								}
 							: undefined
 					}
-					onAddCallKey={leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined}
+					onAddCallKey={
+						leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined
+					}
 					onAnswerQuestion={mainChat ? answerTaskQuestion : undefined}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
@@ -4364,7 +4366,10 @@ export default function App() {
 											});
 									}
 								} else {
-									void link.conn(from.source)?.lead.proposalCreated(from.id).catch(() => {});
+									void link
+										.conn(from.source)
+										?.lead.proposalCreated(from.id)
+										.catch(() => {});
 								}
 							}
 							setLoopForm(null);

@@ -50,6 +50,7 @@ const native: NativeClientApi = {
 	pickFiles: async () => [],
 	attachImages: async () => ({ mode: "none" as const }),
 	attachClipboardImage: async () => ({ mode: "none" as const }),
+	deliverFiles: async (_terminalId, paths) => ({ paths }),
 };
 
 describe("buildAteamApi over a real WebSocket (the phone's transport)", () => {

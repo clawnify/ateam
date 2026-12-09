@@ -349,7 +349,7 @@ const PROPOSAL_FIELDS = {
 	prompt: {
 		type: "string",
 		description:
-			"The new agent's first instruction. It cannot see your conversation, so give it what the work is, in the user's own words when they asked for it, and the facts you found (files, findings, errors, links). Add nothing of your own beyond that: no approach, steps, constraints, check-ins, definition of done or opinions the user didn't give. The new agent decides those in the project.",
+			"The new agent's first instruction: the work itself, written to the agent that will do it. It cannot see your conversation, so give it what the work is, in the user's own words when they asked for it, and the facts you found (files, findings, errors, links). Leave out the user asking you to propose or create the task: proposing it does that, and an agent whose prompt says \"propose a task to fix this\" proposes another task instead of fixing it. Add nothing of your own beyond that: no approach, steps, constraints, check-ins, definition of done or opinions the user didn't give. The new agent decides those in the project.",
 	},
 	reason: {
 		type: "string",

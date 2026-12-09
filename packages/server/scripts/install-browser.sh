@@ -165,11 +165,49 @@ install_taskwindow() {
 	printf '%s\n' "Ateam installed this TaskWindow and keeps it at the version each Ateam release was tested with. To update it, update the box in the Ateam app." >"$HOME/.taskwindow/managed"
 }
 
+# TaskWindow releases before 0.2.22 let `taskwindow update` run here. It left a
+# login unit running this prefix's daemon, plus an npm copy under lib/ and bin/
+# that nothing uses. That unit's daemon keeps the port, so ateam-taskwindow can't
+# start, and the old version answers until the box reboots. Only a unit that runs
+# this prefix is removed: one set up by hand for another TaskWindow is not ours.
+remove_stray_taskwindow() {
+	local unit="$HOME/.config/systemd/user/taskwindow.service"
+	# Its daemon runs the same file as ateam-taskwindow, so it is stopped by its
+	# unit, never by matching processes on the path.
+	if [ -f "$unit" ] && grep -qF "$TW_PREFIX/" "$unit"; then
+		XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+			systemctl --user disable --now taskwindow.service >/dev/null 2>&1 || true
+		rm -f "$unit"
+		XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload >/dev/null 2>&1 || true
+		info "removed the second TaskWindow service that TaskWindow's own updater set up"
+	fi
+	if [ -d "$TW_PREFIX/lib/node_modules/taskwindow" ]; then
+		rm -rf "${TW_PREFIX:?}/lib" "${TW_PREFIX:?}/bin"
+		info "removed the unused TaskWindow copy under $TW_PREFIX/lib"
+	fi
+}
+
+tw_port_holder() {
+	ss -ltnpH "sport = :$TASKWINDOW_PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
+}
+
+tw_running_version() {
+	curl -fsS "http://127.0.0.1:$TASKWINDOW_PORT/health" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'
+}
+
+# Whether ateam-taskwindow needs a restart: new files, or a daemon still running
+# other code than what is installed (an earlier restart that failed, or a daemon
+# started before the files changed). Files alone can't say what is running.
+tw_needs_restart() {
+	[ -n "${TW_UPGRADED:-}" ] || [ "$(tw_running_version)" != "$TW_INSTALLED" ]
+}
+
 if [ -n "$TASKWINDOW_ONLY" ]; then
 	step "update TaskWindow to $TASKWINDOW_VERSION"
 	[ -f "$VNC_PASS_FILE" ] || die "the browser isn't installed on this box: run this script without --taskwindow-only"
 	install_taskwindow
-	if [ -n "${TW_UPGRADED:-}" ]; then
+	remove_stray_taskwindow
+	if tw_needs_restart; then
 		# Only the daemon restarts. Chrome, its tabs and the desktop stay up; agents'
 		# browser calls fail for the few seconds until it answers again.
 		if [ "$SVC_MGR" = systemd ]; then
@@ -186,8 +224,13 @@ if [ -n "$TASKWINDOW_ONLY" ]; then
 			fi
 			sleep 1
 		done
+		pid="$(tw_port_holder)"
+		if [ -n "$pid" ]; then
+			die "TaskWindow didn't come back on $TW_INSTALLED: port $TASKWINDOW_PORT is held by pid $pid ($(ps -o args= -p "$pid" 2>/dev/null | cut -c1-120)), running $(tw_running_version || true)"
+		fi
 		die "TaskWindow didn't come back on $TW_INSTALLED: check the ateam-taskwindow service"
 	fi
+	info "TaskWindow $TW_INSTALLED is running"
 	exit 0
 fi
 
@@ -318,6 +361,7 @@ chmod +x "$XVFB_LAUNCHER"
 
 step "[3/6] install TaskWindow $TASKWINDOW_VERSION"
 install_taskwindow
+remove_stray_taskwindow
 
 # ------------------------------------------------------------ services -----
 
@@ -394,7 +438,7 @@ if [ "$SVC_MGR" = systemd ]; then
 	# shellcheck disable=SC2046,SC2086
 	sudo systemctl enable --now $(printf '%s.service ' $SERVICES) >/dev/null 2>&1
 	if [ -n "$DESKTOP_CHANGED" ]; then sudo systemctl restart ateam-novnc.service; fi
-	if [ -n "${TW_UPGRADED:-}" ]; then sudo systemctl restart ateam-taskwindow.service; fi
+	if tw_needs_restart; then sudo systemctl restart ateam-taskwindow.service; fi
 else
 	# On a Sprite, deleting or restarting a service kills what it started, so a
 	# service already running this run's command is left exactly as it is. One
@@ -442,7 +486,7 @@ else
 		"$SPRITE_ENV" services create "$@" >/dev/null
 		info "$name: created"
 	done < <(service_specs)
-	if [ -n "${TW_UPGRADED:-}" ]; then "$SPRITE_ENV" services restart ateam-taskwindow >/dev/null; fi
+	if tw_needs_restart; then "$SPRITE_ENV" services restart ateam-taskwindow >/dev/null; fi
 fi
 if [ -n "$CHROME_STALE" ]; then
 	if [ "$SVC_MGR" = systemd ]; then
