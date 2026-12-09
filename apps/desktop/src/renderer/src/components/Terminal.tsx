@@ -99,6 +99,8 @@ export function TerminalView({
 	const insertSkillRef = useRef<(command: string) => void>(() => {});
 
 	useEffect(() => {
+		// The view is reused for another terminal: a note about the last one's files goes.
+		setFileNote(null);
 		const el = ref.current;
 		if (!el) return;
 

@@ -291,8 +291,8 @@ the dialog says what stays behind.
 > from Finder, or picked with **+ → Files…** or **Attach images** is copied to the
 > box first, and the agent is given the copy's path in the box's temp folder
 > (`ateam-attachments`, named by its extension only). Each file can be at most
-> 10 MB, and a folder can't be sent; when one can't go, nothing from that drop is
-> sent and the terminal's toolbar says why. The same applies to files attached in
+> 10 MB, and a folder can't be sent; when one can't go, the agent is given nothing
+> from that drop and the terminal's toolbar says why. The same applies to files attached in
 > the New task dialog. On a task on this Mac the agent gets the file's own path.
 
 ### A browser for the box's agents
