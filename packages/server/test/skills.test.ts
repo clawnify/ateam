@@ -395,6 +395,28 @@ describe("listSkills: antigravity", () => {
 			"team",
 		]);
 	});
+
+	test("usage from agy's prompt history ranks skills over the last 30 days", async () => {
+		skill(join(home, ".agents", "skills"), "merge");
+		skill(join(home, ".agents", "skills"), "research-topic");
+		const now = Date.UTC(2026, 11, 8);
+		const day = 86_400_000;
+		const lines = [
+			{ display: "/research-topic x", timestamp: now - day, conversationId: "a" },
+			{ display: "/research-topic", timestamp: now - 2 * day },
+			{ display: "/merge", timestamp: now - day, type: undefined },
+			{ display: "/merge old", timestamp: now - 40 * day },
+		];
+		write(
+			join(home, ".gemini", "antigravity-cli", "history.jsonl"),
+			`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+		);
+		const skills = await listSkills("antigravity", { cwd: repo, root: repo, home, env: {}, now });
+		expect(skills.filter((s) => s.uses).map((s) => [s.name, s.uses])).toEqual([
+			["research-topic", 2],
+			["merge", 1],
+		]);
+	});
 });
 
 test("a shell or an unknown agent has no skills", async () => {
@@ -547,6 +569,71 @@ describe("sessionCommands: what was sent in this conversation", () => {
 		appendFileSync(latest, sent);
 		expect(await Promise.all([count(), count()])).toEqual([4, 4]);
 		expect(await count()).toBe(4);
+	});
+
+	const agyStep = (o: Record<string, unknown>) => `${JSON.stringify({ step_index: 0, ...o })}\n`;
+	const agyPrompt = (text: string, metadata = "") =>
+		agyStep({
+			source: "USER_EXPLICIT",
+			type: "USER_INPUT",
+			status: "DONE",
+			content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${metadata}</ADDITIONAL_METADATA>`,
+		});
+
+	test("antigravity: counts prompts that open with a slash command, in that conversation's log only", async () => {
+		const id = "11111111-2222-4333-8444-555555555555";
+		const brain = join(home, ".gemini", "antigravity-cli", "brain");
+		const log = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
+		write(
+			join(
+				brain,
+				"66666666-7777-4888-8999-000000000000",
+				".system_generated",
+				"logs",
+				"transcript.jsonl",
+			),
+			agyPrompt("/merge"),
+		);
+		write(
+			log,
+			agyPrompt(
+				"/greybeard:pressure-test",
+				"/greybeard:pressure-test is a [Slash Command]:\n<SKILL>…",
+			) +
+				agyPrompt("/tmp/ateam-attachments/shot.png what is this?") +
+				agyPrompt("please run /merge later") +
+				agyStep({ source: "MODEL", type: "PLANNER_RESPONSE", content: "/merge" }),
+		);
+		skill(join(home, ".agents", "skills"), "merge");
+		const install = join(home, ".gemini", "config", "plugins", "greybeard");
+		skill(join(install, "skills"), "pressure-test");
+		write(join(install, "plugin.json"), JSON.stringify({ name: "greybeard" }));
+		const ctx = { cwd: repo, root: repo, home, env: {}, sessionId: id };
+		const counts = async () =>
+			Object.fromEntries(
+				(await listSkills("antigravity", ctx)).map((s) => [s.name, s.sessionUses]),
+			);
+		expect(await counts()).toMatchObject({ "greybeard:pressure-test": 1, merge: 0 });
+
+		// Sent next, with a long prompt agy cut short at the end.
+		appendFileSync(log, agyPrompt(`/merge ${"x".repeat(5000)}`.slice(0, 4000)));
+		expect(await counts()).toMatchObject({ "greybeard:pressure-test": 1, merge: 1 });
+	});
+
+	test("antigravity: a reported id that is not agy's uuid reads nothing", async () => {
+		skill(join(home, ".agents", "skills"), "merge");
+		write(
+			join(home, ".gemini", "antigravity-cli", "brain", "..", "transcript.jsonl"),
+			agyPrompt("/merge"),
+		);
+		const skills = await listSkills("antigravity", {
+			cwd: repo,
+			root: repo,
+			home,
+			env: {},
+			sessionId: "../brain/..",
+		});
+		expect(skills.find((s) => s.name === "merge")?.sessionUses).toBe(0);
 	});
 
 	test("no conversation id, or no transcript for it: nothing counted", async () => {
