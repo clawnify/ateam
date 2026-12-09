@@ -774,7 +774,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			const task = repo.getTask(db, session.taskId);
 			const root = task?.worktreePath ?? session.cwd;
 			// The conversation: minted by Ateam for Claude, else the id the agent's
-			// own hooks last reported from this terminal (Codex).
+			// own hooks last reported from this terminal (Codex, Antigravity).
 			const sessionId =
 				session.agentSessionId ?? repo.latestReportedAgentSessionId(db, terminalId);
 			return listSkills(session.agentId, { cwd: session.cwd || root, root, sessionId });

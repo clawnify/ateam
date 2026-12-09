@@ -692,8 +692,13 @@ export async function typedCommands(
 		}
 	};
 	const slash = /^\/([\w.:-]+)/;
-	if (agentId === "claude") {
-		await each(join(home, ".claude", "history.jsonl"), (e) => {
+	if (agentId === "claude" || agentId === "antigravity") {
+		// agy's history has Claude's shape: { display, timestamp (ms), ... }.
+		const file =
+			agentId === "claude"
+				? join(home, ".claude", "history.jsonl")
+				: join(home, ".gemini", "antigravity-cli", "history.jsonl");
+		await each(file, (e) => {
 			if (typeof e.timestamp !== "number" || e.timestamp < cutoff) return;
 			const m = slash.exec(String(e.display ?? "").trim());
 			if (m) bump(m[1] as string);
@@ -738,6 +743,13 @@ async function findTranscripts(
 			}
 		}
 	}
+	if (agentId === "antigravity") {
+		// The id agy's hooks report; its conversation log sits under brain/<id>.
+		if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return [];
+		const brain = join(home, ".gemini", "antigravity-cli", "brain");
+		const p = join(brain, sessionId, ".system_generated", "logs", "transcript.jsonl");
+		return existsSync(p) ? [p] : [];
+	}
 	if (agentId !== "codex") return [];
 
 	// Codex can continue a conversation in rollout-<time>-<id>_<part>.jsonl.
@@ -776,9 +788,23 @@ const sessionTallies = new Map<
  * `<command-name>/name</command-name>`; Codex keeps the typed text, `$name`
  * mentions and all, as a user message after the instructions it injects
  * itself (AGENTS.md, environment context, skill bodies, all opening with `<`
- * or a heading), which are skipped.
+ * or a heading), which are skipped. Antigravity logs each prompt as a
+ * USER_INPUT step, `<USER_REQUEST>\n/name args\n</USER_REQUEST>` followed by
+ * its own metadata; a long one is cut at the end, never the start.
  */
 function commandsInLine(agentId: string, line: string): string[] {
+	if (agentId === "antigravity") {
+		if (!line.includes('"type":"USER_INPUT"')) return [];
+		try {
+			const e = JSON.parse(line) as { type?: string; content?: unknown };
+			if (e.type !== "USER_INPUT" || typeof e.content !== "string") return [];
+			// A pasted path (/tmp/shot.png) is not a command.
+			const m = /^(?:<USER_REQUEST>\n)?\s*\/([\w.:-]+)(?=\s|$)/.exec(e.content);
+			return m ? [m[1] as string] : [];
+		} catch {
+			return [];
+		}
+	}
 	if (agentId === "claude") {
 		if (!line.includes("<command-name>") || !line.includes('"type":"user"')) return [];
 		try {
