@@ -160,6 +160,23 @@ describe("a voice call holds the Lead's messages and answers for a tap", () => {
 			lead.dispose();
 		}
 	});
+
+	it("preserves an explicit remaining call guard expiry instead of renewing for 90 s", async () => {
+		const { lead, tool, cards, did } = await setup();
+		try {
+			lead.setCall(true, Date.now() + 120);
+			expect(await tool("send_message", { task: "t1", message: "held" })).toContain(
+				"Held for the user's OK",
+			);
+			expect(did(CH.peersSendFromLead)).toBe(0);
+			await Bun.sleep(160);
+			await tool("send_message", { task: "t1", message: "expired" });
+			expect(did(CH.peersSendFromLead)).toBe(1);
+			expect(cards()).toHaveLength(1);
+		} finally {
+			lead.dispose();
+		}
+	});
 });
 
 for (const agent of ["codex", "opencode"] as const) {

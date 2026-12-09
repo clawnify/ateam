@@ -430,7 +430,8 @@ export function serveRpc(
 		if (!admitted) throw new Error(NEEDS_PAIRING);
 		if (method === LEAD_ROLE.peerChat && link && !closed && opts.peerChat) {
 			const pairId = typeof args[0] === "string" ? args[0] : null;
-			const op = (args[2] as { op?: unknown } | null)?.op;
+			const req = args[2] as { op?: unknown; live?: unknown } | null;
+			const op = req?.op;
 			if (op === "unsubscribe") {
 				if (pairId) {
 					const pending = peerChatPending.get(pairId);
@@ -444,7 +445,13 @@ export function serveRpc(
 				}
 				return;
 			}
-			const tracksSub = !!opts.peerChatEvents && !!pairId && op !== "version" && op !== "probe";
+			const tracksSub =
+				!!opts.peerChatEvents &&
+				!!pairId &&
+				op !== "version" &&
+				op !== "probe" &&
+				op !== "older" &&
+				!(op === "snapshot" && req?.live === false);
 			if (tracksSub) peerChatInFlight.set(pairId, (peerChatInFlight.get(pairId) ?? 0) + 1);
 			try {
 				if (tracksSub && !peerChatSubs.has(pairId)) {
@@ -530,17 +537,22 @@ export function serveRpc(
 		if (guard && PAIRING_METHODS.has(method)) return pairingCall(guard, method, args);
 		const ext = extensions.find((x) => x.methods.includes(method));
 		if (!ext) return dispatcher.handle(method, args, { client });
-		if (
-			method === LEAD_ROLE.mainChat &&
-			(args[1] as { op?: unknown } | null)?.op === "unsubscribe"
-		) {
-			const pairId = typeof args[0] === "string" ? args[0] : null;
-			if (pairId) {
-				mainChatGen++;
-				if (confirmedMainPair === pairId) confirmedMainPair = null;
+		if (method === LEAD_ROLE.mainChat) {
+			const mainReq = args[1] as { op?: unknown; live?: unknown } | null;
+			if (mainReq?.op === "unsubscribe") {
+				const pairId = typeof args[0] === "string" ? args[0] : null;
+				if (pairId) {
+					mainChatGen++;
+					if (confirmedMainPair === pairId) confirmedMainPair = null;
+				}
+				if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
+				return;
 			}
-			if (confirmedMainPair === null && pendingMainPairs.size === 0) dropExtensionSub(ext);
-			return;
+			// One-shot history reads (desktop mainHistory, pagination) must not start
+			// or retain a live transcript subscription on this connection.
+			if (mainReq?.op === "older" || (mainReq?.op === "snapshot" && mainReq?.live === false)) {
+				return ext.handle(method, args, client);
+			}
 		}
 		// Before the call, so nothing pushed while it runs is missed (a snapshot
 		// then the events after it).
