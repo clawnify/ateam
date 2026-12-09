@@ -232,12 +232,7 @@ export function QuestionCard({
 			aria-label={`Question from ${task.name}`}
 		>
 			<div className="question-head">
-				{!collapsed &&
-					(title ? (
-						<h3 className="question-title">{title}</h3>
-					) : (
-						<span className="question-who">The agent is asking you</span>
-					))}
+				{!collapsed && !title && <span className="question-who">The agent is asking you</span>}
 				{collapsed && (
 					// A bigger target than the chevron; the chevron is the keyboard path.
 					<button
@@ -289,6 +284,9 @@ export function QuestionCard({
 					<X size={13} />
 				</button>
 			</div>
+			{/* Its own row under the controls: beside them, a narrow card left it
+			    a word a line. */}
+			{title && <h3 className="question-title">{title}</h3>}
 			{/* The part that scrolls when the card is short of room: the options
 			    and the reply box below it always stay in view. */}
 			<div className="question-body">
