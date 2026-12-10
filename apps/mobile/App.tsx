@@ -70,6 +70,7 @@ import {
 	View,
 } from "react-native";
 import { sshAvailable, sshNative } from "./modules/expo-ssh/src";
+import { guardTouches } from "./modules/expo-touch-guard/src";
 import { AgentIcon } from "./src/AgentIcon";
 import { AiKeysScreen } from "./src/AiKeysScreen";
 import { AttachmentSheetHost, filesToBox } from "./src/attach";
@@ -2493,6 +2494,12 @@ export default function App() {
 		});
 		return () => sub.remove();
 	}, [link, keepBoard]);
+
+	// A popup React Native closed but left on screen takes every touch while the
+	// board keeps updating under it; it now closes when the app becomes active,
+	// or at the first touch on it. What the guard finds goes in the connection
+	// log, so a freeze can be traced.
+	useEffect(() => guardTouches((message) => connLog.add(null, message)), []);
 
 	// The connection log outlives a restart: what the last run kept goes back under
 	// this one's, and each change is written a second later (a drop logs in bursts).
