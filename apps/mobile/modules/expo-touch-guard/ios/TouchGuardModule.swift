@@ -12,9 +12,9 @@
 // Such a popup is closed when the app becomes active again, which is when the
 // freeze was found, and by the first touch on it at any other time. A passive
 // recognizer on the app's window sees each touch before anything handles it.
-// Touches that keep landing on one view, as they do when something invisible
-// takes them all, are reported once, naming that view, so a freeze with another
-// cause can be found from the next one.
+// Touches that keep landing on one view over the board, as they do when
+// something invisible takes them all, are reported once, naming that view, so a
+// freeze with another cause can be found from the next one.
 //
 // Ceiling: this knows the legacy architecture's popup classes only
 // (RCTModalHostView, RCTModalHostViewController). Every Expo SDK after 54 runs
@@ -27,7 +27,7 @@ import UIKit.UIGestureRecognizerSubclass
 
 public final class TouchGuardModule: Module {
   private static let log = Logger(subsystem: "com.clawnify.ateam", category: "touch-guard")
-  /// Touches in a row on one view before they are reported.
+  /// Touches in a row on one view over the board before they are reported.
   private static let streakLength = 5
   /// A longer pause between two touches ends a streak.
   private static let streakGap: TimeInterval = 2
@@ -94,6 +94,12 @@ public final class TouchGuardModule: Module {
       return
     }
 
+    // A touch on the board is the app working: repeated keys and swipes land on
+    // one view there all the time.
+    if let board = window.rootViewController?.view, hit.isDescendant(of: board) {
+      streak = 0
+      return
+    }
     let now = Date()
     streak = hit === lastHit && now.timeIntervalSince(lastTouch) <= Self.streakGap ? streak + 1 : 1
     lastHit = hit
