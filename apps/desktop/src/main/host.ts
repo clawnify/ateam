@@ -130,7 +130,7 @@ import {
 	writeSshConfigEntry,
 } from "./box-setup";
 import { boxForwardFlags, browserLocalPort, editorLocalPort } from "./box-tunnel";
-import { linkUrlOf, pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
+import { friendlyBoxName, linkUrlOf, pairLinkOf, phonePairLinkOf } from "./cross-box-plan";
 import { offlineBackend } from "./offline";
 
 // The one pre-quoted remote command (ssh space-joins remote args, so `bash -lc`
@@ -280,7 +280,7 @@ export interface Host {
 	pairingInvite(alias: string): Promise<PairingInviteDTO & { link: string | null }>;
 	pairingRevoke(alias: string, id: string): Promise<PairingStatusDTO>;
 	pairingLock(alias: string): Promise<PairingStatusDTO>;
-	phonePairing(): Promise<PhonePairing>;
+	phonePairing(aliases?: string[]): Promise<PhonePairing>;
 }
 
 /** A held box's own wire (Host.boxLink). */
@@ -291,6 +291,7 @@ export interface BoxLink {
 	rpc: RpcClient;
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
+	supportsMainChatControl?: true;
 	version: number;
 	/** Where its network port listens, as its hello said (v30), or null. */
 	wsAddr: string | null;
@@ -716,6 +717,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			rpc,
 			supportsLeadRole: info.supportsLeadRole,
 			supportsMainChat: info.supportsMainChat,
+			supportsMainChatControl: info.supportsMainChatControl,
 			version: info.protocolVersion,
 			identity: info.installationId ?? info.pairing?.device,
 			supportsSharedBrowser: info.supportsSharedBrowser,
@@ -1209,25 +1211,35 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		const invite = (await pairingWire(alias).call(CH.pairingInvite)) as PairingInviteDTO;
 		// The phone reaches the box where other boxes do: the address it's held by, else
 		// the one its hello reports (a box reached over SSH by name).
-		const link = pairLinkOf({ alias, wsAddr: links.get(alias)?.wsAddr ?? null }, invite.code);
+		const link = pairLinkOf(
+			{ alias, wsAddr: links.get(alias)?.wsAddr ?? null, name: friendlyBoxName(alias) },
+			invite.code,
+		);
 		return { ...invite, link };
 	}
 
-	// Pair your iPhone: every box this Mac holds, in one link. A locked box gets a fresh
-	// code (a Mac can always ask its own box for one); an open one goes in by its
-	// address, since it lets in any device that reaches it. Each box is asked on its
-	// own, so one that doesn't answer leaves the others in.
-	async function phonePairing(): Promise<PhonePairing> {
+	// Pair a phone: every held box (or only `aliases`, when chosen), in one link. A
+	// locked box gets a fresh code (a Mac can always ask its own box for one); an open
+	// one goes in by its address, since it lets in any device that reaches it. Each box
+	// is asked on its own, so one that doesn't answer leaves the others in.
+	async function phonePairing(aliases?: string[]): Promise<PhonePairing> {
+		const filter = aliases ? new Set(aliases) : null;
+		const targets = [...links.entries()].filter(([alias]) => !filter || filter.has(alias));
 		const asked = await Promise.all(
-			[...links.entries()].map(async ([alias, l]) => {
+			targets.map(async ([alias, l]) => {
 				try {
-					const locked =
-						boxSupports("pairing", l.version) &&
-						((await withTimeout(l.rpc.call(CH.pairingStatus), 10_000)) as PairingStatusDTO).locked;
-					const invite = locked
+					const status = boxSupports("pairing", l.version)
+						? ((await withTimeout(l.rpc.call(CH.pairingStatus), 10_000)) as PairingStatusDTO)
+						: null;
+					const invite = status?.locked
 						? ((await withTimeout(l.rpc.call(CH.pairingInvite), 10_000)) as PairingInviteDTO)
 						: null;
-					return { alias, wsAddr: l.wsAddr, invite };
+					return {
+						alias,
+						wsAddr: l.wsAddr,
+						invite,
+						devices: status?.devices.length,
+					};
 				} catch (err) {
 					return { alias, error: err instanceof Error ? err.message : String(err) };
 				}
@@ -1235,7 +1247,12 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		);
 		const answered = asked.flatMap((a) => ("error" in a ? [] : [a]));
 		const { link, unreachable } = phonePairLinkOf(
-			answered.map((a) => ({ alias: a.alias, wsAddr: a.wsAddr, code: a.invite?.code ?? null })),
+			answered.map((a) => ({
+				alias: a.alias,
+				wsAddr: a.wsAddr,
+				code: a.invite?.code ?? null,
+				name: friendlyBoxName(a.alias),
+			})),
 		);
 		const codes = answered.flatMap((a) =>
 			a.invite && !unreachable.includes(a.alias) ? [a.invite.expiresAt] : [],
@@ -1246,7 +1263,9 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 			boxes: asked.map((a): PhonePairingBox => {
 				if ("error" in a) return { alias: a.alias, state: "failed", error: a.error };
 				if (unreachable.includes(a.alias)) return { alias: a.alias, state: "noPort" };
-				return { alias: a.alias, state: a.invite ? "locked" : "open" };
+				return a.invite
+					? { alias: a.alias, state: "locked", code: a.invite.code, devices: a.devices }
+					: { alias: a.alias, state: "open" };
 			}),
 		};
 	}
@@ -1836,7 +1855,9 @@ export function registerHostIpc(host: Host): void {
 		host.pairingRevoke(String(alias), String(id)),
 	);
 	ipcMain.handle(HOST_CH.pairingLock, (_e, alias: string) => host.pairingLock(String(alias)));
-	ipcMain.handle(HOST_CH.phonePairing, () => host.phonePairing());
+	ipcMain.handle(HOST_CH.phonePairing, (_e, aliases?: unknown) =>
+		host.phonePairing(Array.isArray(aliases) ? aliases.map(String) : undefined),
+	);
 	ipcMain.handle(HOST_CH.provision, (_e, alias: string, input: { cloneUrl: string }) =>
 		host.provision(alias, input),
 	);

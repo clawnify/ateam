@@ -24,7 +24,6 @@ import {
 	type InstallLogEvent,
 } from "../shared/host";
 import { type AteamTheme, THEME_CH, themeOrDefault } from "../shared/theme";
-import { type AteamWindow, WINDOW_CH } from "../shared/window";
 
 // A notification can open a new window before React subscribes. Keep the
 // latest destination until the dashboard is ready to take it.
@@ -157,6 +156,7 @@ const api: AteamApi = {
 		attachImages: (terminalId, paths) => ipcRenderer.invoke(CH.utilAttachImages, terminalId, paths),
 		attachClipboardImage: (terminalId) =>
 			ipcRenderer.invoke(CH.utilAttachClipboardImage, terminalId),
+		deliverFiles: (terminalId, paths) => ipcRenderer.invoke(CH.utilDeliverFiles, terminalId, paths),
 		writeImageBytes: (base64, ext) => ipcRenderer.invoke(CH.utilWriteImageBytes, base64, ext),
 		openInEditor: (worktreePath, alias) =>
 			ipcRenderer.invoke(CH.utilOpenInEditor, worktreePath, alias),
@@ -221,7 +221,7 @@ const host: AteamHost = {
 	pairingInvite: (alias) => ipcRenderer.invoke(HOST_CH.pairingInvite, alias),
 	pairingRevoke: (alias, id) => ipcRenderer.invoke(HOST_CH.pairingRevoke, alias, id),
 	pairingLock: (alias) => ipcRenderer.invoke(HOST_CH.pairingLock, alias),
-	phonePairing: () => ipcRenderer.invoke(HOST_CH.phonePairing),
+	phonePairing: (aliases) => ipcRenderer.invoke(HOST_CH.phonePairing, aliases),
 	sharedBrowserSet: (worker, owner, access) =>
 		ipcRenderer.invoke(HOST_CH.sharedBrowserSet, worker, owner, access),
 	sharedBrowserRevoke: (owner, device) =>
@@ -332,7 +332,7 @@ const lead: AteamLead = {
 	callStart: (sdp, input) => ipcRenderer.invoke(LEAD_CH.callStart, sdp, input),
 	callJudge: (pieces, context, opts) =>
 		ipcRenderer.invoke(LEAD_CH.callJudge, pieces, context, opts),
-	callActive: (on) => ipcRenderer.invoke(LEAD_CH.callActive, on),
+	callActive: (on, lease) => ipcRenderer.invoke(LEAD_CH.callActive, on, lease),
 	callNudge: (task, reply) => ipcRenderer.invoke(LEAD_CH.callNudge, task, reply),
 };
 contextBridge.exposeInMainWorld("ateamLead", lead);
@@ -350,13 +350,3 @@ const theme: AteamTheme = {
 	},
 };
 contextBridge.exposeInMainWorld("ateamTheme", theme);
-
-const nativeWindow: AteamWindow = {
-	isFullScreen: () => ipcRenderer.sendSync(WINDOW_CH.fullScreen),
-	onFullScreen: (cb) => {
-		const handler = (_: unknown, fullScreen: boolean) => cb(fullScreen);
-		ipcRenderer.on(WINDOW_CH.evtFullScreen, handler);
-		return () => ipcRenderer.off(WINDOW_CH.evtFullScreen, handler);
-	},
-};
-contextBridge.exposeInMainWorld("ateamWindow", nativeWindow);

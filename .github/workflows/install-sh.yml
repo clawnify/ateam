@@ -256,6 +256,57 @@ jobs:
           echo "ateam-taskwindow MainPID $old -> $new"
           [ "$new" != "$old" ]
           sudo grep -F "update the box in the Ateam app" /home/tester/.taskwindow/managed
+      # A box where an agent ran `taskwindow update` before 0.2.22: a login unit
+      # runs this prefix's daemon on old code and holds the port, the files are
+      # already at the pin (so they read "up to date"), and ateam-taskwindow
+      # crash-loops. The next box update must still end on the pin.
+      - name: Stand in for a box an agent's `taskwindow update` left stuck
+        run: |
+          uid="$(id -u tester)"
+          sudo loginctl enable-linger tester
+          for _ in $(seq 1 20); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          sudo systemctl stop ateam-taskwindow.service
+          cat >"$RUNNER_TEMP/stuck-box.sh" <<'EOF'
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          node="$(sed -n 's/^exec \([^ ]*\) .*/\1/p' ~/.local/bin/ateam | head -1)"
+          export PATH="$(dirname "$node"):$PATH"
+          prefix=~/.ateam/browser/taskwindow
+          npm install --prefix "$prefix" --omit=dev --no-audit --no-fund taskwindow@0.2.13 >/dev/null
+          npm install -g --prefix "$prefix" --no-audit --no-fund taskwindow@0.2.13 >/dev/null
+          mkdir -p ~/.config/systemd/user
+          printf '%s\n' '[Unit]' 'Description=TaskWindow daemon' '[Service]' \
+            "ExecStart=$node $prefix/node_modules/taskwindow/src/index.js" 'Restart=always' 'RestartSec=2' \
+            '[Install]' 'WantedBy=default.target' >~/.config/systemd/user/taskwindow.service
+          systemctl --user daemon-reload
+          systemctl --user enable --now taskwindow.service
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:9377/health | grep -qF '"version":"0.2.13"' && break; sleep 1; done
+          curl -fsS http://127.0.0.1:9377/health | grep -F '"version":"0.2.13"'
+          npm install --prefix "$prefix" --omit=dev --no-audit --no-fund "taskwindow@$1" >/dev/null
+          EOF
+          sudo install -o tester -m 0644 "$RUNNER_TEMP/stuck-box.sh" /home/tester/stuck-box.sh
+          pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
+          sudo su - tester -c "bash ~/stuck-box.sh $pin"
+          sudo systemctl start ateam-taskwindow.service
+          sleep 5
+          # The stand-in is right only if the files read as the pin while 0.2.13 answers.
+          curl -fsS http://127.0.0.1:9377/health | grep -F '"version":"0.2.13"'
+          sudo test -d /home/tester/.ateam/browser/taskwindow/lib/node_modules/taskwindow
+      - name: Re-run install.sh --service over the stuck box
+        run: sudo su - tester -c 'cat ~/install.sh | ATEAM_TARBALL=/tmp/ateam-candidate/ateam-server.tar.gz bash -s -- --service' 2>&1 | tee "$RUNNER_TEMP/stuck.log"
+      - name: Check the stuck box ends on the pin, run by ateam-taskwindow
+        run: |
+          pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
+          sudo grep -F "TaskWindow $pin: up to date" /home/tester/.ateam/browser-install.log
+          sudo grep -F "removed the second TaskWindow service" /home/tester/.ateam/browser-install.log
+          sudo grep -F "TaskWindow $pin is running" /home/tester/.ateam/browser-install.log
+          curl -fsS http://127.0.0.1:9377/health | grep -F "\"version\":\"$pin\""
+          sudo test ! -e /home/tester/.config/systemd/user/taskwindow.service
+          sudo test ! -e /home/tester/.ateam/browser/taskwindow/lib
+          main="$(systemctl show -p MainPID --value ateam-taskwindow.service)"
+          holder="$(sudo ss -ltnpH 'sport = :9377' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)"
+          echo "ateam-taskwindow MainPID $main; port 9377 held by $holder"
+          [ "$holder" = "$main" ]
 
       - name: Race and crash recovery with real daemons
         run: |

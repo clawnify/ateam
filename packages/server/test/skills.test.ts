@@ -238,9 +238,191 @@ describe("listSkills: opencode", () => {
 	});
 });
 
+describe("listSkills: antigravity", () => {
+	test("lists slash commands from the session's workspace, personal and built-in skill folders", async () => {
+		const shared = join(home, ".agents", "skills");
+		const gemini = join(home, ".gemini");
+		const cli = join(gemini, "antigravity-cli");
+		const cwd = join(repo, "packages", "app");
+		skill(shared, "shared");
+		skill(shared, "review", "Personal review");
+		skill(join(repo, ".agents", "skills"), "review", "Project review");
+		skill(join(cwd, ".agent", "skills"), "app-only");
+		write(
+			join(repo, ".gemini", "config.json"),
+			JSON.stringify({ personal_customization_dir: "people/{user}" }),
+		);
+		skill(join(repo, "people", "tester", ".agents", "skills"), "personal-project");
+		skill(join(repo, "other", ".agents", "skills"), "sibling");
+		skill(join(repo, ".agents", "skills", "group"), "too-deep");
+		skill(join(cli, "skills"), "cli-only");
+		skill(join(gemini, "skills"), "gemini-shared");
+		skill(join(gemini, "config", "skills"), "global");
+		skill(join(home, ".claude", "skills"), "claude-only");
+		skill(shared, "implicit", "Only the agent can invoke this", "disable-slash-command: true\n");
+		skill(shared, "shadowed");
+		skill(
+			join(repo, ".agents", "skills"),
+			"shadowed",
+			"Hidden override",
+			"disable-slash-command: true # available to the agent only\n",
+		);
+		skill(join(cli, "builtin", "skills"), "run-workflow");
+		skill(join(cli, "builtin", "skills"), "migrate-workflows");
+		const skills = await listSkills("antigravity", {
+			cwd,
+			root: repo,
+			home,
+			env: { USER: "tester" },
+		});
+		expect(skills.map((s) => [s.command, s.scope])).toEqual([
+			["/app-only", "project"],
+			["/cli-only", "personal"],
+			["/gemini-shared", "personal"],
+			["/global", "personal"],
+			["/personal-project", "project"],
+			["/review", "project"],
+			["/run-workflow", "system"],
+			["/shared", "personal"],
+		]);
+		expect(skills.find((s) => s.name === "review")?.description).toBe("Project review");
+	});
+
+	test("enabled plugin skills use their directory namespace; disabled plugins contribute none", async () => {
+		const plugins = join(repo, ".agents", "plugins");
+		for (const name of ["toolkit", "off", "disabled-by-user"]) {
+			write(
+				join(plugins, name, "plugin.json"),
+				JSON.stringify({ name: "Display name", disabled: true }),
+			);
+			skill(join(plugins, name, "skills"), "review");
+		}
+		write(join(plugins, "disabled-by-user", "plugin.json"), "{}");
+		skill(join(repo, ".agents", "skills"), "review");
+		write(join(repo, ".agents", "skills.json"), JSON.stringify({ exclude: ["review"] }));
+		write(
+			join(home, ".gemini", "config", "config.json"),
+			JSON.stringify({
+				plugins: { toolkit: { enabled: true }, "disabled-by-user": { enabled: false } },
+			}),
+		);
+		skill(join(plugins, "not-a-plugin", "skills"), "ignore");
+		const skills = await listSkills("antigravity", { cwd: repo, root: repo, home });
+		expect(skills.map((s) => [s.command, s.scope])).toEqual([["/toolkit:review", "plugin"]]);
+	});
+
+	test("resolves manifest skills, inherited entries and exclusions without following cycles", async () => {
+		const manifest = join(repo, ".agents", "skills.json");
+		const inherited = join(repo, "team", ".agents", "skills.json");
+		write(
+			manifest,
+			JSON.stringify({
+				entries: [{ path: "extras", include_only: ["nested/selected"] }],
+				inherits: [{ path: inherited, exclude: ["skip"] }],
+				exclude: ["hidden"],
+			}),
+		);
+		write(
+			inherited,
+			JSON.stringify({ entries: [{ path: "skills" }], inherits: [{ path: manifest }] }),
+		);
+		skill(join(repo, "extras", "nested"), "selected");
+		skill(join(repo, "extras"), "unselected");
+		skill(join(repo, ".agents", "skills"), "hidden");
+		skill(join(repo, "skills"), "inherited");
+		skill(join(repo, "skills"), "skip");
+		const skills = await listSkills("antigravity", { cwd: repo, root: repo, home });
+		expect(skills.map((s) => s.command)).toEqual(["/inherited", "/selected"]);
+	});
+
+	test("a skill added through Ateam is visible under its native slash command", async () => {
+		skill(repo, "my-skill");
+		await linkSkill(join(repo, "my-skill"), { home });
+		expect(
+			(await listSkills("antigravity", { cwd: repo, root: repo, home })).map((s) => s.command),
+		).toEqual(["/my-skill"]);
+	});
+
+	test("manifest selection preserves symlink names and inherited collection-relative names", async () => {
+		const file = join(repo, "docs", "review.md");
+		write(file, "---\ndescription: Check a change\n---\nReview it.");
+		mkdirSync(join(repo, "review"));
+		symlinkSync(file, join(repo, "review", "SKILL.md"));
+		skill(join(repo, "tools", "nested"), "selected");
+		write(
+			join(repo, "shared.json"),
+			JSON.stringify({
+				entries: [{ path: "tools", include_only: ["nested/selected"] }],
+			}),
+		);
+		for (const filter of ["include_only", "exclude"]) {
+			write(
+				join(repo, ".agents", "skills.json"),
+				JSON.stringify({
+					entries: [{ path: "review/SKILL.md" }],
+					inherits: [{ path: "shared.json", [filter]: ["nested/selected"] }],
+				}),
+			);
+			expect(names(await listSkills("antigravity", { cwd: repo, root: repo, home }))).toEqual(
+				filter === "include_only" ? ["review", "selected"] : ["review"],
+			);
+		}
+	});
+
+	test("workspace manifest links resolve within the worktree, including when its root is a symlink", async () => {
+		const alias = join(home, "checkout");
+		symlinkSync(repo, alias, "dir");
+		const config = join(repo, ".agents");
+		write(
+			join(config, "skills.json"),
+			JSON.stringify({
+				entries: [{ path: "collection" }],
+				inherits: [{ path: ".agents/team.json" }, { path: ".agents/personal.json" }],
+			}),
+		);
+		write(join(repo, "team.json"), JSON.stringify({ entries: [{ path: "team-skills" }] }));
+		write(join(home, "personal.json"), JSON.stringify({ entries: [{ path: "unused-skills" }] }));
+		symlinkSync(join(repo, "team.json"), join(config, "team.json"));
+		symlinkSync(join(home, "personal.json"), join(config, "personal.json"));
+		skill(join(repo, "team-skills"), "team");
+		skill(join(repo, "unused-skills"), "unused");
+		skill(home, "personal");
+		const collection = join(repo, "collection");
+		mkdirSync(join(collection, "file-link"), { recursive: true });
+		symlinkSync(join(home, "personal"), join(collection, "folder-link"), "dir");
+		symlinkSync(join(home, "personal", "SKILL.md"), join(collection, "file-link", "SKILL.md"));
+		expect(names(await listSkills("antigravity", { cwd: alias, root: alias, home }))).toEqual([
+			"team",
+		]);
+	});
+
+	test("usage from agy's prompt history ranks skills over the last 30 days", async () => {
+		skill(join(home, ".agents", "skills"), "merge");
+		skill(join(home, ".agents", "skills"), "research-topic");
+		const now = Date.UTC(2026, 11, 8);
+		const day = 86_400_000;
+		const lines = [
+			{ display: "/research-topic x", timestamp: now - day, conversationId: "a" },
+			{ display: "/research-topic", timestamp: now - 2 * day },
+			{ display: "/merge", timestamp: now - day, type: undefined },
+			{ display: "/merge old", timestamp: now - 40 * day },
+		];
+		write(
+			join(home, ".gemini", "antigravity-cli", "history.jsonl"),
+			`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+		);
+		const skills = await listSkills("antigravity", { cwd: repo, root: repo, home, env: {}, now });
+		expect(skills.filter((s) => s.uses).map((s) => [s.name, s.uses])).toEqual([
+			["research-topic", 2],
+			["merge", 1],
+		]);
+	});
+});
+
 test("a shell or an unknown agent has no skills", async () => {
 	skill(join(home, ".claude", "skills"), "x");
 	expect(await listSkills("shell", { cwd: repo, root: repo, home, env: {} })).toEqual([]);
+	expect(await listSkills("unknown", { cwd: repo, root: repo, home, env: {} })).toEqual([]);
 });
 
 describe("linkSkill", () => {
@@ -387,6 +569,71 @@ describe("sessionCommands: what was sent in this conversation", () => {
 		appendFileSync(latest, sent);
 		expect(await Promise.all([count(), count()])).toEqual([4, 4]);
 		expect(await count()).toBe(4);
+	});
+
+	const agyStep = (o: Record<string, unknown>) => `${JSON.stringify({ step_index: 0, ...o })}\n`;
+	const agyPrompt = (text: string, metadata = "") =>
+		agyStep({
+			source: "USER_EXPLICIT",
+			type: "USER_INPUT",
+			status: "DONE",
+			content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${metadata}</ADDITIONAL_METADATA>`,
+		});
+
+	test("antigravity: counts prompts that open with a slash command, in that conversation's log only", async () => {
+		const id = "11111111-2222-4333-8444-555555555555";
+		const brain = join(home, ".gemini", "antigravity-cli", "brain");
+		const log = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
+		write(
+			join(
+				brain,
+				"66666666-7777-4888-8999-000000000000",
+				".system_generated",
+				"logs",
+				"transcript.jsonl",
+			),
+			agyPrompt("/merge"),
+		);
+		write(
+			log,
+			agyPrompt(
+				"/greybeard:pressure-test",
+				"/greybeard:pressure-test is a [Slash Command]:\n<SKILL>…",
+			) +
+				agyPrompt("/tmp/ateam-attachments/shot.png what is this?") +
+				agyPrompt("please run /merge later") +
+				agyStep({ source: "MODEL", type: "PLANNER_RESPONSE", content: "/merge" }),
+		);
+		skill(join(home, ".agents", "skills"), "merge");
+		const install = join(home, ".gemini", "config", "plugins", "greybeard");
+		skill(join(install, "skills"), "pressure-test");
+		write(join(install, "plugin.json"), JSON.stringify({ name: "greybeard" }));
+		const ctx = { cwd: repo, root: repo, home, env: {}, sessionId: id };
+		const counts = async () =>
+			Object.fromEntries(
+				(await listSkills("antigravity", ctx)).map((s) => [s.name, s.sessionUses]),
+			);
+		expect(await counts()).toMatchObject({ "greybeard:pressure-test": 1, merge: 0 });
+
+		// Sent next, with a long prompt agy cut short at the end.
+		appendFileSync(log, agyPrompt(`/merge ${"x".repeat(5000)}`.slice(0, 4000)));
+		expect(await counts()).toMatchObject({ "greybeard:pressure-test": 1, merge: 1 });
+	});
+
+	test("antigravity: a reported id that is not agy's uuid reads nothing", async () => {
+		skill(join(home, ".agents", "skills"), "merge");
+		write(
+			join(home, ".gemini", "antigravity-cli", "brain", "..", "transcript.jsonl"),
+			agyPrompt("/merge"),
+		);
+		const skills = await listSkills("antigravity", {
+			cwd: repo,
+			root: repo,
+			home,
+			env: {},
+			sessionId: "../brain/..",
+		});
+		expect(skills.find((s) => s.name === "merge")?.sessionUses).toBe(0);
 	});
 
 	test("no conversation id, or no transcript for it: nothing counted", async () => {

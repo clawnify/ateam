@@ -102,7 +102,7 @@
  * launches run at once, so a burst cannot spawn a herd of agents.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AGENTS, getAgent } from "@ateam/agents";
 import type { AgentSession, AteamDb, PeerMessage, Project, Task, TaskUndelivered } from "@ateam/db";
 import { repo } from "@ateam/db";
@@ -293,6 +293,18 @@ export function nextHop(recent: Pick<PeerMessage, "fromTaskId" | "hop">[], to: s
 	return lastFromRecipient ? lastFromRecipient.hop + 1 : 1;
 }
 
+function tabAddress(taskId: string, terminalId: string): string {
+	return `tab:${taskId}:${terminalId}`;
+}
+
+function sameConversation(a: AgentSession, b: AgentSession | undefined): boolean {
+	if (!b || a.taskId !== b.taskId || a.agentId !== b.agentId) return false;
+	return (
+		a.terminalId === b.terminalId ||
+		(a.agentSessionId != null && a.agentSessionId === b.agentSessionId)
+	);
+}
+
 /** A task's agent: on this box, or on a linked one (`box`, cross-box), where it
  *  may be that box's Lead (`lead`). */
 type Sender = (Omit<RemoteSenderDTO, "box"> & { box?: string }) | OutsideSender | "ateam" | null;
@@ -422,7 +434,7 @@ export interface SendResult {
 
 /** What the long-poll answers: a batch to deliver, or why there is none. */
 export type WaitOutcome =
-	| { kind: "message"; text: string }
+	| { kind: "message"; text: string; deliveryId?: string; messageId?: string }
 	| { kind: "timeout" }
 	| { kind: "superseded" }
 	| { kind: "gone" };
@@ -466,7 +478,10 @@ export interface PeerMessengerDeps {
 	now?: () => number;
 }
 
+type OpenCodePoll = "idle" | "busy" | "home";
+
 interface Waiter<O> {
+	openCode?: OpenCodePoll;
 	taskId: string;
 	resolve: (o: O) => void;
 	timer: ReturnType<typeof setTimeout>;
@@ -474,6 +489,7 @@ interface Waiter<O> {
 
 /** A batch the Claude mod holds until it acks that the prompt went in. */
 interface Lease {
+	openCode?: boolean;
 	terminalId: string;
 	taskId: string;
 	ids: string[];
@@ -504,6 +520,7 @@ function outsideSender(m: PeerMessage): "lead" | "user" | null {
 
 export class PeerMessenger {
 	/** Listeners on the hook door (Claude's inbox.sh, OpenCode's plugin). */
+	private rootGeneration = new Map<string, number>();
 	private waiters = new Map<string, Waiter<WaitOutcome>>();
 	/** Claude mods waiting for the user's own words, by terminal. */
 	private modWaiters = new Map<string, Waiter<UserWaitOutcome>>();
@@ -612,6 +629,41 @@ export class PeerMessenger {
 			: undefined;
 	}
 
+	listSessions(callerTerminalId: string) {
+		const caller = repo.getSessionByTerminal(this.deps.db, callerTerminalId);
+		if (!caller || !this.isOpenAgent(caller))
+			throw new Error("only a live agent can list its task's tabs");
+		return this.openTabs(caller.taskId)
+			.filter(({ session }) => this.isOpenAgent(session))
+			.map(({ session, label }) => ({
+				label,
+				agent: session.agentId,
+				status: session.status,
+				address: tabAddress(caller.taskId, session.peerRouteId ?? session.terminalId),
+				...(session.terminalId === callerTerminalId ? { you: true } : {}),
+			}));
+	}
+
+	private openTabs(taskId: string) {
+		// Number every open pane in task-panel order, including shells and quit agents.
+		const rows = repo
+			.listSessionsByTask(this.deps.db, taskId, true)
+			.filter((s) => !s.exitReason && this.deps.isLive(s.terminalId))
+			.reverse();
+		return sessionTabs(rows.map(toSessionDTO), AGENTS).map(({ label }, i) => ({
+			label,
+			session: rows[i]!,
+		}));
+	}
+
+	private isOpenAgent(s: AgentSession): boolean {
+		return (
+			s.exitReason == null &&
+			s.exitedAt == null &&
+			liveAgent(s, this.isLive, this.waiters.has(s.terminalId))
+		);
+	}
+
 	private peerView(task: Task, project: Project, callerTaskId: string | undefined): PeerView {
 		const live = this.liveAgentSession(task.id);
 		return {
@@ -638,11 +690,21 @@ export class PeerMessenger {
 
 	/** Queue a message from the agent on `fromTerminalId` to the task `to`
 	 *  (an id, or a task's exact name or branch), then try to deliver it. */
-	send(req: { fromTerminalId: string; to: string; body: string }): SendResult {
+	send(req: {
+		fromTerminalId: string;
+		to: string;
+		body: string;
+		conversationId?: string;
+	}): SendResult {
 		const { db } = this.deps;
 		const now = this.now();
 		const sender = repo.getSessionByTerminal(db, req.fromTerminalId);
 		if (!sender) return { ok: false, reason: "only an agent working in a task can send messages" };
+		if (req.conversationId && sender.agentSessionId !== req.conversationId)
+			return {
+				ok: false,
+				reason: "Select the sending OpenCode conversation in this tab and retry.",
+			};
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -654,9 +716,18 @@ export class PeerMessenger {
 		const address = peerAddress(req.to);
 		const target = this.resolveTask(address.task);
 		if (typeof target === "string") return { ok: false, reason: target };
-		if (address.terminalId && !this.addressedSession(target.id, address.terminalId))
+		const tab = address.terminalId
+			? this.addressedSession(target.id, address.terminalId)
+			: undefined;
+		if (address.terminalId && !tab)
 			return { ok: false, reason: "the addressed agent tab is closed or unavailable" };
-		if (target.id === sender.taskId) return { ok: false, reason: "that task is yours" };
+		if (target.id === sender.taskId) {
+			if (!tab) return { ok: false, reason: "that task is yours" };
+			if (!this.isOpenAgent(sender) || !this.isOpenAgent(tab))
+				return { ok: false, reason: "only live agents can message sibling tabs" };
+			if (sameConversation(sender, tab))
+				return { ok: false, reason: "that is your own conversation" };
+		}
 
 		if (repo.countPeerMessagesFrom(db, sender.taskId, now - SENDER_WINDOW_MS) >= MAX_PER_SENDER) {
 			return {
@@ -665,7 +736,10 @@ export class PeerMessenger {
 			};
 		}
 		const recent = repo.listPeerMessagesBetween(db, sender.taskId, target.id, now - HOP_WINDOW_MS);
-		const hop = nextHop(recent, target.id);
+		const hop =
+			target.id === sender.taskId && tab
+				? this.siblingHop(recent, sender, tab)
+				: nextHop(recent, target.id);
 		if (hop > MAX_HOPS) {
 			return {
 				ok: false,
@@ -675,7 +749,7 @@ export class PeerMessenger {
 
 		repo.insertPeerMessage(db, {
 			fromTaskId: sender.taskId,
-			fromTerminalId: req.fromTerminalId,
+			fromTerminalId: sender.peerRouteId ?? sender.terminalId,
 			fromTabLabel: this.tabLabel(sender),
 			toTerminalId: address.terminalId,
 			toTaskId: target.id,
@@ -692,8 +766,19 @@ export class PeerMessenger {
 				: "";
 		return {
 			ok: true,
-			reason: `sent to "${target.name}" (${target.id}): ${describePlan(plan)}${ifItFails}`,
+			reason: `sent to "${target.name}" (${tab ? req.to.trim() : target.id}): ${describePlan(plan)}${ifItFails}`,
 		};
+	}
+
+	/** Compare conversations as well as PTYs: a resume can give either end a new terminal ID. */
+	private siblingHop(recent: PeerMessage[], sender: AgentSession, tab: AgentSession): number {
+		const matches = (id: string | null, session: AgentSession) =>
+			id === (session.peerRouteId ?? session.terminalId) ||
+			(id != null && sameConversation(session, repo.getSessionByPeerRoute(this.deps.db, id)));
+		const replyTo = recent.find(
+			(m) => matches(m.fromTerminalId, tab) && matches(m.toTerminalId, sender),
+		);
+		return (replyTo?.hop ?? 0) + 1;
 	}
 
 	/** Whether `to` names no task on this box at all, so a linked box may have it
@@ -708,6 +793,7 @@ export class PeerMessenger {
 	 *  messages that task sent this one (they are kept here, the receiving end). */
 	outgoing(req: {
 		fromTerminalId: string;
+		conversationId?: string;
 		to: string;
 		body: string;
 	}):
@@ -718,6 +804,11 @@ export class PeerMessenger {
 		const task = session ? repo.getTask(db, session.taskId) : undefined;
 		if (!session || !task)
 			return { ok: false, reason: "only an agent working in a task can send messages" };
+		if (req.conversationId && session.agentSessionId !== req.conversationId)
+			return {
+				ok: false,
+				reason: "Select the sending OpenCode conversation in this tab and retry.",
+			};
 		const body = req.body.trim();
 		if (!body) return { ok: false, reason: "the message is empty" };
 		if (body.length > MAX_BODY) {
@@ -749,7 +840,7 @@ export class PeerMessenger {
 				taskId: task.id,
 				name: task.name,
 				agent: this.tabLabel(session),
-				terminalId: session.terminalId,
+				terminalId: session.peerRouteId ?? session.terminalId,
 			},
 		};
 	}
@@ -847,7 +938,7 @@ export class PeerMessenger {
 			};
 		}
 		if (req.toTerminalId) {
-			const origin = repo.getSessionByTerminal(db, req.toTerminalId);
+			const origin = repo.getSessionByPeerRoute(db, req.toTerminalId);
 			if (
 				!origin ||
 				origin.taskId !== target.id ||
@@ -880,11 +971,58 @@ export class PeerMessenger {
 	 * listener for the same terminal replaces it. `cancel` is for a dropped
 	 * connection.
 	 */
-	wait(terminalId: string): { result: Promise<WaitOutcome>; cancel: () => void } {
+	wait(
+		terminalId: string,
+		conversationId?: string,
+		generation?: number,
+		openCode?: OpenCodePoll,
+	): { result: Promise<WaitOutcome>; cancel: () => void } {
 		const { db } = this.deps;
 		const session = repo.getSessionByTerminal(db, terminalId);
 		if (!session || !this.deps.isLive(terminalId)) {
 			return { result: Promise.resolve({ kind: "gone" }), cancel: () => {} };
+		}
+		if (
+			session.agentId === "opencode" &&
+			generation !== undefined &&
+			Number.isSafeInteger(generation)
+		) {
+			if (generation < (this.rootGeneration.get(terminalId) ?? 0)) {
+				return { result: Promise.resolve({ kind: "superseded" }), cancel: () => {} };
+			}
+			this.rootGeneration.set(terminalId, generation);
+		}
+		if (openCode && session.agentId !== "opencode")
+			return { result: Promise.resolve({ kind: "gone" }), cancel: () => {} };
+		if (openCode === "home" && session.agentSessionId) {
+			repo.updateSession(db, session.id, {
+				agentSessionId: null,
+				peerInitialConversation: session.peerInitialConversation ?? session.agentSessionId,
+				peerRouteId: randomUUID(),
+			});
+		}
+		if (
+			session.agentId === "opencode" &&
+			conversationId &&
+			/^[\w-]{1,200}$/.test(conversationId) &&
+			conversationId !== session.agentSessionId
+		) {
+			const initial =
+				session.peerInitialConversation ??
+				session.agentSessionId ??
+				(runsAgent(session) ? conversationId : "");
+			repo.updateSession(db, session.id, {
+				agentSessionId: conversationId,
+				peerInitialConversation: initial,
+				peerRouteId:
+					initial === conversationId
+						? null
+						: createHash("sha256")
+								.update(terminalId)
+								.update("\0")
+								.update(conversationId)
+								.digest("hex"),
+			});
 		}
 		// Its listener is up, so its agent is: the one sign OpenCode gives, which
 		// reports no hook events.
@@ -897,7 +1035,7 @@ export class PeerMessenger {
 				this.dropWaiter(terminalId);
 				resolve({ kind: "timeout" });
 			}, WAIT_WINDOW_MS);
-			this.waiters.set(terminalId, { taskId: session.taskId, resolve, timer });
+			this.waiters.set(terminalId, { taskId: session.taskId, resolve, timer, openCode });
 			cancel = () => {
 				if (this.waiters.get(terminalId)?.resolve === resolve) this.dropWaiter(terminalId);
 			};
@@ -948,6 +1086,11 @@ export class PeerMessenger {
 	ackUser(terminalId: string, deliveryId: string, entered: boolean, drop?: string): boolean {
 		const lease = this.leases.get(deliveryId);
 		if (!lease || lease.terminalId !== terminalId) return false;
+		if (lease.openCode) {
+			this.leases.delete(deliveryId);
+			if (entered) repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "listener", this.now());
+			return true;
+		}
 		this.leases.delete(deliveryId);
 		if (entered) {
 			repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "mod", this.now());
@@ -971,6 +1114,8 @@ export class PeerMessenger {
 
 	/** Every task with something pending, leases past their time included. */
 	sweep(): void {
+		for (const id of this.rootGeneration.keys())
+			if (!this.isLive(id)) this.rootGeneration.delete(id);
 		const now = this.now();
 		for (const [terminalId, s] of this.starting) {
 			if (now - s.at <= STARTING_WATCH_MS) continue;
@@ -1016,14 +1161,14 @@ export class PeerMessenger {
 		}
 		let result: ReturnType<PeerMessenger["deliverParts"]> = none;
 		for (const [terminalId, batch] of groups) {
-			const origin = terminalId ? repo.getSessionByTerminal(db, terminalId) : undefined;
+			let origin = terminalId ? repo.getSessionByPeerRoute(db, terminalId) : undefined;
 			if (terminalId && origin?.taskId !== taskId) {
 				this.fail(task, batch, "the asking tab no longer exists");
 				continue;
 			}
 			let deliverable = batch;
 			if (origin && batch.some((m) => !outsideSender(m))) {
-				const target = this.addressedSession(taskId, origin.terminalId);
+				const target = this.addressedSession(taskId, terminalId!);
 				if (!target) {
 					this.fail(
 						task,
@@ -1033,6 +1178,8 @@ export class PeerMessenger {
 					deliverable = batch.filter((m) => outsideSender(m));
 				} else if (target.exitReason && this.deps.isLive(target.terminalId)) {
 					continue;
+				} else {
+					origin = target;
 				}
 			}
 			if (!deliverable.length) continue;
@@ -1099,7 +1246,8 @@ export class PeerMessenger {
 			waiter.resolve({ kind: "message", deliveryId, text: this.render(batch) });
 			return plan;
 		}
-		if (plan === "restart") return this.wake(task, live, plan, origin);
+		if (plan === "restart")
+			return this.wake(task, live, plan, batch[0]?.toTerminalId ?? null, origin);
 		return plan;
 	}
 
@@ -1113,6 +1261,22 @@ export class PeerMessenger {
 		const listenerTerminal = live
 			? this.listenerFor(task.id, live.terminalId, Boolean(origin))
 			: null;
+		// Allow one full poll window for a fresh OpenCode pane to report its root.
+		if (
+			(!listenerTerminal || this.waiters.get(listenerTerminal)?.openCode != null) &&
+			live?.agentId === "opencode" &&
+			origin &&
+			!origin.agentSessionId
+		) {
+			const expired = batch.filter(
+				(m) => !outsideSender(m) && this.now() - (m.createdAt ?? 0) >= WAIT_WINDOW_MS,
+			);
+			if (expired.length) {
+				this.fail(task, expired, UNKNOWN_CONVERSATION);
+				batch = batch.filter((m) => !expired.includes(m));
+				if (!batch.length) return "unavailable";
+			}
+		}
 		const canQueue =
 			live?.agentId === "codex" &&
 			live.agentSessionId != null &&
@@ -1136,6 +1300,28 @@ export class PeerMessenger {
 			case "listener": {
 				const w = listenerTerminal ? this.waiters.get(listenerTerminal) : undefined;
 				if (!w || !listenerTerminal) return "wait";
+				if (w.openCode) {
+					if (w.openCode !== "idle") {
+						return canQueue && live ? this.enqueue(task, live, batch) : "wait";
+					}
+					const message = batch[0]!;
+					const deliveryId = randomUUID();
+					// A retry uses the same OpenCode message ID even if the acknowledgement was lost.
+					const time = BigInt.asUintN(48, BigInt(message.createdAt ?? 0) << 12n)
+						.toString(16)
+						.padStart(12, "0");
+					const messageId = "msg_" + time + message.id.replaceAll("-", "");
+					this.leases.set(deliveryId, {
+						terminalId: listenerTerminal,
+						taskId: task.id,
+						ids: [message.id],
+						until: this.now() + WAIT_WINDOW_MS,
+						openCode: true,
+					});
+					this.dropWaiter(listenerTerminal);
+					w.resolve({ kind: "message", deliveryId, messageId, text: this.render([message]) });
+					return plan;
+				}
 				repo.markPeerMessagesDelivered(
 					this.deps.db,
 					batch.map((m) => m.id),
@@ -1151,13 +1337,14 @@ export class PeerMessenger {
 			case "restart":
 			case "launch":
 				if (origin && !origin.agentSessionId) {
+					if (live?.agentId === "opencode") return "wait";
 					const peers = batch.filter((m) => !outsideSender(m));
 					if (peers.length) {
 						this.fail(task, peers, UNKNOWN_CONVERSATION);
 						if (peers.length === batch.length) return "unavailable";
 					}
 				}
-				return this.wake(task, live, plan, origin);
+				return this.wake(task, live, plan, batch[0]?.toTerminalId ?? null, origin);
 			default:
 				return plan;
 		}
@@ -1209,6 +1396,7 @@ export class PeerMessenger {
 		task: Task,
 		live: AgentSession | undefined,
 		plan: DeliveryPlan,
+		destination: string | null,
 		origin?: AgentSession,
 	): DeliveryPlan {
 		if (origin && !origin.agentSessionId && live) return "wait";
@@ -1219,7 +1407,7 @@ export class PeerMessenger {
 			let batch: PeerMessage[] = [];
 			try {
 				const pending = () =>
-					this.pendingFor(task.id).filter((m) => m.toTerminalId === (origin?.terminalId ?? null));
+					this.pendingFor(task.id).filter((m) => m.toTerminalId === destination);
 				batch = pending();
 				if (origin && !origin.agentSessionId)
 					throw new Error("the asking tab has no conversation ID to resume");
@@ -1228,6 +1416,23 @@ export class PeerMessenger {
 				// batch its mod held went with it.
 				batch = pending();
 				if (batch.length === 0) return;
+				if (destination && !repo.getSessionByPeerRoute(this.deps.db, destination))
+					throw new Error("the addressed conversation changed during restart");
+				if (origin && batch.some((m) => !outsideSender(m))) {
+					const current = repo.getSessionByTerminal(this.deps.db, (live ?? origin).terminalId);
+					if (
+						!current ||
+						current.exitReason === "closed" ||
+						current.agentSessionId !== (live ?? origin).agentSessionId ||
+						!destination ||
+						!repo.getSessionByPeerRoute(this.deps.db, destination)
+					) {
+						const peers = batch.filter((m) => !outsideSender(m));
+						this.fail(task, peers, "the addressed agent tab is closed or unavailable");
+						batch = batch.filter((m) => outsideSender(m));
+						if (!batch.length) return;
+					}
+				}
 				const started = await this.deps.launch(
 					task,
 					this.render(batch),
@@ -1481,6 +1686,11 @@ export class PeerMessenger {
 		for (const m of bySender.values()) {
 			const senderId = m.fromTaskId;
 			if (!senderId || !repo.getTask(db, senderId)) continue;
+			if (
+				senderId === task.id &&
+				(!m.fromTerminalId || !this.addressedSession(senderId, m.fromTerminalId))
+			)
+				continue;
 			const opening = m.body.split("\n", 1)[0]?.slice(0, 120) ?? "";
 			repo.insertPeerMessage(db, {
 				fromTaskId: null,
@@ -1494,7 +1704,8 @@ export class PeerMessenger {
 				hop: 1,
 				createdAt: this.now(),
 			});
-			this.deliver(senderId);
+			if (senderId === task.id) queueMicrotask(() => this.deliver(senderId));
+			else this.deliver(senderId);
 		}
 	}
 
@@ -1521,7 +1732,7 @@ export class PeerMessenger {
 				const remote = m.fromRemote ? remoteSender(safeJson(m.fromRemote)) : null;
 				const from = m.fromTaskId ? repo.getTask(db, m.fromTaskId) : undefined;
 				const fromSession = m.fromTerminalId
-					? repo.getSessionByTerminal(db, m.fromTerminalId)
+					? repo.getSessionByPeerRoute(db, m.fromTerminalId)
 					: undefined;
 				const agentId = fromSession?.agentId ?? from?.agentId ?? "";
 				return {
@@ -1550,12 +1761,9 @@ export class PeerMessenger {
 	}
 
 	private tabLabel(session: AgentSession): string {
-		const open = repo
-			.listSessionsByTask(this.deps.db, session.taskId)
-			.filter((s) => this.deps.isLive(s.terminalId))
-			.reverse();
 		return (
-			sessionTabs(open.map(toSessionDTO), AGENTS).find((t) => t.session.terminalId === session.terminalId)?.label ??
+			this.openTabs(session.taskId).find((t) => t.session.terminalId === session.terminalId)
+				?.label ??
 			getAgent(session.agentId)?.label ??
 			session.agentId
 		);
@@ -1564,17 +1772,18 @@ export class PeerMessenger {
 	/** A restored tab has a new terminal but retains its harness conversation.
 	 * Only a tab the engine itself put to sleep can be woken by an exact reply. */
 	private addressedSession(taskId: string, terminalId: string): AgentSession | undefined {
-		const row = repo.getSessionByTerminal(this.deps.db, terminalId);
+		const row = repo.getSessionByPeerRoute(this.deps.db, terminalId);
 		if (!row || row.taskId !== taskId || row.agentId === "shell") return undefined;
-		const open = (s: AgentSession) => s.exitReason == null && liveAgent(s, this.isLive);
-		if (open(row)) return row;
+		if (this.isOpenAgent(row)) return row;
 		if (!row.agentSessionId) return undefined;
 		const latest = repo
 			.listSessionsByTask(this.deps.db, taskId)
 			.find((s) => s.agentId === row.agentId && s.agentSessionId === row.agentSessionId);
 		if (
 			latest &&
-			(open(latest) || latest.exitReason === "stranded" || latest.exitReason === "reaped")
+			(this.isOpenAgent(latest) ||
+				latest.exitReason === "stranded" ||
+				latest.exitReason === "reaped")
 		)
 			return latest;
 		return undefined;
@@ -1589,6 +1798,7 @@ export class PeerMessenger {
 	 * `origin`, only that tab or another holding its conversation.
 	 */
 	private liveAgentSession(taskId: string, origin?: AgentSession): AgentSession | undefined {
+		if (origin && this.isOpenAgent(origin)) return origin;
 		return repo
 			.listSessionsByTask(this.deps.db, taskId)
 			.filter(
@@ -1606,12 +1816,18 @@ export class PeerMessenger {
 
 	/** A terminal of this task with a listener attached, preferring `preferred`. */
 	private listenerFor(taskId: string, preferred: string, exact: boolean): string | null {
-		if (this.waiters.has(preferred)) return preferred;
-		if (exact) return null;
+		const first = this.waiters.get(preferred);
+		if (exact) return first ? preferred : null;
+		const ready = (w: Waiter<WaitOutcome>) => !w.openCode || w.openCode === "idle";
+		if (first && ready(first)) return preferred;
+		let fallback = first ? preferred : null;
 		for (const [terminalId, w] of this.waiters) {
-			if (w.taskId === taskId && this.deps.isLive(terminalId)) return terminalId;
+			if (w.taskId !== taskId || !this.deps.isLive(terminalId)) continue;
+			if (ready(w)) return terminalId;
+			fallback ??= terminalId;
 		}
-		return null;
+		// If every listener is busy, leave the message pending.
+		return fallback;
 	}
 
 	private dropWaiter(terminalId: string): void {

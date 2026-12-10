@@ -28,6 +28,12 @@ export interface AgentDefinition {
 	 */
 	yoloFlag?: string;
 	/**
+	 * Extra flag(s) appended when Auto mode is OFF, for a CLI whose own default
+	 * is autonomous mode (e.g. agy selecting auto after login). Mutually
+	 * exclusive with `yoloFlag`.
+	 */
+	safeFlag?: string;
+	/**
 	 * Flag(s) on EVERY launch of this agent, Auto on or off, fresh or resumed:
 	 * what keeps the machine's own config from running it with every permission
 	 * check off. Omitted for an agent with no such config.
@@ -235,9 +241,12 @@ export const AGENTS = [
 		resumeCommand: "agy --continue",
 		resumeIdCommand: "agy --conversation",
 		interactivePromptFlag: "-i",
-		// agy otherwise selects auto by default when its sandbox is available.
-		guardFlag: `--settings '{"agentMode":""}'`,
-		yoloFlag: "--sandbox --mode auto",
+		// agy otherwise selects auto by default after login when its sandbox is available.
+		safeFlag: `--settings '{"agentMode":""}'`,
+		// agy 1.5.25 evaluates --mode auto before OAuth/experiments load and falls back
+		// to default; --settings '{"agentMode":"auto"}' ensures the post-login refresh
+		// activates auto (and overrides any other agentMode in the user's settings.json).
+		yoloFlag: `--sandbox --mode auto --settings '{"agentMode":"auto"}'`,
 		install: AGENT_INSTALLS.antigravity.install,
 		loginCommand: AGENT_INSTALLS.antigravity.login,
 	},
@@ -260,9 +269,10 @@ export function agentCommand(
 		resumeSessionId?: string;
 	} = {},
 ): string {
-	// Auto picks the agent's automatic mode; off, the agent's own config decides.
+	// Auto picks the agent's automatic mode; off, safeFlag keeps a CLI that defaults
+	// to auto in its safe mode, otherwise the agent's own config decides.
 	// The guard rides on every launch, so neither can mean every check is off.
-	const flags = [opts.yolo ? agent.yoloFlag : undefined, agent.guardFlag].filter(Boolean);
+	const flags = [opts.yolo ? agent.yoloFlag : agent.safeFlag, agent.guardFlag].filter(Boolean);
 	const withMode = (cmd: string) => [cmd, ...flags].join(" ");
 	// Agent mode launches the tool's own multi-agent board (interactive — it takes
 	// the task description itself), so it ignores the prompt/resume variants. The

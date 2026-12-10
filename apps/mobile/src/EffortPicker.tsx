@@ -1,8 +1,8 @@
 import {
 	type AgentEffort,
 	type AteamApi,
-	type Effort,
 	EFFORT_LEVELS,
+	type Effort,
 	effortLabel,
 	resolveEffort,
 } from "@ateam/protocol";
@@ -10,24 +10,13 @@ import { useEffect, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { C } from "./theme";
 
-export function EffortPicker({
-	api,
-	projectId,
-	agentId,
-	loopId,
-	value,
-	onChange,
-	compact = false,
-}: {
-	api: AteamApi;
-	projectId?: string | null;
-	agentId: string;
-	loopId?: string;
-	value: Effort | null;
-	onChange: (value: Effort | null) => void;
-	compact?: boolean;
-}) {
-	const [open, setOpen] = useState(false);
+export function useAgentEffort(
+	api: AteamApi,
+	projectId: string | null | undefined,
+	agentId: string,
+	loopId: string | undefined,
+	value: Effort | null,
+) {
 	const key = JSON.stringify([projectId, agentId, loopId]);
 	const [loaded, setLoaded] = useState<{ key: string; data: AgentEffort | null }>();
 	useEffect(() => {
@@ -48,24 +37,53 @@ export function EffortPicker({
 
 	const data = loaded?.key === key ? loaded.data : null;
 	const levels = data?.levels ?? [];
-	if (!levels.length && !value) return null;
+	const available = levels.length > 0 || value !== null;
 	const applied = value ? resolveEffort(value, levels) : null;
-	const options = [
+	const options: (Effort | null)[] = [
 		null,
 		...EFFORT_LEVELS.filter((level) => level === value || levels.includes(level)),
 	];
+	return { data, levels, applied, options, available };
+}
+
+export function EffortPicker({
+	api,
+	projectId,
+	agentId,
+	loopId,
+	value,
+	onChange,
+	compact = false,
+}: {
+	api: AteamApi;
+	projectId?: string | null;
+	agentId: string;
+	loopId?: string;
+	value: Effort | null;
+	onChange: (value: Effort | null) => void;
+	compact?: boolean;
+}) {
+	const [open, setOpen] = useState(false);
+	const { data, applied, options, available } = useAgentEffort(
+		api,
+		projectId,
+		agentId,
+		loopId,
+		value,
+	);
+	if (!available) return null;
 	const close = () => setOpen(false);
 	return (
 		<>
 			<Pressable
-				style={styles.chip}
+				style={[styles.chip, compact && styles.chipPill]}
 				onPress={() => setOpen(true)}
 				hitSlop={4}
 				accessibilityRole="button"
 				accessibilityLabel={`Effort, ${effortLabel(value)}`}
 			>
-				<Text style={styles.chipText}>
-					{compact ? (value ? effortLabel(value) : "Effort") : `Effort · ${effortLabel(value)}`} ▾
+				<Text style={[styles.chipText, compact && !value && styles.chipTextMuted]}>
+					{compact ? (value ? effortLabel(value) : "Effort") : `Effort · ${effortLabel(value)}`}
 				</Text>
 			</Pressable>
 			<Modal visible={open} transparent animationType="fade" onRequestClose={close}>
@@ -112,7 +130,15 @@ const styles = StyleSheet.create({
 		paddingVertical: 5,
 		backgroundColor: C.sunken,
 	},
-	chipText: { color: C.ink, fontSize: 12 },
+	chipPill: {
+		height: 34,
+		borderRadius: 999,
+		paddingHorizontal: 11,
+		paddingVertical: 0,
+		justifyContent: "center",
+	},
+	chipText: { color: C.ink, fontSize: 12.5, fontWeight: "600" },
+	chipTextMuted: { color: C.muted },
 	backdrop: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#0007" },
 	menu: {
 		width: 250,

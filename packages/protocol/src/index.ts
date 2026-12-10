@@ -1236,6 +1236,7 @@ export interface SystemInfo {
 	/** This endpoint serves shared Lead roles. Absent on engines without the extension. */
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
+	supportsMainChatControl?: true;
 	/** Ids of agents installed + available on the engine's machine. */
 	agents: string[];
 	/** The oldest client protocol this engine serves correctly (MIN_CLIENT_PROTOCOL).
@@ -1524,12 +1525,20 @@ export interface PtyExitEvent {
  * local agent reads the pixels itself. "paths" — TYPE these paths into the PTY
  * (escaped keystrokes, not a paste) so the agent's typed-path detection attaches
  * them; for a remote agent they are box-side temp files. "none" — nothing to do
- * (cancelled picker, empty clipboard, or no file survived the transfer).
+ * (cancelled picker, empty clipboard). "error" — the images could not reach the
+ * agent's box (too big, or the transfer failed); `error` says why, to show.
  */
 export type AttachDelivery =
 	| { mode: "ctrlv" }
 	| { mode: "paths"; paths: string[] }
-	| { mode: "none" };
+	| { mode: "none" }
+	| { mode: "error"; error: string };
+
+/**
+ * Files on this client made readable by an agent (utils.deliverFiles): the paths
+ * to give it (box-side copies when it runs on a box), or why they can't reach it.
+ */
+export type FileDelivery = { paths: string[] } | { error: string };
 
 /**
  * Outcome of handing a worktree to the user's own editor. `ok: false` carries a
@@ -1914,6 +1923,12 @@ export interface AteamApi {
 		 */
 		attachClipboardImage(terminalId: string): Promise<AttachDelivery>;
 		/**
+		 * Make files on this client readable by the terminal's agent: a local agent
+		 * gets the same paths, an agent on a box gets box-side copies (all or
+		 * nothing, each at most 10 MB), or the reason they could not be sent.
+		 */
+		deliverFiles(terminalId: string, paths: string[]): Promise<FileDelivery>;
+		/**
 		 * Write raw image bytes (base64) to a temp file on the *engine's* machine and
 		 * return its absolute path. The remote counterpart of clipboard staging: a
 		 * headless server has no GUI clipboard, so an attached/pasted image is handed
@@ -2083,4 +2098,14 @@ export * from "./mc-order";
 export * from "./session-tabs";
 
 export * from "./sidebar-view";
-export { byWhatsNext, nextRank, taskWaitingLabel, waitState } from "./triage-order";
+export {
+	byWhatsNext,
+	MAX_WAIT_MS,
+	nextRank,
+	nextWaitDue,
+	taskWaitingLabel,
+	taskWaitingTitle,
+	waitDateText,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";

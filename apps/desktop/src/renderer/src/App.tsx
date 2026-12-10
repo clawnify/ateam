@@ -45,6 +45,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	CircleAlert,
+	Clock,
 	Columns2,
 	Copy,
 	Diff,
@@ -131,6 +132,7 @@ import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { usePrompt } from "./components/usePrompt";
 import { VscodeLogo } from "./components/VscodeLogo";
+import { WaitDialog } from "./components/WaitDialog";
 import {
 	type GetStartedState,
 	nextGetStarted,
@@ -140,6 +142,12 @@ import {
 } from "./get-started";
 import { leadCall } from "./lead-call";
 import { addTailscaleBox, installBox } from "./lib/box-actions";
+import {
+	clampLoopsMaxHeight,
+	maxLoopsMaxHeight,
+	readLoopsMaxHeight,
+	saveLoopsMaxHeight,
+} from "./loops-height";
 import {
 	bestMcShape,
 	fixedMcShape,
@@ -182,7 +190,15 @@ import {
 } from "./sidebar-view";
 import { draggedTaskId, TASK_DRAG_MIME } from "./task-drag";
 import { matchesTagQuery, taskIcon } from "./task-tags";
-import { byWhatsNext, relativeAge, waitingLabel, waitState } from "./triage-order";
+import {
+	byWhatsNext,
+	nextWaitDue,
+	relativeAge,
+	waitingLabel,
+	waitingTitle,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
@@ -324,13 +340,6 @@ interface ComposeInput {
 }
 
 export function App() {
-	const [fullScreen, setFullScreen] = useState(() => window.ateamWindow.isFullScreen());
-	useEffect(() => {
-		const off = window.ateamWindow.onFullScreen(setFullScreen);
-		// A transition may have finished between the first render and subscribing.
-		setFullScreen(window.ateamWindow.isFullScreen());
-		return off;
-	}, []);
 	// Non-null in a detached window: this window is pinned to one project and
 	// hides the project switcher; null in the main multi-project dashboard.
 	const boundProjectId = useMemo(() => window.ateam.window.boundProjectId(), []);
@@ -518,6 +527,102 @@ export function App() {
 	const [mcJump, setMcJump] = useState<{ id: string; seq: number } | null>(null);
 	const [tasksCollapsed, setTasksCollapsed] = useState(false);
 	const [loopsCollapsed, setLoopsCollapsed] = useState(false);
+	// User-dragged max height for the sidebar's LOOPS section (null = auto 50/50
+	// split with Tasks). Ignored while Tasks is collapsed so Loops fills the
+	// sidebar freely.
+	const [loopsMaxHeight, setLoopsMaxHeight] = useState<number | null>(readLoopsMaxHeight);
+	const [loopsDragEdge, setLoopsDragEdge] = useState<"top" | "bottom" | null>(null);
+	const sideSectionsRef = useRef<HTMLDivElement>(null);
+	const loopsSectionRef = useRef<HTMLDivElement>(null);
+	const loopsDragCleanupRef = useRef<(() => void) | null>(null);
+	useEffect(() => () => loopsDragCleanupRef.current?.(), []);
+	const resetLoopsMaxHeight = () => {
+		loopsDragCleanupRef.current?.();
+		setLoopsMaxHeight(null);
+		saveLoopsMaxHeight(null);
+	};
+	const startLoopsResize = (e: ReactMouseEvent, edge: "top" | "bottom") => {
+		// Ignore non-primary clicks and the second click of a double-click reset.
+		if (e.button !== 0 || e.detail > 1) return;
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		e.preventDefault();
+		loopsDragCleanupRef.current?.();
+		const startY = e.clientY;
+		const startH = Math.round(loopsEl.getBoundingClientRect().height);
+		const before = loopsMaxHeight;
+		const dir = edge === "top" ? -1 : 1;
+		let moved = false;
+		let latest = startH;
+		const cleanup = () => {
+			window.removeEventListener("mousemove", onMove);
+			window.removeEventListener("mouseup", finish);
+			window.removeEventListener("blur", finish);
+			window.removeEventListener("keydown", onKeyDown);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			setLoopsDragEdge(null);
+			loopsDragCleanupRef.current = null;
+		};
+		const finish = () => {
+			cleanup();
+			if (moved) saveLoopsMaxHeight(latest);
+		};
+		const onMove = (ev: MouseEvent) => {
+			const dy = ev.clientY - startY;
+			if (!moved && Math.abs(dy) < 2) return;
+			if (!moved) {
+				moved = true;
+				setLoopsDragEdge(edge);
+				document.body.style.cursor = "row-resize";
+				document.body.style.userSelect = "none";
+			}
+			latest = clampLoopsMaxHeight(startH + dir * dy, sections.clientHeight);
+			setLoopsMaxHeight(latest);
+		};
+		const onKeyDown = (ev: KeyboardEvent) => {
+			if (ev.key !== "Escape") return;
+			cleanup();
+			if (moved) setLoopsMaxHeight(before);
+		};
+		loopsDragCleanupRef.current = cleanup;
+		window.addEventListener("mousemove", onMove);
+		window.addEventListener("mouseup", finish);
+		window.addEventListener("blur", finish);
+		window.addEventListener("keydown", onKeyDown);
+	};
+	const stepLoopsMaxHeight = (delta: number) => {
+		const sections = sideSectionsRef.current;
+		const loopsEl = loopsSectionRef.current;
+		if (!sections || !loopsEl) return;
+		const current =
+			loopsMaxHeight === null
+				? Math.round(loopsEl.getBoundingClientRect().height)
+				: Math.min(loopsMaxHeight, maxLoopsMaxHeight(sections.clientHeight));
+		const next = clampLoopsMaxHeight(current + delta, sections.clientHeight);
+		setLoopsMaxHeight(next);
+		saveLoopsMaxHeight(next);
+	};
+	const onLoopsResizerKeyDown = (e: React.KeyboardEvent) => {
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			stepLoopsMaxHeight(16);
+		} else if (e.key === "ArrowDown") {
+			e.preventDefault();
+			stepLoopsMaxHeight(-16);
+		} else if (
+			e.key === "Home" ||
+			e.key === "Backspace" ||
+			e.key === "Delete" ||
+			e.key === "Enter"
+		) {
+			e.preventDefault();
+			resetLoopsMaxHeight();
+		}
+	};
+	const canResizeLoops = !tasksCollapsed && !loopsCollapsed;
+	const loopsCapped = canResizeLoops && loopsMaxHeight !== null;
 	// The open loop dialog: `editId: null` creates, an id edits that loop. Owned
 	// here, not by LoopsPanel, so the sidebar's "+" opens it over any view, the
 	// way the task composer opens.
@@ -610,6 +715,8 @@ export function App() {
 	const [composerOpen, setComposerOpen] = useState(false);
 	// A composer reopened with a task that didn't start, filled in as it was asked.
 	const [composerSeed, setComposerSeed] = useState<ComposeInput | null>(null);
+	// The task whose wait is being set or moved, while its dialog is open.
+	const [waitDialog, setWaitDialog] = useState<TaskDTO | null>(null);
 	// A Run on a box that stopped because the box's GitHub access can't see the repo:
 	// which box and repo, and the task as asked, so Try again loses nothing typed.
 	const [githubFix, setGithubFix] = useState<{
@@ -1386,6 +1493,24 @@ export function App() {
 	);
 	// The view the list is drawn with: All keeps a grouping of its own.
 	const listView = useMemo(() => scopedView(sideView, allProjects), [sideView, allProjects]);
+	// A wait comes due by the clock even when its engine cannot say so (a box
+	// asleep), so look again at the next due moment: the row turns amber and
+	// rises into To check on time. Each tick arms the next, and coming back to
+	// the window looks again, since a timer set before the Mac slept runs late.
+	const [waitTick, setWaitTick] = useState(Date.now);
+	const nextDue = useMemo(() => nextWaitDue(sidebarTasks, waitTick), [sidebarTasks, waitTick]);
+	useEffect(() => {
+		if (nextDue == null) return;
+		const look = () => setWaitTick(Date.now());
+		// Focus only redraws once the wait is due: switching windows is constant.
+		const lookIfDue = () => Date.now() >= nextDue && look();
+		const timer = window.setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
+		window.addEventListener("focus", lookIfDue);
+		return () => {
+			window.clearTimeout(timer);
+			window.removeEventListener("focus", lookIfDue);
+		};
+	}, [nextDue, waitTick]);
 	const sidebarGroups = useMemo(
 		() =>
 			groupTasks(
@@ -1396,11 +1521,11 @@ export function App() {
 					machineLabel: boxNameOf,
 					projectOf,
 					statusLabel: (c) => COLUMNS.find((col) => col.key === c)?.label ?? c,
-					now: Date.now(),
+					now: Math.max(Date.now(), waitTick),
 				},
 				pinnedIds,
 			),
-		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds],
+		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds, waitTick],
 	);
 	const sidebarOrderIds = useMemo(
 		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
@@ -1832,28 +1957,37 @@ export function App() {
 			await loadProjects();
 		});
 
-	// Park a task on an outside party from the open task's ··· menu, or end the
-	// wait. The agent's own path is the `set_waiting` board tool; both meet in
-	// the engine.
-	const toggleWaiting = (t: TaskDTO) =>
+	// A task's wait, from its sidebar row's menu or the open task's ··· menu: park
+	// it, move the date, or end it. The agent's own path is the `set_waiting`
+	// board tool; both meet in the engine. A wait that came due is done in one
+	// click: the reminder did its job, and there is nothing to lose.
+	const endWait = (t: TaskDTO) =>
 		run(async () => {
-			if (t.waitingUntil != null) {
-				const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
-				if (!ok) return;
-				await window.ateam.tasks.setWaiting(t.id, null);
-				return;
-			}
-			const reason = await ask("Waiting for what?");
-			if (!reason) return;
-			const daysText = await ask("Check back in how many days?", "5");
-			if (daysText == null) return;
-			const days = Number(daysText);
-			if (!Number.isFinite(days) || days <= 0) throw new Error("Enter a number of days.");
-			await window.ateam.tasks.setWaiting(t.id, {
-				reason,
-				until: Date.now() + days * 86_400_000,
-			});
+			await window.ateam.tasks.setWaiting(t.id, null);
 		});
+	const waitActions = (t: TaskDTO): MenuItem[] => {
+		const state = waitState(t, Date.now());
+		const edit = () => setWaitDialog(t);
+		if (state === "none") return [{ label: "Wait on someone…", icon: Hourglass, onClick: edit }];
+		if (state === "due") {
+			return [
+				{ label: "Done", icon: Check, onClick: () => void endWait(t) },
+				{ label: "Remind me later…", icon: Clock, onClick: edit },
+			];
+		}
+		return [
+			{ label: "Change date…", icon: Clock, onClick: edit },
+			{
+				label: "Stop waiting",
+				icon: Hourglass,
+				onClick: () =>
+					void run(async () => {
+						const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
+						if (ok) await window.ateam.tasks.setWaiting(t.id, null);
+					}),
+			},
+		];
+	};
 	// Delete a task and its worktree, from the sidebar row's menu or the open
 	// task's (both take a second click to confirm). The task leaves the board and
 	// its panel closes right away: the engine's removal (kill the sessions, `git
@@ -2120,7 +2254,7 @@ export function App() {
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
 			<aside className={`sidebar ${rail ? "rail" : ""}`}>
-				<div className={`side-header${fullScreen && !rail ? " fullscreen" : ""}`}>
+				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
 					<div className="side-top">
@@ -2136,11 +2270,12 @@ export function App() {
 						)}
 						{!rail && <IconButton icon={PanelLeft} label="Collapse sidebar" onClick={toggleRail} />}
 					</div>
-					{/* The selector shares Settings' row in native full screen, and
-					    gets the full width below the traffic lights otherwise. A
+					{/* The selector always sits below the top strip (in native full screen
+					    too) so moving up to click it never triggers the macOS menu bar. A
 					    detached window names its pinned project instead. */}
 					{!rail && (
 						<div className="side-project">
+							<div className="side-project-label">Projects</div>
 							{boundProjectId ? (
 								<ProjectTitle
 									name={boundProject?.name ?? "…"}
@@ -2288,7 +2423,7 @@ export function App() {
 						})}
 					</TooltipProvider>
 				) : (
-					<>
+					<div className="side-sections" ref={sideSectionsRef}>
 						{/* TASKS accordion — active tasks of the selected project */}
 						<div className="side-section">
 							<div className="section-head tasks-head">
@@ -2357,6 +2492,7 @@ export function App() {
 														onClick={() => openRow(t)}
 														pinned={pinnedIds.has(t.id)}
 														pinAction={pinAction(t.id)}
+														waitActions={waitActions(t)}
 														onDelete={() => deleteTask(t)}
 													/>
 												);
@@ -2434,7 +2570,29 @@ export function App() {
 						    task's terminal (or the Loops tab before its first run). It
 						    stacks right under Tasks like every other accordion, so a
 						    collapsed Tasks brings it straight up. */}
-						<div className="side-section">
+						<div
+							ref={loopsSectionRef}
+							className={`side-section loops-section${loopsCapped ? " loops-capped" : ""}${loopsDragEdge ? " loops-dragging" : ""}`}
+							style={
+								loopsCapped
+									? ({ "--loops-max-h": `${loopsMaxHeight}px` } as CSSProperties)
+									: undefined
+							}
+						>
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-top${loopsDragEdge === "top" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "top")}
+									onDoubleClick={resetLoopsMaxHeight}
+									onKeyDown={onLoopsResizerKeyDown}
+									role="separator"
+									tabIndex={0}
+									aria-orientation="horizontal"
+									aria-label="Resize Loops section"
+									aria-valuenow={loopsMaxHeight ?? undefined}
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 							<div className="section-head tasks-head">
 								<button
 									type="button"
@@ -2506,8 +2664,17 @@ export function App() {
 									)}
 								</div>
 							)}
+							{canResizeLoops && (
+								<div
+									className={`loops-resizer loops-resizer-bottom${loopsDragEdge === "bottom" ? " dragging" : ""}`}
+									onMouseDown={(e) => startLoopsResize(e, "bottom")}
+									onDoubleClick={resetLoopsMaxHeight}
+									aria-hidden="true"
+									title="Drag to resize Loops (double-click to reset)"
+								/>
+							)}
 						</div>
-					</>
+					</div>
 				)}
 			</aside>
 
@@ -2719,7 +2886,7 @@ export function App() {
 							alias={originOf(selectedTask.projectId)}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-							onWait={() => toggleWaiting(selectedTask)}
+							waitActions={waitActions(selectedTask)}
 							mode={panelMode}
 							onSetMode={(m) => (m === "side" ? collapseFocus() : setPanelMode(m))}
 							collapseLabel={FOCUS_COLLAPSE_LABEL[view]}
@@ -2848,7 +3015,7 @@ export function App() {
 									alias={originOf(selectedTask.projectId)}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-									onWait={() => toggleWaiting(selectedTask)}
+									waitActions={waitActions(selectedTask)}
 									mode={panelMode}
 									onSetMode={setPanelMode}
 									terminalId={termByTask[selectedTask.id] ?? null}
@@ -3075,6 +3242,21 @@ export function App() {
 						</div>
 					</DialogContent>
 				</Dialog>
+			)}
+			{waitDialog && (
+				<WaitDialog
+					taskName={waitDialog.name}
+					reason={waitDialog.waitingReason ?? undefined}
+					until={waitDialog.waitingUntil ?? undefined}
+					onClose={() => setWaitDialog(null)}
+					onSave={(reason, until) => {
+						const t = waitDialog;
+						setWaitDialog(null);
+						void run(async () => {
+							await window.ateam.tasks.setWaiting(t.id, { reason, until });
+						});
+					}}
+				/>
 			)}
 			{loopDialog && activeCard && (loopDialog.editId === null || editingLoop) && (
 				<LoopForm
@@ -3495,6 +3677,7 @@ function TaskRow({
 	pulse,
 	pinned,
 	pinAction,
+	waitActions,
 	onClick,
 	onDelete,
 }: {
@@ -3511,9 +3694,12 @@ function TaskRow({
 	pulse: boolean;
 	pinned: boolean;
 	pinAction: MenuItem;
+	waitActions: MenuItem[];
 	onClick: () => void;
 	onDelete: () => void;
 }) {
+	// Grey while it waits, amber (the Needs You pill's colour) once it is due.
+	const wait = waitState(t, Date.now());
 	return (
 		<div className="tasknode-row">
 			<TaskPeek
@@ -3530,6 +3716,16 @@ function TaskRow({
 					<TaskMark task={t} />
 					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
+						{wait !== "none" && (
+							<span className={`row-wait ${wait}`} title={waitingTitle(t, Date.now()) ?? undefined}>
+								<Clock
+									size={12}
+									strokeWidth={1.75}
+									role="img"
+									aria-label={wait === "due" ? "Wait came due" : "Waiting"}
+								/>
+							</span>
+						)}
 						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
 						<TaskRowGitIcons task={t} />
 						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
@@ -3561,6 +3757,7 @@ function TaskRow({
 					icon={EllipsisVertical}
 					className="h-full w-5 [&_svg:not([class*='size-'])]:size-3.5"
 					items={[
+						...waitActions,
 						pinAction,
 						{
 							label: "Delete task",
@@ -3774,7 +3971,7 @@ function Board({
 								    says so first. */}
 											<div
 												className={`triage wait-${waitState(t, Date.now())}`}
-												title={proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
+												title={proposalLabel(t) ?? waitingTitle(t, Date.now()) ?? t.triage.reason}
 											>
 												{proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
 											</div>
@@ -3979,7 +4176,7 @@ export function TaskPanel({
 	alias,
 	onInstallAgent,
 	onOpenProposal,
-	onWait,
+	waitActions,
 	mode,
 	onSetMode,
 	collapseLabel = "Show beside the board",
@@ -4003,8 +4200,8 @@ export function TaskPanel({
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
 	onOpenProposal: (proposalId: string) => void;
-	/** Park this task on an outside party, or end the wait. */
-	onWait: () => void;
+	/** Park this task on an outside party, move the date, or end the wait. */
+	waitActions: MenuItem[];
 	mode: "side" | "full";
 	onSetMode: (m: "side" | "full") => void;
 	/** Tooltip for the minimize button — where collapsing takes you. */
@@ -4882,11 +5079,7 @@ export function TaskPanel({
 				/>
 				<Menu
 					items={[
-						{
-							label: task.waitingUntil != null ? "Stop waiting" : "Wait on someone…",
-							icon: Hourglass,
-							onClick: onWait,
-						},
+						...waitActions,
 						...(pinAction ? [pinAction] : []),
 						{
 							label: "Remove task & worktree",

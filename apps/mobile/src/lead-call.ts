@@ -21,8 +21,11 @@ let target: { box: string | null; lead: CallLead | null; name: string } = {
 	lead: null,
 	name: "Lead",
 };
-/** The box and connection the call started on, or last relinked to. */
-let linked: { box: string | null; lead: CallLead | null } = { box: null, lead: null };
+/** The box, connection, and upstream relay session the call started on, or last relinked to. */
+let linked: { box: string | null; lead: CallLead | null; session?: string } = {
+	box: null,
+	lead: null,
+};
 
 const media: CallMedia = {
 	async openMic() {
@@ -60,20 +63,35 @@ export const leadCall = new LeadCall(() => {
 
 /** The app's Lead as it changes. A reconnect mid-call is listened on; the
  *  Lead moving to another box ends the call, which was with the first one. */
-export function setCallTarget(box: string | null, lead: CallLead | null, name: string): void {
-	if (leadCall.state !== "off" && box !== linked.box) {
-		// The old connection may have just dropped. Its last client can still
-		// receive the best-effort hangup, and closing the microphone is local.
+export function setCallTarget(
+	box: string | null,
+	lead: CallLead | null,
+	name: string,
+	session?: string,
+	readOnly = false,
+	unreachable = false,
+): void {
+	if (leadCall.state !== "off" && (box !== linked.box || readOnly || unreachable)) {
+		// The Lead moved, remote control became read-only, or the relay became
+		// unreachable. The last client can still receive the best-effort hangup,
+		// and closing the mic is local.
 		target.lead = linked.lead;
-		leadCall.hangUp("The Lead moved to another machine, so the call ended.");
+		leadCall.hangUp(
+			box !== linked.box
+				? "The Lead moved to another machine, so the call ended."
+				: readOnly
+					? "Remote control of the Lead ended, so the call ended."
+					: "Lost the connection to the Lead, so the call ended.",
+		);
 	}
-	target = { box, lead, name };
+	const usable = readOnly || unreachable ? null : lead;
+	target = { box, lead: usable, name };
 	if (leadCall.state === "off") {
-		linked = { box, lead };
+		linked = { box, lead: usable, session };
 		return;
 	}
-	if (lead && lead !== linked.lead) {
-		linked = { box, lead };
+	if (usable && (usable !== linked.lead || (session && session !== linked.session))) {
+		linked = { box, lead: usable, session };
 		leadCall.relink();
 	}
 }

@@ -22,6 +22,7 @@ import type {
 	CredentialsResult,
 	DiffResultDTO,
 	DirListingDTO,
+	FileDelivery,
 	GithubAccessDTO,
 	GithubIssueDTO,
 	GithubIssuesDTO,
@@ -148,7 +149,8 @@ export function leadClient(rpc: RpcClient): LeadClient {
 		answer: async (input) => void (await call(LEAD_CH.answer, input)),
 		permission: async (id, answer) => void (await call(LEAD_CH.permission, id, answer)),
 		setAuto: async (on) => void (await call(LEAD_CH.setAuto, on)),
-		callActive: async (on) => void (await call(LEAD_CH.callActive, on)),
+		callActive: async (on, lease) =>
+			void (await call(LEAD_CH.callActive, on, ...(lease ? [lease] : []))),
 		callStart: (sdp, input) =>
 			call(LEAD_CH.callStart, sdp, input) as Promise<{ sdp: string; sessionId: string }>,
 		callJudge: (pieces, context, opts) =>
@@ -173,6 +175,7 @@ export interface NativeClientApi {
 	pickFiles(): Promise<string[]>;
 	attachImages(terminalId: string, paths: string[] | null): Promise<AttachDelivery>;
 	attachClipboardImage(terminalId: string): Promise<AttachDelivery>;
+	deliverFiles(terminalId: string, paths: string[]): Promise<FileDelivery>;
 	// Multi-window is a host-OS concern (an engine can't open the client's windows),
 	// so the window surface is client-native too. A single-window client stubs these.
 	openProject(projectId: string): Promise<void>;
@@ -320,6 +323,7 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			pickFiles: native.pickFiles,
 			attachImages: native.attachImages,
 			attachClipboardImage: native.attachClipboardImage,
+			deliverFiles: native.deliverFiles,
 			writeImageBytes: (base64, ext) => call<string>(CH.utilWriteImageBytes, [base64, ext]),
 		},
 	};

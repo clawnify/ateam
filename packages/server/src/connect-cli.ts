@@ -50,6 +50,7 @@ const headlessNative: NativeClientApi = {
 	pickFiles: async () => [],
 	attachImages: async () => ({ mode: "none" as const }),
 	attachClipboardImage: async () => ({ mode: "none" as const }),
+	deliverFiles: async (_terminalId, paths) => ({ paths }),
 	openProject: async () => {},
 	boundProjectId: () => null,
 };

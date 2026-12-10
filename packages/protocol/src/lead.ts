@@ -337,7 +337,7 @@ export interface LeadClient {
 	setAuto(on: boolean): Promise<void>;
 	/** On a voice call with the box's Lead (true, repeated while it lasts) or
 	 *  not. A box before v32 rejects it: gate on boxSupports("leadCall"). */
-	callActive(on: boolean): Promise<void>;
+	callActive(on: boolean, lease?: string): Promise<void>;
 	/** The box opens a call's voice session with OpenAI from its own key, the
 	 *  box judges what the call heard, and words a task's reply in one line.
 	 *  A box before v33 rejects them: gate on boxSupports("leadCallSession"). */
@@ -418,11 +418,11 @@ export interface AteamLead {
 	setFallback(box: string | null): Promise<LeadHome>;
 	mainHistory(
 		pairId: string,
-		request: { op: "snapshot"; count: number },
+		request: { op: "snapshot"; count: number; live?: boolean },
 	): Promise<{ snapshot: LeadSnapshot }>;
 	mainHistory(
 		pairId: string,
-		request: { op: "older"; before: string; count: number },
+		request: { op: "older"; before: string; count: number; live?: boolean },
 	): Promise<{ items: LeadItem[]; more: boolean }>;
 	control(pairId: string, target: "main" | "fallback"): Promise<void>;
 	onHome(cb: (home: LeadHome) => void): () => void;
@@ -439,7 +439,7 @@ export interface AteamLead {
 	/** The user is on a call with the calling window's chat (true, repeated
 	 *  while it lasts) or hung up (false). Throws when that chat lives on a box
 	 *  too old to hold its Lead's messages for a tap. */
-	callActive(on: boolean): Promise<void>;
+	callActive(on: boolean, lease?: string): Promise<void>;
 	/** One short spoken line for a task's reply (`task` its name): what it did or
 	 *  found, and "It needs you." only when it asks the user something. */
 	callNudge(task: string, reply: string): Promise<string>;

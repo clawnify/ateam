@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, readFileSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import {
 	type AttachDelivery,
 	CH,
@@ -11,7 +11,7 @@ import {
 import { endpointUrl } from "@ateam/server";
 import { clipboard, dialog, ipcMain, nativeImage } from "electron";
 import type { Router } from "./backend";
-import { deliverFiles } from "./deliver-files";
+import { deliverFiles, MAX_BOX_FILE_BYTES } from "./deliver-files";
 
 /**
  * Load an image file and put it on the clipboard as a real bitmap, so a
@@ -201,9 +201,9 @@ export function registerIpc(router: Router, native: NativeHandlers): void {
 	// aggregate knows which engine owns each terminal, so this is where the local
 	// clipboard trick and the remote byte-push fork:
 	//   - agent on a box → the Mac's clipboard and files are invisible to it, so
-	//     ship each file's bytes over the engine RPC (util:writeImageBytes writes
-	//     a temp file box-side) and return those paths for the renderer to TYPE —
-	//     the same flow the iOS app proved against remote boxes.
+	//     ship each file's bytes over the engine RPC (deliverFiles: the size cap,
+	//     then util:writeImageBytes writes a temp file box-side) and return those
+	//     paths for the renderer to TYPE — the same flow the iOS app proved.
 	//   - local agent, one image → stage a real bitmap on the clipboard for a
 	//     following Ctrl+V (pixels, not a path or a Finder file-icon).
 	//   - local agent, several images (or an undecodable one) → the clipboard
@@ -211,18 +211,8 @@ export function registerIpc(router: Router, native: NativeHandlers): void {
 	async function deliverImages(terminalId: string, paths: string[]): Promise<AttachDelivery> {
 		if (paths.length === 0) return { mode: "none" };
 		if (router.ownerKind(terminalId) === "remote") {
-			const remote: string[] = [];
-			for (const p of paths) {
-				try {
-					const base64 = readFileSync(p).toString("base64");
-					const ext = extname(p).slice(1);
-					const method = CH.utilWriteImageBytes;
-					remote.push((await router.handleFor(terminalId, method, [base64, ext])) as string);
-				} catch {
-					/* unreadable file or dropped wire — attach the ones that made it */
-				}
-			}
-			return remote.length ? { mode: "paths", paths: remote } : { mode: "none" };
+			const sent = await deliverFiles(router, terminalId, paths);
+			return "error" in sent ? { mode: "error", error: sent.error } : { mode: "paths", ...sent };
 		}
 		const [only] = paths;
 		if (paths.length === 1 && only && stageImageOnClipboard(only)) return { mode: "ctrlv" };
@@ -263,10 +253,24 @@ export function registerIpc(router: Router, native: NativeHandlers): void {
 			return { mode: "ctrlv" } satisfies AttachDelivery;
 		const img = clipboard.readImage();
 		if (img.isEmpty()) return { mode: "none" } satisfies AttachDelivery;
-		const base64 = img.toPNG().toString("base64");
+		const png = img.toPNG();
+		// The same cap as a file sent to a box (deliver-files.ts).
+		if (png.length > MAX_BOX_FILE_BYTES)
+			return {
+				mode: "error",
+				error: `The copied image is ${Math.ceil(png.length / 1024 / 1024)} MB as a PNG, and an image sent to a box can be at most ${MAX_BOX_FILE_BYTES / 1024 / 1024} MB.`,
+			} satisfies AttachDelivery;
+		const base64 = png.toString("base64");
 		const path = await router.handleFor(terminalId, CH.utilWriteImageBytes, [base64, "png"]);
 		return { mode: "paths", paths: [path as string] } satisfies AttachDelivery;
 	});
+
+	// Any files dropped, pasted or picked into a terminal: a box can't open this
+	// Mac's paths, so they are copied there first (deliver-files.ts). A local
+	// agent gets its paths back unchanged.
+	ipcMain.handle(CH.utilDeliverFiles, (_e, terminalId: string, paths: string[]) =>
+		deliverFiles(router, terminalId, paths),
+	);
 
 	// Hand a task's worktree to the user's own editor. Client-native on purpose: the
 	// editor is a desktop app on THIS Mac, so this never routes to the engine. For a

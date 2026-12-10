@@ -6,7 +6,7 @@
 // was told it has.
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
-import { CH } from "@ateam/protocol";
+import { CH, type FileDelivery } from "@ateam/protocol";
 import type { Router } from "./backend";
 
 /** The most one file may weigh on its way to a box. The engine connection
@@ -19,7 +19,7 @@ export const MAX_BOX_FILE_BYTES = 10 * 1024 * 1024;
 
 export type FileRoute = Pick<Router, "handleFor" | "ownerKind">;
 
-export type Delivery = { paths: string[] } | { error: string };
+export type Delivery = FileDelivery;
 
 // Rounded up, so a file just over the cap never reads as the cap itself.
 const mb = (bytes: number) => `${Math.ceil((bytes / 1024 / 1024) * 10) / 10} MB`;
