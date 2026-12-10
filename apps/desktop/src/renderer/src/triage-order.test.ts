@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import type { TaskDTO, TriageBucket } from "@ateam/protocol";
-import { byWhatsNext, nextRank, relativeAge, waitingLabel, waitState } from "./triage-order";
+import {
+	byWhatsNext,
+	nextRank,
+	nextWaitDue,
+	relativeAge,
+	waitingLabel,
+	waitingTitle,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";
 
 const NOW = 1_700_000_000_000;
 
@@ -129,4 +138,46 @@ test("waitState and the card's line follow the date", () => {
 	expect(waitingLabel(late, NOW)).toBe("check on Twilio · due 2d ago");
 	expect(waitState({ waitingUntil: null }, NOW)).toBe("none");
 	expect(waitingLabel({ waitingReason: null, waitingUntil: null }, NOW)).toBeNull();
+});
+
+test("a wait the engine already fired is due even if this clock has not reached it", () => {
+	expect(waitState({ waitingUntil: NOW + 5_000, waitingFiredAt: NOW + 5_000 }, NOW)).toBe("due");
+	expect(waitState({ waitingUntil: NOW + 5_000, waitingFiredAt: null }, NOW)).toBe("live");
+});
+
+test("the hover names the date as well as how far off it is", () => {
+	const until = new Date(2026, 11, 10, 9, 0).getTime();
+	const title = waitingTitle(
+		{ waitingReason: "pass rate", waitingUntil: until },
+		until - 13 * 3_600_000,
+	);
+	expect(title?.startsWith("Waiting for pass rate · 13h (")).toBe(true);
+	expect(title).toContain("10");
+	expect(title).toMatch(/09[:.]00|9[:.]00/);
+	expect(waitingTitle({ waitingReason: null, waitingUntil: null }, NOW)).toBeNull();
+});
+
+test("the next due moment is the soonest wait still ahead, ignoring fired and past ones", () => {
+	const ahead = (ms: number) => ({ waitingUntil: NOW + ms, waitingFiredAt: null });
+	expect(
+		nextWaitDue(
+			[
+				ahead(3_600_000),
+				ahead(60_000),
+				{ waitingUntil: NOW + 30_000, waitingFiredAt: NOW },
+				ahead(-60_000),
+				{ waitingUntil: null },
+			],
+			NOW,
+		),
+	).toBe(NOW + 60_000);
+	expect(nextWaitDue([ahead(-1), { waitingUntil: null }], NOW)).toBeNull();
+});
+
+test("the recheck lands just past the due moment, never in the past, at most a day out", () => {
+	expect(waitRecheckDelay(NOW + 60_000, NOW, NOW)).toBe(60_050);
+	// A tick that ran late (the Mac slept) counts from now, not from the tick.
+	expect(waitRecheckDelay(NOW + 60_000, NOW - 3_600_000, NOW)).toBe(60_050);
+	expect(waitRecheckDelay(NOW - 5_000, NOW, NOW)).toBe(50);
+	expect(waitRecheckDelay(NOW + 30 * 86_400_000, NOW, NOW)).toBe(86_400_000);
 });

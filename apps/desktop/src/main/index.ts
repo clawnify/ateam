@@ -3,12 +3,22 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CH, type TaskDTO } from "@ateam/protocol";
 import { BoxLinks, createEngine, type Engine, readSettings } from "@ateam/server";
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor } from "electron";
+import {
+	app,
+	BrowserWindow,
+	dialog,
+	ipcMain,
+	Menu,
+	Notification,
+	powerMonitor,
+	shell,
+} from "electron";
 import { autoUpdater } from "electron-updater";
 import { HOST_CH } from "../shared/host";
 import { windowBackground } from "../shared/theme";
 import { APP_NAME } from "./app-name";
 import { startCrossBox } from "./cross-box";
+import { openLinksExternally } from "./external-links";
 import { createHost, macLabel, registerHostIpc } from "./host";
 import { registerIpc } from "./ipc";
 import { type Lead, startLead } from "./lead";
@@ -219,6 +229,15 @@ function createWindow(projectId?: string): BrowserWindow {
 	});
 	windowProject.set(win, projectId ?? null);
 	guardPageFrames(win.webContents);
+	openLinksExternally(win.webContents, (url) =>
+		shell
+			.openExternal(url)
+			// Scheme and host only, never the error: a link (and the error naming it) can carry a token.
+			.catch(() => {
+				const link = new URL(url);
+				console.warn("[links] could not open a link:", link.protocol, link.host);
+			}),
+	);
 
 	// Pin the project by stamping the renderer URL; the preload reads it back via
 	// window.boundProjectId(). A hash keeps loadFile working (no querystring file).

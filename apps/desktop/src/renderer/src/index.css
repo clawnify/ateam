@@ -627,6 +627,14 @@ input {
 	margin-left: 7px;
 	color: var(--text-dim);
 }
+/* A wait on the row: grey while it waits (the row's dim icons), amber once it
+   is due, the colour of the Needs You pill it is filed under. */
+.row-wait {
+	display: inline-flex;
+}
+.row-wait.due {
+	color: var(--amber);
+}
 .row-commits {
 	color: var(--green);
 }
