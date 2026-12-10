@@ -9,8 +9,8 @@
 // doesn't line up there, and at both ends while the strip moves. The fade is an
 // alpha mask, not a gradient drawn on top: the bar is Liquid Glass, whose color
 // no overlay can match.
-// A bar SPLIT_AT wide or more (an iPad) splits into two halves laid out like a
-// keyboard: esc and friends under the left thumb, arrows and paging under the right.
+// A bar with room for every key in two halves (an iPad) splits into them, laid out
+// like a keyboard: esc and friends under the left thumb, arrows and paging under the right.
 // PgUp/PgDn drive the TUI's OWN scroll (Claude Code scrolls its conversation on
 // PageUp/PageDown in every mode) — the reliable way to scroll a full-screen agent,
 // vs the emulator scrollback (empty on an alt-screen).
@@ -52,8 +52,12 @@ const TICK_SPACING = 30;
 /** How wide a key fades out at an end of the strip. */
 const FADE = 20;
 
-/** A bar at least this wide (an iPad, not one in a narrow Split View) splits into two halves. */
-const SPLIT_AT = 700;
+/** The tray's padding at either side, and the bar's inside its glass. */
+const TRAY_PAD = 10;
+const ROW_PAD = 6;
+
+/** The least space between the two halves of a split bar. */
+const SPLIT_MIDDLE = 24;
 
 /** Dev clients built before the mask module have no RNCMaskedView: they keep the hard cut. */
 const CAN_FADE = UIManager.hasViewManagerConfig("RNCMaskedView");
@@ -67,7 +71,7 @@ type Stops = { gap: number; stops: number[]; flushRight: boolean[] };
 
 /** Stops, plus the frame they were planned in: the scroll view's width and the room at either end
  *  of it kept for a pinned button and its GAP (0 where the buttons sit outside the scroll view). */
-type Plan = Stops & { view: number; padL: number; padR: number };
+type Plan = Stops & { view: number; padL: number; padR: number; splitAt: number };
 
 /** One gap for all the keys: whole keys fill the strip's opening view, as near GAP as the widths
  *  allow and never below GAP_MIN. GAP when every key fits anyway. */
@@ -109,6 +113,7 @@ function samePlan(a: Plan, b: Plan): boolean {
 		Math.abs(a.view - b.view) < 0.5 &&
 		Math.abs(a.padL - b.padL) < 0.5 &&
 		Math.abs(a.padR - b.padR) < 0.5 &&
+		Math.abs(a.splitAt - b.splitAt) < 0.5 &&
 		a.stops.length === b.stops.length &&
 		a.stops.every((v, i) => Math.abs(v - b.stops[i]) < 0.5) &&
 		a.flushRight.every((v, i) => v === b.flushRight[i])
@@ -223,11 +228,13 @@ export function KeyBar({
 	disabled?: boolean;
 	/** Only keys marked `focus` (like `/`) open a closed keyboard; control/nav keys leave it as-is. */
 	onKey: (bytes: string, focus?: boolean) => void;
-	/** One button held at the left end (home), outside the scrolling keys. */
+	/** One button held at the left end (home), outside the scrolling keys. With the mask it is
+	 *  mounted twice (a touchable copy in the strip, a visible one over it), so keep it stateless. */
 	pinnedStart?: ReactNode;
 	/** One button scrolling in front of the terminal keys (attach). */
 	leading?: ReactNode;
-	/** One button held at the right end (keyboard), outside the scrolling keys. */
+	/** One button held at the right end (keyboard), outside the scrolling keys. Mounted twice like
+	 *  `pinnedStart`. */
 	pinnedEnd?: ReactNode;
 }) {
 	const [trayHeight, setTrayHeight] = useState(keyboardUp ? TRAY_COMPACT_GUESS : TRAY_REST_GUESS);
@@ -245,6 +252,7 @@ export function KeyBar({
 		flushRight: [],
 		view: 0,
 		...pads(),
+		splitAt: Number.POSITIVE_INFINITY,
 	}));
 	const keyWidths = useRef(new Map<string, number>());
 	const viewWidth = useRef(0);
@@ -255,7 +263,7 @@ export function KeyBar({
 	const lastTickAt = useRef(0);
 	const tickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const scrollAnim = useRef(new Animated.Value(0)).current;
-	const split = trayWidth >= SPLIT_AT;
+	const split = trayWidth >= plan.splitAt;
 
 	const ids = [...(leading ? ["leading"] : []), ...TERMINAL_KEYS.map((k) => k.label)];
 	// Solid cover over each end's fade: whole where that end lines up at a stop, gone while the keys move.
@@ -288,14 +296,24 @@ export function KeyBar({
 		if (ids.some((id) => !keyWidths.current.has(id))) return;
 		const { padL, padR } = pads();
 		const view = viewWidth.current;
+		if (view - padL - padR <= 0) return;
+		const widths = ids.map((id) => keyWidths.current.get(id) as number);
+		// Split when every key fits in two halves with SPLIT_MIDDLE between them, measured from this
+		// bar's own keys (text size included).
+		const pins = [pinnedStart && pinWidths.current.start, pinnedEnd && pinWidths.current.end];
+		const items = widths.length + pins.filter(Boolean).length;
+		const splitAt =
+			2 * TRAY_PAD +
+			4 * ROW_PAD +
+			[...widths, ...pins].reduce<number>((a, w) => a + (w || 0), 0) +
+			(items - 2) * GAP +
+			SPLIT_MIDDLE;
 		const next: Plan = {
-			...planFor(
-				ids.map((id) => keyWidths.current.get(id) as number),
-				view - padL - padR,
-			),
+			...planFor(widths, view - padL - padR),
 			view,
 			padL,
 			padR,
+			splitAt,
 		};
 		if (samePlan(planRef.current, next)) return;
 		planRef.current = next;
@@ -344,6 +362,9 @@ export function KeyBar({
 		},
 		[],
 	);
+	// A pinned button or the leading one can come or go without any measured view changing size.
+	// replan is a no-op when nothing changed.
+	useEffect(() => replan());
 
 	const keyButton = (k: TerminalKey, onLayout?: (e: LayoutChangeEvent) => void) => (
 		<Pressable
@@ -432,9 +453,9 @@ export function KeyBar({
 		</View>
 	) : (
 		<View style={styles.row}>
-			{pinnedStart}
+			{pinnedStart ? <View onLayout={measurePin("start")}>{pinnedStart}</View> : null}
 			{strip}
-			{pinnedEnd}
+			{pinnedEnd ? <View onLayout={measurePin("end")}>{pinnedEnd}</View> : null}
 		</View>
 	);
 
@@ -518,7 +539,7 @@ const styles = StyleSheet.create({
 		overflow: "visible",
 		zIndex: 5,
 		backgroundColor: "#000",
-		paddingHorizontal: 10,
+		paddingHorizontal: TRAY_PAD,
 		paddingTop: 8,
 		paddingBottom: 28,
 	},
@@ -558,14 +579,14 @@ const styles = StyleSheet.create({
 		flexDirection: "row",
 		alignItems: "center",
 		gap: GAP,
-		paddingHorizontal: 6,
+		paddingHorizontal: ROW_PAD,
 	},
 	// The single bar with the mask: the strip spans it, the pinned buttons drawn over its ends.
-	rowFull: { flexDirection: "row", paddingHorizontal: 6 },
+	rowFull: { flexDirection: "row", paddingHorizontal: ROW_PAD },
 	pinnedOver: {
 		...StyleSheet.absoluteFillObject,
-		left: 6,
-		right: 6,
+		left: ROW_PAD,
+		right: ROW_PAD,
 		flexDirection: "row",
 		alignItems: "center",
 	},

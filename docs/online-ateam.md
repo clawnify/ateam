@@ -568,8 +568,9 @@ key at the right, while the keys between them scroll, tick as each one passes, a
 to rest with a key beside the back key. The gap between the keys is set for the phone's
 width so the first view shows whole keys from the back key to the keyboard key, and the
 last stop lines up with the keyboard key too. A key cut off at either end fades out, and
-a swipe that starts on the back or keyboard key scrolls the keys as well. On an iPad (a
-bar 700 points wide or more) the bar splits in two like a keyboard: the back key, esc,
+a swipe that starts on the back or keyboard key scrolls the keys as well. On an iPad, once
+the bar has room for every key in two halves (about 820 points at the standard text
+size), it splits in two like a keyboard: the back key, esc,
 ⏎, /, ^C and ⇧tab on the left, the arrows, PgUp, PgDn and the keyboard key on the right.
 
 The speech bubble at the navbar's right corner opens the **Lead**, the chat that reads
