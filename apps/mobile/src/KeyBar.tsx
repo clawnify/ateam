@@ -84,9 +84,10 @@ function fittingGap(widths: number[], room: number, edges: number): number {
 	if (room <= 0 || span(n) + gaps(n) * GAP <= room) return GAP;
 	let k = 1;
 	while (k < n && span(k + 1) + gaps(k + 1) * GAP_MIN <= room) k++;
-	if (gaps(k) < 1) return GAP;
+	// One key in view (very large text): stretching the gaps around it would look broken, so keep GAP.
+	if (k < 2) return GAP;
 	const gapFor = (m: number) => (room - span(m)) / gaps(m);
-	return k > 1 && gaps(k - 1) >= 1 && Math.abs(gapFor(k - 1) - GAP) < Math.abs(gapFor(k) - GAP)
+	return k > 2 && Math.abs(gapFor(k - 1) - GAP) < Math.abs(gapFor(k) - GAP)
 		? gapFor(k - 1)
 		: gapFor(k);
 }
@@ -609,7 +610,7 @@ const styles = StyleSheet.create({
 	// The two halves of a split bar, each as tall as the single bar.
 	split: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
 	half: { paddingVertical: 6 },
-	// Keys fade out (or, without the mask module, clip) at the strip's edges, a GAP short of the pinned buttons.
+	// Keys fade out (or, without the mask module, clip) at the strip's edges, a gap short of the pinned buttons.
 	keyBar: { flex: 1 },
 	mask: { flex: 1, flexDirection: "row" },
 	maskBody: { flex: 1 },
