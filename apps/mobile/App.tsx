@@ -3592,7 +3592,8 @@ export default function App() {
 	// From a task's own screen: straight to the box that runs the task, as the
 	// desktop's task panel does, and through the Lead only when the phone holds
 	// no connection of its own to that box. The snackbar's sheet stands in for
-	// the Lead's tray, so it answers through the Lead like the tray does.
+	// the Lead's tray, so it answers through the Lead like the tray does, and
+	// directly only once the Lead's connection is gone.
 	const answerQuestion = useCallback(
 		async (input: QuestionAnswer) => {
 			const owner = fleet.ownerOf(input.taskId);
@@ -4092,8 +4093,9 @@ export default function App() {
 						if (startedTask)
 							setOpenTask(tasks.find((t) => t.id === startedTask.task.id) ?? startedTask.task);
 						else if (leadSent) setLeadOpen(true);
-						// A new question opens in the sheet, over whatever is on screen.
-						else if (asked) setAskingOpen(true);
+						// A new question opens in the sheet, over whatever is on screen,
+						// unless it was answered somewhere else in the meantime.
+						else if (asked && asking.length) setAskingOpen(true);
 						setStartedTask(null);
 						setLeadSent(false);
 						setAsked(null);
@@ -4427,7 +4429,7 @@ export default function App() {
 					tasks={asking}
 					onClose={closeAsking}
 					onOpenTask={setOpenTask}
-					onAnswer={answerTaskQuestion}
+					onAnswer={leadClient ? answerTaskQuestion : answerQuestion}
 				/>
 				<PreviewModal
 					ssh={Boolean(boxByKey(previewKey ?? runOnKey ?? link.liveKeys()[0] ?? "")?.ssh)}
