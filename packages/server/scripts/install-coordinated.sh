@@ -520,17 +520,33 @@ step "[5/7] stop the daemon still running the old dist"
 # supervisor starts the new payload after activation; verification is connect-only.
 # A Sprite's keeper itself is deliberately left alone.
 OLD_PID="$(daemon_pid)"
+# Every daemon running now. Waited on by pid, not by DAEMON_PAT: systemd can start
+# a new engine 2s after the kill (see below), and that one must not read as the
+# old daemon refusing to stop. It parks at the startup gate held above.
+OLD_PIDS="$(pgrep -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true)"
+# Still matching the pattern, so a zombie (its cmdline is empty) or a reused pid
+# does not count as alive.
+old_alive() {
+	local now
+	now="$(pgrep -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true)"
+	for p in $OLD_PIDS; do
+		if printf '%s\n' "$now" | grep -qx "$p"; then return 0; fi
+	done
+	return 1
+}
 if [ -n "$OLD_PID" ]; then
 	pkill -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true
     for _ in $(seq 1 100); do
-        [ -z "$(daemon_pid)" ] && break
+        old_alive || break
         sleep 0.1
     done
-    [ -z "$(daemon_pid)" ] || die "old daemon did not stop; installation was not activated"
+    ! old_alive || die "old daemon did not stop; installation was not activated"
 	info "stopped the old daemon (pid $OLD_PID); its agents keep running"
-	# Under systemd this does NOT come back on its own: SIGTERM is one of the signals
-	# systemd counts as a clean exit, so `Restart=on-failure` leaves the unit stopped
-	# until the service step below restarts it. If activation is interrupted, the
+	# Under systemd a unit this installer wrote restarts it 2s later
+	# (RestartForceExitStatus, see the service step); that engine waits at the
+	# startup gate held above, so it never runs a half-copied payload. A unit from an
+	# older installer leaves it stopped. Either way the service step below restarts
+	# it. If activation is interrupted, the
 	# durable state refuses startup until a retry completes the installation.
 else
 	info "no daemon was running"
@@ -775,6 +791,13 @@ elif [ "$WANT_SERVICE" = 1 ]; then
 		# StartLimitIntervalSec=0 above would never brake. An OOM kill is a SIGKILL,
 		# which counts as a failure, so self-healing is unaffected.
 		echo 'Restart=on-failure'
+		# systemd counts a death by SIGHUP, SIGINT, SIGTERM or SIGPIPE as a clean exit,
+		# so on-failure alone left the engine down whenever something on the box sent
+		# it one. Agents do: they free a port for their own dev server by killing
+		# whatever listens on it, and 8787 (the phone's port) is also wrangler dev's
+		# default. This restarts those deaths too. `systemctl stop` and `restart` are
+		# not affected, and the exit 0 of a daemon that bows out still is not restarted.
+		echo 'RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE'
 		echo 'RestartSec=2'
 		if [ -n "$WS_ADDR" ]; then echo "Environment=ATEAM_WS_ADDR=$WS_ADDR"; fi
 		echo ''
