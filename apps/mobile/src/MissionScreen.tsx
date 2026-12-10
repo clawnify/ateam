@@ -609,7 +609,7 @@ export function MissionScreen({
 						)}
 					</Pressable>
 				}
-				trailing={
+				pinnedEnd={
 					<Pressable
 						style={[
 							keyStyles.key,
