@@ -202,7 +202,12 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // answers the read "Unknown method", stores the key without writing it and
 // ignores the option, so a move to or from one leaves the notes behind and, from
 // one, its task in the sidebar; the dialog says so (FEATURE_MIN_VERSION.loopMoves).
-export const PROTOCOL_VERSION = 43;
+// v44: system:hello takes an optional `timeZone` (IANA) from the user's own app,
+// which the engine keeps, so a reminder an agent sets on a box for "tomorrow" or
+// "15:00" is the user's morning or afternoon, not UTC's. An older engine ignores
+// it and reads such times by its own clock, as before; an older app sends none.
+// No gate.
+export const PROTOCOL_VERSION = 44;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent

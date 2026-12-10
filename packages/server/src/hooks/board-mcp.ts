@@ -11,6 +11,7 @@
  * message here. Testable with a fake `BoardHandlers`; no HTTP, no I/O.
  */
 import { AGENTS, getAgent } from "@ateam/agents";
+import { wallTimeIn } from "../wall-time";
 
 /**
  * Request/response handlers for the board tools, injected by the main process
@@ -43,6 +44,9 @@ export interface BoardHandlers {
 		until: number;
 		callerTerminalId?: string;
 	}): Promise<{ ok: boolean; reason: string }>;
+	/** The user's IANA time zone, as their apps last reported it to this engine;
+	 *  undefined until one has, and then `until` is read by the engine's clock. */
+	userTimeZone?(): string | undefined;
 	/** Every task outside merged, for a sender to pick from; with `search`, the
 	 *  newest matching tasks of any column, merged ones too (peer-messages.ts). */
 	listPeers(callerTerminalId?: string, search?: string): Promise<unknown>;
@@ -197,7 +201,7 @@ const TOOLS = [
 				until: {
 					type: "string",
 					description:
-						"When to remind, ISO 8601. Give a time with its offset when the moment matters (e.g. '2026-10-26T21:00:00Z'); a bare date ('2026-09-09') means 09:00 the user's time. Use the outer bound the other party gave, plus a margin for a job to finish.",
+						"When to remind, ISO 8601. Give a time with its offset when the moment is fixed elsewhere (e.g. '2026-10-26T21:00:00Z' for a run at 21:00 UTC); a time without one ('2026-09-09T15:00') is the user's local time, and a bare date ('2026-09-09') means 09:00 the user's time. Use the outer bound the other party gave, plus a margin for a job to finish.",
 				},
 			},
 			required: ["reason", "until"],
@@ -541,7 +545,7 @@ async function callBoardTool(
 		const reason = String(args.reason ?? "");
 		const untilText = String(args.until ?? "");
 		if (!reason || !untilText) return { text: "reason and until are required", isError: true };
-		const until = parseUntil(untilText);
+		const until = parseUntil(untilText, board.userTimeZone?.());
 		if (until == null) {
 			return { text: `until is not an ISO 8601 date: ${untilText}`, isError: true };
 		}
@@ -666,17 +670,25 @@ async function callBoardTool(
 }
 
 /**
- * ISO 8601 → epoch ms, or null. A bare date ("2026-09-09") is read as 09:00
- * LOCAL time rather than UTC midnight: "check back on the 9th" means that
- * morning, not the small hours of the night before in every timezone west of
- * Greenwich.
+ * ISO 8601 → epoch ms, or null. A date or time without an offset is the user's
+ * wall clock, in `timeZone` (their apps report it; a box keeps UTC), or the
+ * engine's own zone before any app has. A bare date ("2026-09-09") is 09:00
+ * there rather than UTC midnight: "check back on the 9th" means that morning,
+ * not the small hours of the night before in every timezone west of Greenwich.
  */
-export function parseUntil(text: string): number | null {
+export function parseUntil(text: string, timeZone?: string): number | null {
 	const t = text.trim();
-	const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
-	if (dateOnly) {
-		const [, y, m, d] = dateOnly;
-		const ms = new Date(Number(y), Number(m) - 1, Number(d), 9, 0, 0, 0).getTime();
+	const wall = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?$/.exec(t);
+	if (wall) {
+		const part = (i: number, unset = 0) => (wall[i] === undefined ? unset : Number(wall[i]));
+		const [y, mo, d, h, mi, s] = [part(1), part(2), part(3), part(4, 9), part(5), part(6)];
+		// 24:00 is the end of the day (ISO 8601), so the next day's midnight.
+		const hourOk = h < 24 || (h === 24 && mi === 0 && s === 0);
+		const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+		if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth || !hourOk || mi > 59 || s > 59) return null;
+		const ms = timeZone
+			? wallTimeIn(timeZone, y, mo - 1, d, h, mi, s)
+			: new Date(y, mo - 1, d, h, mi, s).getTime();
 		return Number.isFinite(ms) ? ms : null;
 	}
 	const ms = Date.parse(t);

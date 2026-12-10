@@ -388,7 +388,9 @@ export function serveRpc(
 	};
 	const call = async (method: string, args: unknown[]): Promise<unknown> => {
 		if (method === CH.systemHello) {
-			const hello = args[0] as { token?: unknown; link?: unknown } | undefined;
+			const hello = args[0] as
+				| { token?: unknown; link?: unknown; timeZone?: unknown }
+				| undefined;
 			if (hello?.link === true) narrow();
 			const token = hello?.token;
 			if (guard && opts.trusted && token !== undefined) {
@@ -407,9 +409,14 @@ export function serveRpc(
 				if (d) admit(d.id);
 				else if (!admitted) failed();
 			}
-			const { installationId, ...info } = (await dispatcher.handle(method, [], {
-				client,
-			})) as SystemInfo;
+			// The user's zone, from their own app: not from a connection the lock has
+			// not let in, nor from another box, whose clock is not theirs.
+			const timeZone = admitted && !link ? hello?.timeZone : undefined;
+			const { installationId, ...info } = (await dispatcher.handle(
+				method,
+				timeZone === undefined ? [] : [{ timeZone }],
+				{ client },
+			)) as SystemInfo;
 			return {
 				...info,
 				...(supportsLeadRole ? { supportsLeadRole: true } : {}),

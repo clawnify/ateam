@@ -69,6 +69,19 @@ function makeEngine(db: AteamDb, agentPresence: BinaryPresence = "present") {
 }
 
 describe("createDispatcher", () => {
+	it("keeps the time zone an app says hello with, and ignores one it can't read", async () => {
+		const db = createTestDb();
+		const d = createDispatcher(makeEngine(db).engine);
+		expect(repo.getSettings(db).userTimeZone).toBeNull();
+		await d.handle(CH.systemHello, [{ timeZone: "Europe/Amsterdam" }]);
+		expect(repo.getSettings(db).userTimeZone).toBe("Europe/Amsterdam");
+		// A hello without one (a ping, an older app, another box) leaves it be.
+		await d.handle(CH.systemHello, []);
+		await d.handle(CH.systemHello, [{ timeZone: "Mars/Olympus" }]);
+		await d.handle(CH.systemHello, [{ timeZone: 42 }]);
+		expect(repo.getSettings(db).userTimeZone).toBe("Europe/Amsterdam");
+	});
+
 	it("exposes engine methods but not the client-native ones", () => {
 		const { engine } = makeEngine(createTestDb());
 		const d = createDispatcher(engine);
