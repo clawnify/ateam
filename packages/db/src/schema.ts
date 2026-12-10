@@ -378,6 +378,8 @@ export const settings = sqliteTable("settings", {
 	 * connected (system:hello). A box keeps UTC, so a reminder an agent sets for
 	 * "tomorrow" or "15:00" is read in this zone (board-mcp.ts parseUntil). Null
 	 * until an app has connected; the engine's own zone stands in until then.
+	 * One per engine, the last app to connect wins: a reminder belongs to the
+	 * task, not to a device, so a phone abroad and a Mac at home take turns.
 	 */
 	userTimeZone: text("user_time_zone"),
 });

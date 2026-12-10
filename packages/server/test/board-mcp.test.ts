@@ -353,6 +353,15 @@ describe("parseUntil", () => {
 		expect(parseUntil("2030-13-04", zone)).toBeNull();
 		expect(parseUntil("2030-03-04T25:00", zone)).toBeNull();
 		expect(parseUntil("2030-03-04T15:60", zone)).toBeNull();
+		// A day the month doesn't have is refused rather than rolled into the next.
+		expect(parseUntil("2030-02-29", zone)).toBeNull();
+		expect(parseUntil("2030-04-31T10:00", zone)).toBeNull();
+		expect(parseUntil("2028-02-29", zone)).toBe(Date.UTC(2028, 1, 29, 8));
+	});
+	it("reads 24:00 as the end of that day, as ISO 8601 has it", () => {
+		expect(parseUntil("2030-03-04T24:00", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 4, 23));
+		expect(parseUntil("2030-03-04T24:00")).toBe(new Date(2030, 2, 5, 0, 0).getTime());
+		expect(parseUntil("2030-03-04T24:01", "Europe/Amsterdam")).toBeNull();
 	});
 });
 

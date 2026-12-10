@@ -682,7 +682,10 @@ export function parseUntil(text: string, timeZone?: string): number | null {
 	if (wall) {
 		const part = (i: number, unset = 0) => (wall[i] === undefined ? unset : Number(wall[i]));
 		const [y, mo, d, h, mi, s] = [part(1), part(2), part(3), part(4, 9), part(5), part(6)];
-		if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+		// 24:00 is the end of the day (ISO 8601), so the next day's midnight.
+		const hourOk = h < 24 || (h === 24 && mi === 0 && s === 0);
+		const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+		if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth || !hourOk || mi > 59 || s > 59) return null;
 		const ms = timeZone
 			? wallTimeIn(timeZone, y, mo - 1, d, h, mi, s)
 			: new Date(y, mo - 1, d, h, mi, s).getTime();

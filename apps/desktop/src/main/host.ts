@@ -644,6 +644,12 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 				keepBoxToken(alias, grant.token);
 				// The hello said "needed": this connection is paired now.
 				info.pairing = { state: "paired", device: grant.device.id };
+				// Its first hello's time zone was dropped, unpaired (v44): say it again,
+				// now that the box takes it. Best effort; the next connect says it anyway.
+				const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+				await withTimeout(serverHandshake(rpc, grant.token, timeZone), CONNECT_TIMEOUT_MS).catch(
+					() => {},
+				);
 			} catch (err) {
 				client.close();
 				throw err;
