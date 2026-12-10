@@ -37,7 +37,7 @@ import { C } from "./theme";
 const BAR_RADIUS = 14;
 const TRAY_REST_GUESS = 82;
 const TRAY_COMPACT_GUESS = 60;
-/** Space between the scrolling keys and the buttons pinned at either end, and the gap between keys aims for it. */
+/** The gap the keys aim for; also the space beside pinned buttons that sit outside the scroll view (no mask). */
 const GAP = 7;
 
 /** The narrowest the gap between keys gets to make the opening view line up. */
@@ -70,27 +70,32 @@ const PIN_GUESS = 44;
 type Stops = { gap: number; stops: number[]; flushRight: boolean[] };
 
 /** Stops, plus the frame they were planned in: the scroll view's width and the room at either end
- *  of it kept for a pinned button and its GAP (0 where the buttons sit outside the scroll view). */
+ *  of it kept for a pinned button and the gap after it (0 where the buttons sit outside the scroll
+ *  view). */
 type Plan = Stops & { view: number; padL: number; padR: number; splitAt: number };
 
-/** One gap for all the keys: whole keys fill the strip's opening view, as near GAP as the widths
- *  allow and never below GAP_MIN. GAP when every key fits anyway. */
-function fittingGap(widths: number[], view: number): number {
+/** One gap for the whole opening view: between the keys, and between them and the `edges` pinned
+ *  buttons inside `room` (the width left once those buttons are taken out). Whole keys fill it, as
+ *  near GAP as the widths allow and never below GAP_MIN. GAP when every key fits anyway. */
+function fittingGap(widths: number[], room: number, edges: number): number {
 	const span = (k: number) => widths.slice(0, k).reduce((a, b) => a + b, 0);
+	const gaps = (k: number) => k - 1 + edges;
 	const n = widths.length;
-	if (view <= 0 || span(n) + (n - 1) * GAP <= view) return GAP;
+	if (room <= 0 || span(n) + gaps(n) * GAP <= room) return GAP;
 	let k = 1;
-	while (k < n && span(k + 1) + k * GAP_MIN <= view) k++;
-	if (k < 2) return GAP;
-	const gapFor = (m: number) => (view - span(m)) / (m - 1);
-	return k > 2 && Math.abs(gapFor(k - 1) - GAP) < Math.abs(gapFor(k) - GAP)
+	while (k < n && span(k + 1) + gaps(k + 1) * GAP_MIN <= room) k++;
+	if (gaps(k) < 1) return GAP;
+	const gapFor = (m: number) => (room - span(m)) / gaps(m);
+	return k > 1 && gaps(k - 1) >= 1 && Math.abs(gapFor(k - 1) - GAP) < Math.abs(gapFor(k) - GAP)
 		? gapFor(k - 1)
 		: gapFor(k);
 }
 
-/** Where the strip rests: each key flush at the left edge, plus the end. None when it all fits. */
-function planFor(widths: number[], view: number): Stops {
-	const gap = fittingGap(widths, view);
+/** Where the strip rests: each key flush at the left edge, plus the end. None when it all fits.
+ *  `room` and `edges` as for fittingGap; the strip itself is `room` less one gap per edge. */
+function planFor(widths: number[], room: number, edges: number): Stops {
+	const gap = fittingGap(widths, room, edges);
+	const view = room - edges * gap;
 	const xs: number[] = [];
 	let x = 0;
 	for (const w of widths) {
@@ -242,16 +247,21 @@ export function KeyBar({
 	// With the mask, the scroll view runs under the pinned buttons, so a drag that starts on one
 	// scrolls the keys too; the keys keep clear of the buttons by padding at either end.
 	const pinWidths = useRef({ start: PIN_GUESS, end: PIN_GUESS });
-	const pads = () => ({
-		padL: CAN_FADE && pinnedStart ? pinWidths.current.start + GAP : 0,
-		padR: CAN_FADE && pinnedEnd ? pinWidths.current.end + GAP : 0,
+	// The pinned buttons inside the scroll view (only with the mask) and their widths.
+	const held = () => ({
+		start: CAN_FADE && pinnedStart ? pinWidths.current.start : null,
+		end: CAN_FADE && pinnedEnd ? pinWidths.current.end : null,
 	});
+	const pads = (gap: number) => {
+		const { start, end } = held();
+		return { padL: start === null ? 0 : start + gap, padR: end === null ? 0 : end + gap };
+	};
 	const [plan, setPlan] = useState<Plan>(() => ({
 		gap: GAP,
 		stops: [],
 		flushRight: [],
 		view: 0,
-		...pads(),
+		...pads(GAP),
 		splitAt: Number.POSITIVE_INFINITY,
 	}));
 	const keyWidths = useRef(new Map<string, number>());
@@ -294,9 +304,10 @@ export function KeyBar({
 
 	const replan = () => {
 		if (ids.some((id) => !keyWidths.current.has(id))) return;
-		const { padL, padR } = pads();
 		const view = viewWidth.current;
-		if (view - padL - padR <= 0) return;
+		const { start, end } = held();
+		const room = view - (start ?? 0) - (end ?? 0);
+		if (room <= 0) return;
 		const widths = ids.map((id) => keyWidths.current.get(id) as number);
 		// Split when every key fits in two halves with SPLIT_MIDDLE between them, measured from this
 		// bar's own keys (text size included).
@@ -311,13 +322,8 @@ export function KeyBar({
 			[...widths, ...pins].reduce((a, w) => a + w, 0) +
 			(items - 2) * GAP +
 			SPLIT_MIDDLE;
-		const next: Plan = {
-			...planFor(widths, view - padL - padR),
-			view,
-			padL,
-			padR,
-			splitAt,
-		};
+		const stops = planFor(widths, room, (start === null ? 0 : 1) + (end === null ? 0 : 1));
+		const next: Plan = { ...stops, view, ...pads(stops.gap), splitAt };
 		if (samePlan(planRef.current, next)) return;
 		planRef.current = next;
 		// Re-anchor without a tick: only scrolling moves a key past the edge.
@@ -416,7 +422,7 @@ export function KeyBar({
 				<Animated.View
 					style={[
 						styles.held,
-						{ left: plan.view - plan.padR + GAP, transform: [{ translateX: scrollAnim }] },
+						{ left: plan.view - plan.padR + plan.gap, transform: [{ translateX: scrollAnim }] },
 					]}
 				>
 					{pinnedEnd}

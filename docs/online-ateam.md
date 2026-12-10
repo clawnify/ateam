@@ -565,9 +565,10 @@ at a set time is scheduled from the Mac, and the phone shows that schedule witho
 changing it; moving a loop to another machine is done from the Mac too). Opening a task keeps the
 navbar; the back key stays pinned at the left end of the shortcut bar and the keyboard
 key at the right, while the keys between them scroll, tick as each one passes, and come
-to rest with a key beside the back key. The gap between the keys is set for the phone's
-width so the first view shows whole keys from the back key to the keyboard key, and the
-last stop lines up with the keyboard key too. A key cut off at either end fades out, and
+to rest with a key beside the back key. One gap, set for the phone's width, runs between
+the keys and beside the back and keyboard keys, so the first view shows whole keys evenly
+spaced from the back key to the keyboard key; the last stop lines up with the keyboard key
+too. A key cut off at either end fades out, and
 a swipe that starts on the back or keyboard key scrolls the keys as well. On an iPad, once
 the bar has room for every key in two halves (about 820 points at the standard text
 size), it splits in two like a keyboard: the back key, esc,
