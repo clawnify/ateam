@@ -97,6 +97,7 @@ import {
 import { readSettings, settingsPath, updateSettings } from "./settings-file";
 import { linkSkill, listSkills } from "./skills";
 import { applySetWaiting, clearWaiting } from "./waits";
+import { isTimeZone } from "./wall-time";
 
 /**
  * The schedule fields of a loops:create/update, when given: an interval of at
@@ -787,7 +788,13 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// ---- system: connect-time handshake ----
 		// The client calls this first over a fresh transport and checks
 		// protocolVersion before trusting the rest of the surface (see serverHandshake).
-		[CH.systemHello]: async () => {
+		// An app passes the user's time zone (rpc.ts lets it through only from one
+		// admitted here, never from another box), kept for the reminders agents set.
+		[CH.systemHello]: async (hello?: { timeZone?: unknown }) => {
+			const timeZone = hello?.timeZone;
+			if (isTimeZone(timeZone) && timeZone !== repo.getSettings(db).userTimeZone) {
+				repo.updateSettings(db, { userTimeZone: timeZone });
+			}
 			await refreshPath();
 			const agents = await listAgents();
 			return {

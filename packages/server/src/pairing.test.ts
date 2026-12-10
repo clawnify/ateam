@@ -119,11 +119,11 @@ function fakeEngine() {
 	const emit = (event: string, payload: unknown) => {
 		for (const l of listeners.get(event) ?? []) l(payload);
 	};
-	const calls: { method: string; ctx?: { linkName?: string | null } }[] = [];
+	const calls: { method: string; args: unknown[]; ctx?: { linkName?: string | null } }[] = [];
 	const dispatcher = {
 		methods: [],
-		handle: async (method: string, _args: unknown[], ctx?: { linkName?: string | null }) => {
-			calls.push({ method, ctx });
+		handle: async (method: string, args: unknown[], ctx?: { linkName?: string | null }) => {
+			calls.push({ method, args, ctx });
 			return method === CH.systemHello ? { protocolVersion: 29, agents: [] } : `did ${method}`;
 		},
 		release: () => {},
@@ -207,6 +207,28 @@ describe("a connection to a box's network port", () => {
 		box.emit("ptyData", { data: "now visible" });
 		expect(c.events()).toBe(1);
 		expect(await c.call("tasks:list")).toBe("did tasks:list");
+	});
+
+	it("passes the user's time zone on only from a connection it let in, never from a box", async () => {
+		const zone = { timeZone: "Europe/Amsterdam" };
+		const hellos = (box: ReturnType<typeof fakeEngine>) =>
+			box.calls.filter((c) => c.method === CH.systemHello).map((c) => c.args);
+
+		const locked = fakeEngine();
+		const guard = guardIn();
+		const owner = guard.store.lock("MacBook", "desktop");
+		const c = connect(locked, guard);
+		// An unpaired connection to a locked box can't move the user's reminders.
+		await c.call(CH.systemHello, zone);
+		await c.call(CH.systemHello, { ...zone, token: owner.token });
+		expect(hellos(locked)).toEqual([[], [zone]]);
+
+		const open = fakeEngine();
+		await connect(open, guardIn()).call(CH.systemHello, zone);
+		// Another box's clock is not the user's.
+		await connect(open, guardIn()).call(CH.systemHello, { ...zone, link: true });
+		await connect(open, guardIn()).call(CH.systemHello);
+		expect(hellos(open)).toEqual([[zone], [], []]);
 	});
 
 	it("pairs a new device with a code from a paired one", async () => {

@@ -56,6 +56,7 @@ import {
 	type ServerEndTransport,
 	type SettingsResult,
 	type SystemInfo,
+	serverHandshake,
 	splitClientTransport,
 	takeSnapshot,
 	tolerantRpc,
@@ -841,11 +842,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 				const rpc: RpcClient = createRpcClient(client.transport);
 				try {
 					// This Mac's token for a locked box (v29); an open box or SSH ignores it.
+					// And its time zone (v44): the box reads agents' reminders in it.
 					const token = boxToken(alias);
-					const info = await withTimeout(
-						rpc.call(CH.systemHello, token ? [{ token }] : []) as Promise<SystemInfo>,
-						CONNECT_TIMEOUT_MS,
-					);
+					const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+					const info = await withTimeout(serverHandshake(rpc, token, timeZone), CONNECT_TIMEOUT_MS);
 					if (narrate) step(() => []);
 					return { client, rpc, info };
 				} catch (err) {

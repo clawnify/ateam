@@ -286,6 +286,21 @@ describe("set_waiting", () => {
 		]);
 	});
 
+	it("reads a bare date in the zone the user's apps reported to the board", async () => {
+		const { board, calls } = fakeBoard();
+		board.userTimeZone = () => "America/New_York";
+		await dispatchMcp(
+			rpc("tools/call", {
+				name: "set_waiting",
+				arguments: { reason: "CI rerun", until: "2030-01-02" },
+			}),
+			board,
+			{ callerTerminalId: "term-1" },
+		);
+		// 09:00 in New York in winter (UTC-5).
+		expect(calls.setWaiting).toMatchObject([{ until: Date.UTC(2030, 0, 2, 14) }]);
+	});
+
 	it("refuses a date it cannot read without touching the board", async () => {
 		const { board, calls } = fakeBoard();
 		const r = await dispatchMcp(
@@ -312,6 +327,32 @@ describe("parseUntil", () => {
 		expect(parseUntil("2030-03-04T10:30:00Z")).toBe(Date.parse("2030-03-04T10:30:00Z"));
 		expect(parseUntil("soon")).toBeNull();
 		expect(parseUntil("")).toBeNull();
+	});
+	it("reads a time without an offset by the engine's clock when it has no zone", () => {
+		expect(parseUntil("2030-03-04T15:00")).toBe(new Date(2030, 2, 4, 15, 0).getTime());
+	});
+	it("reads a bare date and a time without an offset in the user's zone", () => {
+		// 09:00 in Amsterdam in winter (UTC+1) is 08:00 UTC, whatever zone the box keeps.
+		expect(parseUntil("2030-03-04", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 4, 8));
+		// Los Angeles before its clocks change on the 10th (UTC-8).
+		expect(parseUntil("2030-03-04T15:00", "America/Los_Angeles")).toBe(Date.UTC(2030, 2, 4, 23));
+		expect(parseUntil("2030-03-04 15:00:30", "America/Los_Angeles")).toBe(
+			Date.UTC(2030, 2, 4, 23, 0, 30),
+		);
+		// A half-hour zone, ahead of UTC across midnight.
+		expect(parseUntil("2030-07-01T02:00", "Asia/Kolkata")).toBe(Date.UTC(2030, 5, 30, 20, 30));
+		// The day the clocks go forward takes that day's offset (UTC+2 by 09:00).
+		expect(parseUntil("2030-03-31", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 31, 7));
+		// And the hour before the change, the old one (UTC+1 until 02:00).
+		expect(parseUntil("2030-03-31T01:30", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 31, 0, 30));
+	});
+	it("keeps an explicit offset over the user's zone, and rejects an impossible time", () => {
+		const zone = "Europe/Amsterdam";
+		expect(parseUntil("2030-03-04T21:00:00Z", zone)).toBe(Date.UTC(2030, 2, 4, 21));
+		expect(parseUntil("2030-03-04T21:00:00-05:00", zone)).toBe(Date.UTC(2030, 2, 5, 2));
+		expect(parseUntil("2030-13-04", zone)).toBeNull();
+		expect(parseUntil("2030-03-04T25:00", zone)).toBeNull();
+		expect(parseUntil("2030-03-04T15:60", zone)).toBeNull();
 	});
 });
 
