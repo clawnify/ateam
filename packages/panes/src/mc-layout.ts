@@ -1,10 +1,10 @@
 // ---- mission control layout ----
 // How agent tiles are arranged: "grid" is a 2x2 overview (tiles half the
 // window wide and tall), "main" gives the first tile the full-height left half
-// and stacks the next two in the right half, "split" lays them side-by-side at
-// full window height, "stack" stacks them full-width, "grid3x2" is three
-// columns by two rows. Extra tiles go to further pages, flipped via the
-// bottom-right pager or Ctrl/Cmd+Up/Down.
+// and stacks the next two in the right half, "split" lays two side-by-side at
+// full window height, "stack" puts two one above the other at full window
+// width, "grid3x2" is three columns by two rows. Extra tiles go to further
+// pages, flipped via the bottom-right pager or Ctrl/Cmd+Up/Down.
 export type McLayout = "grid" | "grid3x2" | "main" | "split" | "stack";
 // What a project's layout is set to: one of the layouts, or "auto", which
 // shapes each page to the grid's size and the tiles on it (see bestMcShape).
@@ -16,7 +16,7 @@ export const MC_PAGE_SIZE: Record<McLayout, number> = {
 	grid3x2: 6,
 	main: 3,
 	split: 2,
-	stack: 1,
+	stack: 2,
 };
 
 export const MC_CHOICES: { value: McChoice; label: string }[] = [
@@ -42,7 +42,7 @@ export function fixedMcShape(layout: McLayout): McShape {
 		case "split":
 			return { flow: "rows", lines: [2] };
 		case "stack":
-			return { flow: "rows", lines: [1] };
+			return { flow: "cols", lines: [2] };
 	}
 }
 
