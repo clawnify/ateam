@@ -1494,15 +1494,19 @@ export function App() {
 	const listView = useMemo(() => scopedView(sideView, allProjects), [sideView, allProjects]);
 	// A wait comes due by the clock even when its engine cannot say so (a box
 	// asleep), so look again at the next due moment: the row turns amber and
-	// rises into To check on time. Capped so a far wait cannot overflow setTimeout.
+	// rises into To check on time. A far wait is looked at once a day until it is
+	// close (setTimeout overflows past ~24.8 days), each tick arming the next.
 	const [waitTick, setWaitTick] = useState(Date.now);
 	const nextDue = useMemo(() => nextWaitDue(sidebarTasks, waitTick), [sidebarTasks, waitTick]);
 	useEffect(() => {
 		if (nextDue == null) return;
-		const delay = Math.min(Math.max(0, nextDue - Date.now()) + 50, 24 * 3_600_000);
-		const timer = window.setTimeout(() => setWaitTick(Date.now()), delay);
+		const left = nextDue - Math.max(Date.now(), waitTick);
+		const timer = window.setTimeout(
+			() => setWaitTick(Date.now()),
+			Math.min(Math.max(0, left) + 50, 24 * 3_600_000),
+		);
 		return () => window.clearTimeout(timer);
-	}, [nextDue]);
+	}, [nextDue, waitTick]);
 	const sidebarGroups = useMemo(
 		() =>
 			groupTasks(

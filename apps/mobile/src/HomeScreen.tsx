@@ -27,6 +27,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	Alert,
+	AppState,
 	Pressable,
 	ScrollView,
 	StyleSheet,
@@ -521,15 +522,26 @@ export function useSidebarTasks(
 	}, [tasks, archived, showArchives, members, loopTaskIds, sort, prefs.order, readAt]);
 	// A wait comes due by the clock even when its box cannot say so (asleep), so
 	// look again at the next due moment and the row rises into To check on time,
-	// as on the Mac. Capped so a far wait cannot overflow setTimeout.
+	// as on the Mac. A far wait is looked at once a day until it is close, each
+	// tick arming the next, and coming back to the app looks again: timers do not
+	// run while it is in the background.
 	const [waitTick, setWaitTick] = useState(Date.now);
 	const nextDue = useMemo(() => nextWaitDue(ordered, waitTick), [ordered, waitTick]);
 	useEffect(() => {
 		if (nextDue == null) return;
-		const delay = Math.min(Math.max(0, nextDue - Date.now()) + 50, 24 * 3_600_000);
-		const timer = setTimeout(() => setWaitTick(Date.now()), delay);
+		const left = nextDue - Math.max(Date.now(), waitTick);
+		const timer = setTimeout(
+			() => setWaitTick(Date.now()),
+			Math.min(Math.max(0, left) + 50, 24 * 3_600_000),
+		);
 		return () => clearTimeout(timer);
-	}, [nextDue]);
+	}, [nextDue, waitTick]);
+	useEffect(() => {
+		const foreground = AppState.addEventListener("change", (state) => {
+			if (state === "active") setWaitTick(Date.now());
+		});
+		return () => foreground.remove();
+	}, []);
 	const { machines, filtered, groups } = useMemo(() => {
 		const byProject = new Map(members.map((member) => [member.id, member.machine]));
 		const labels = new Map(members.map((m) => [m.machine, m.label]));
