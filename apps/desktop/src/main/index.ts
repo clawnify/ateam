@@ -230,7 +230,10 @@ function createWindow(projectId?: string): BrowserWindow {
 	windowProject.set(win, projectId ?? null);
 	guardPageFrames(win.webContents);
 	openLinksExternally(win.webContents, (url) =>
-		shell.openExternal(url).catch((err) => console.warn("[links] could not open", url, err)),
+		shell
+			.openExternal(url)
+			// The origin only: a link's query can carry a token.
+			.catch((err) => console.warn("[links] could not open", new URL(url).origin, err)),
 	);
 
 	// Pin the project by stamping the renderer URL; the preload reads it back via
