@@ -3589,11 +3589,10 @@ export default function App() {
 		},
 		[leadClient, mainChat, shared?.relayMac, fleet, link, board],
 	);
-	// From a task's own screen: straight to the box that runs the task, as the
-	// desktop's task panel does, and through the Lead only when the phone holds
-	// no connection of its own to that box. The snackbar's sheet stands in for
-	// the Lead's tray, so it answers through the Lead like the tray does, and
-	// directly only once the Lead's connection is gone.
+	// From a task's own screen or the snackbar's sheet: straight to the box that
+	// runs the task, as the desktop's task panel does, and through the Lead only
+	// when the phone holds no connection of its own to that box. (A Lead on
+	// another box may not know the task at all.)
 	const answerQuestion = useCallback(
 		async (input: QuestionAnswer) => {
 			const owner = fleet.ownerOf(input.taskId);
@@ -3614,6 +3613,10 @@ export default function App() {
 	);
 	const [askingOpen, setAskingOpen] = useState(false);
 	const closeAsking = useCallback(() => setAskingOpen(false), []);
+	// A question answered somewhere else takes its snackbar with it.
+	useEffect(() => {
+		if (!asking.length) setAsked(null);
+	}, [asking.length]);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
@@ -4429,7 +4432,7 @@ export default function App() {
 					tasks={asking}
 					onClose={closeAsking}
 					onOpenTask={setOpenTask}
-					onAnswer={leadClient ? answerTaskQuestion : answerQuestion}
+					onAnswer={answerQuestion}
 				/>
 				<PreviewModal
 					ssh={Boolean(boxByKey(previewKey ?? runOnKey ?? link.liveKeys()[0] ?? "")?.ssh)}
