@@ -6,5 +6,6 @@ export {
 	relativeAge,
 	taskWaitingLabel as waitingLabel,
 	taskWaitingTitle as waitingTitle,
+	waitRecheckDelay,
 	waitState,
 } from "@ateam/protocol";

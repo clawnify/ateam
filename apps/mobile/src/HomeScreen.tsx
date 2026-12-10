@@ -19,6 +19,7 @@ import {
 	taskGlyphs,
 	taskWaitingTitle,
 	toggled,
+	waitRecheckDelay,
 	waitState,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
@@ -522,26 +523,22 @@ export function useSidebarTasks(
 	}, [tasks, archived, showArchives, members, loopTaskIds, sort, prefs.order, readAt]);
 	// A wait comes due by the clock even when its box cannot say so (asleep), so
 	// look again at the next due moment and the row rises into To check on time,
-	// as on the Mac. A far wait is looked at once a day until it is close, each
-	// tick arming the next, and coming back to the app looks again: timers do not
-	// run while it is in the background.
+	// as on the Mac. Each tick arms the next, and coming back to the app looks
+	// again: timers do not run while it is in the background.
 	const [waitTick, setWaitTick] = useState(Date.now);
 	const nextDue = useMemo(() => nextWaitDue(ordered, waitTick), [ordered, waitTick]);
 	useEffect(() => {
 		if (nextDue == null) return;
-		const left = nextDue - Math.max(Date.now(), waitTick);
-		const timer = setTimeout(
-			() => setWaitTick(Date.now()),
-			Math.min(Math.max(0, left) + 50, 24 * 3_600_000),
-		);
-		return () => clearTimeout(timer);
-	}, [nextDue, waitTick]);
-	useEffect(() => {
+		const look = () => setWaitTick(Date.now());
+		const timer = setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
 		const foreground = AppState.addEventListener("change", (state) => {
-			if (state === "active") setWaitTick(Date.now());
+			if (state === "active") look();
 		});
-		return () => foreground.remove();
-	}, []);
+		return () => {
+			clearTimeout(timer);
+			foreground.remove();
+		};
+	}, [nextDue, waitTick]);
 	const { machines, filtered, groups } = useMemo(() => {
 		const byProject = new Map(members.map((member) => [member.id, member.machine]));
 		const labels = new Map(members.map((m) => [m.machine, m.label]));

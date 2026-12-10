@@ -7,6 +7,7 @@ import {
 	relativeAge,
 	waitingLabel,
 	waitingTitle,
+	waitRecheckDelay,
 	waitState,
 } from "./triage-order";
 
@@ -146,7 +147,10 @@ test("a wait the engine already fired is due even if this clock has not reached 
 
 test("the hover names the date as well as how far off it is", () => {
 	const until = new Date(2026, 11, 10, 9, 0).getTime();
-	const title = waitingTitle({ waitingReason: "pass rate", waitingUntil: until }, until - 13 * 3_600_000);
+	const title = waitingTitle(
+		{ waitingReason: "pass rate", waitingUntil: until },
+		until - 13 * 3_600_000,
+	);
 	expect(title?.startsWith("Waiting for pass rate · 13h (")).toBe(true);
 	expect(title).toContain("10");
 	expect(title).toMatch(/09[:.]00|9[:.]00/);
@@ -168,4 +172,12 @@ test("the next due moment is the soonest wait still ahead, ignoring fired and pa
 		),
 	).toBe(NOW + 60_000);
 	expect(nextWaitDue([ahead(-1), { waitingUntil: null }], NOW)).toBeNull();
+});
+
+test("the recheck lands just past the due moment, never in the past, at most a day out", () => {
+	expect(waitRecheckDelay(NOW + 60_000, NOW, NOW)).toBe(60_050);
+	// A tick that ran late (the Mac slept) counts from now, not from the tick.
+	expect(waitRecheckDelay(NOW + 60_000, NOW - 3_600_000, NOW)).toBe(60_050);
+	expect(waitRecheckDelay(NOW - 5_000, NOW, NOW)).toBe(50);
+	expect(waitRecheckDelay(NOW + 30 * 86_400_000, NOW, NOW)).toBe(86_400_000);
 });

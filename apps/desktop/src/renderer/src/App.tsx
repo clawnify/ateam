@@ -196,6 +196,7 @@ import {
 	relativeAge,
 	waitingLabel,
 	waitingTitle,
+	waitRecheckDelay,
 	waitState,
 } from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
@@ -1494,18 +1495,19 @@ export function App() {
 	const listView = useMemo(() => scopedView(sideView, allProjects), [sideView, allProjects]);
 	// A wait comes due by the clock even when its engine cannot say so (a box
 	// asleep), so look again at the next due moment: the row turns amber and
-	// rises into To check on time. A far wait is looked at once a day until it is
-	// close (setTimeout overflows past ~24.8 days), each tick arming the next.
+	// rises into To check on time. Each tick arms the next, and coming back to
+	// the window looks again, since a timer set before the Mac slept runs late.
 	const [waitTick, setWaitTick] = useState(Date.now);
 	const nextDue = useMemo(() => nextWaitDue(sidebarTasks, waitTick), [sidebarTasks, waitTick]);
 	useEffect(() => {
 		if (nextDue == null) return;
-		const left = nextDue - Math.max(Date.now(), waitTick);
-		const timer = window.setTimeout(
-			() => setWaitTick(Date.now()),
-			Math.min(Math.max(0, left) + 50, 24 * 3_600_000),
-		);
-		return () => window.clearTimeout(timer);
+		const look = () => setWaitTick(Date.now());
+		const timer = window.setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
+		window.addEventListener("focus", look);
+		return () => {
+			window.clearTimeout(timer);
+			window.removeEventListener("focus", look);
+		};
 	}, [nextDue, waitTick]);
 	const sidebarGroups = useMemo(
 		() =>

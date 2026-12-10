@@ -2106,5 +2106,6 @@ export {
 	taskWaitingLabel,
 	taskWaitingTitle,
 	waitDateText,
+	waitRecheckDelay,
 	waitState,
 } from "./triage-order";

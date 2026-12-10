@@ -56,6 +56,20 @@ export function nextWaitDue(
 	return next;
 }
 
+/** Longest a client's wait timer runs before looking again: well under
+ *  setTimeout's ~24.8-day overflow, so a far wait is re-armed once a day. */
+const WAIT_RECHECK_MAX_MS = 24 * 3_600_000;
+
+/**
+ * How long a client waits before looking at the clock again, for the next due
+ * moment `nextDue` (from nextWaitDue at `tick`). A little past the moment, so a
+ * timer that fires on the dot already finds the wait due; at most a day, each
+ * tick arming the next.
+ */
+export function waitRecheckDelay(nextDue: number, tick: number, now: number): number {
+	return Math.min(Math.max(0, nextDue - Math.max(now, tick)) + 50, WAIT_RECHECK_MAX_MS);
+}
+
 /**
  * Is the task parked, and has its date passed? Due by this client's clock, or
  * because the engine says it fired: the clock covers a box asleep that cannot
