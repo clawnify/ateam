@@ -57,6 +57,7 @@ export function NativeTerminalScreen({
 	backIcon,
 	reconnectStatus,
 	wakeError,
+	waiting,
 }: {
 	/** Null while the box is disconnected/waking: terminal stays painted behind blur. */
 	api: AteamApi | null;
@@ -73,6 +74,8 @@ export function NativeTerminalScreen({
 	backIcon?: ReactNode;
 	reconnectStatus?: string | null;
 	wakeError?: string | null;
+	/** The task's question waiting on the user, as a line under the tabs. */
+	waiting?: ReactNode;
 }) {
 	// The desktop's tabs, as a switch: the agent's conversation, or a shell in the
 	// worktree. A task with no agent already opens on a shell, so it has no switch.
@@ -106,21 +109,24 @@ export function NativeTerminalScreen({
 				task.browserUsedAt != null && !task.browserHost?.startsWith("mac:") ? task.id : undefined
 			}
 			strip={
-				<TerminalStrip
-					task={task}
-					place={place}
-					expanded
-					onToggle={onClose}
-					shell={shell}
-					onShell={
-						hasAgent
-							? (on) => {
-									setPicked(null);
-									setShellOn(on);
-								}
-							: undefined
-					}
-				/>
+				<>
+					<TerminalStrip
+						task={task}
+						place={place}
+						expanded
+						onToggle={onClose}
+						shell={shell}
+						onShell={
+							hasAgent
+								? (on) => {
+										setPicked(null);
+										setShellOn(on);
+									}
+								: undefined
+						}
+					/>
+					{waiting}
+				</>
 			}
 		/>
 	);

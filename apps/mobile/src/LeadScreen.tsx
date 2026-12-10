@@ -55,9 +55,9 @@ import { CallBar, CallButton, useCallsAvailable } from "./CallBar";
 import { GLASS, GlassPill } from "./GlassPill";
 import { LeadMarkdown } from "./LeadMarkdown";
 import type { mainChatClient } from "./main-chat";
-import { type QuestionAnswer, QuestionCard } from "./QuestionCard";
 import { C, CONTENT_MAX } from "./theme";
 import { useKeyboardVisible } from "./useKeyboardVisible";
+import { WaitingBar } from "./WaitingSheet";
 
 const INK_ON_WHITE = "#15151a";
 
@@ -482,54 +482,6 @@ function Item({ item, ctx, lead }: { item: LeadItem; ctx: Ctx; lead: LeadClient 
 	}
 }
 
-/** Every agent on this box waiting on the user: they live on the tasks, not in
- *  the conversation, so they sit above the composer. Folded to a line by default. */
-function Waiting({
-	tasks,
-	ctx,
-	onAnswer,
-}: {
-	tasks: TaskDTO[];
-	ctx: Ctx;
-	onAnswer: (input: QuestionAnswer) => Promise<unknown>;
-}) {
-	const [open, setOpen] = useState(false);
-	const first = tasks[0];
-	if (!first?.question) return null;
-	const headline = first.question.text.split("\n").find((l) => l.trim()) ?? "";
-	return (
-		<View style={styles.waiting}>
-			<Pressable
-				style={styles.waitingHead}
-				onPress={() => setOpen((o) => !o)}
-				accessibilityRole="button"
-				accessibilityState={{ expanded: open }}
-			>
-				<View style={styles.waitingDot} />
-				<Text style={styles.waitingTitle}>Waiting on you · {tasks.length}</Text>
-				{!open && (
-					<Text style={styles.waitingLine} numberOfLines={1}>
-						{first.name}: {headline.replace(/[*_`#]/g, "")}
-					</Text>
-				)}
-				<Feather name={open ? "chevron-down" : "chevron-up"} size={15} color={C.muted} />
-			</Pressable>
-			{open && (
-				<ScrollView style={styles.waitingList} contentContainerStyle={styles.gap}>
-					{tasks.map((t) => (
-						<QuestionCard
-							key={t.question?.id}
-							task={t}
-							onOpenTask={(task) => ctx.openTask(task.id)}
-							onAnswer={onAnswer}
-						/>
-					))}
-				</ScrollView>
-			)}
-		</View>
-	);
-}
-
 export function LeadScreen({
 	notice,
 	control,
@@ -937,7 +889,11 @@ export function LeadScreen({
 			)}
 
 			{!readOnly && asking.length > 0 && (
-				<Waiting tasks={asking} ctx={ctx} onAnswer={onAnswerQuestion ?? lead.answer} />
+				<WaitingBar
+					tasks={asking}
+					onOpenTask={(task) => ctx.openTask(task.id)}
+					onAnswer={onAnswerQuestion ?? lead.answer}
+				/>
 			)}
 
 			{!readOnly && (
@@ -1180,18 +1136,6 @@ const styles = StyleSheet.create({
 	inlineRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
 	notice: { color: C.muted, fontSize: 13 },
 	errorText: { color: C.red, fontSize: 13 },
-	waiting: {
-		borderTopWidth: StyleSheet.hairlineWidth,
-		borderColor: C.line,
-		backgroundColor: C.surface,
-		paddingHorizontal: 12,
-		paddingVertical: 8,
-	},
-	waitingHead: { flexDirection: "row", alignItems: "center", gap: 8 },
-	waitingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: C.amber },
-	waitingTitle: { color: C.ink, fontSize: 13, fontWeight: "700" },
-	waitingLine: { flex: 1, color: C.muted, fontSize: 13 },
-	waitingList: { maxHeight: 380, marginTop: 8 },
 	composer: {
 		paddingHorizontal: 14,
 		paddingTop: 6,

@@ -627,6 +627,14 @@ input {
 	margin-left: 7px;
 	color: var(--text-dim);
 }
+/* A wait on the row: grey while it waits (the row's dim icons), amber once it
+   is due, the colour of the Needs You pill it is filed under. */
+.row-wait {
+	display: inline-flex;
+}
+.row-wait.due {
+	color: var(--amber);
+}
 .row-commits {
 	color: var(--green);
 }
@@ -2157,6 +2165,25 @@ input {
 	flex: 1 1 auto;
 	min-height: 0;
 	border-right: none;
+}
+/* A question the agent asked (QuestionCard): open, the card fills the tile
+   below the bar, its amber edge running the tile's height so a waiting tile is
+   found at a glance, and it scrolls inside itself on a short tile. Folded, it
+   is its head row above the terminal. */
+.mc-question {
+	flex: none;
+	padding: 6px 6px 0;
+}
+.mc-question.open {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding-bottom: 6px;
+}
+.mc-question.open > .question {
+	flex: 1;
+	min-height: 0;
 }
 
 /* A tile's sessions as read-only tabs: switching only. Creating and closing
