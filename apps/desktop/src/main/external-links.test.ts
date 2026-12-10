@@ -47,3 +47,16 @@ test("the window navigating off its page opens the browser instead; same-origin 
 	expect(navigate("file:///tmp/x.html")).toBe(false);
 	expect(opened).toEqual(["https://github.com/o/r/issues/1"]);
 });
+
+test('the packaged file:// page sends web and mail links out (both read as origin "null")', () => {
+	const { contents, opened } = fakeContents("file:///app/index.html");
+	const navigate = (url: string) => {
+		let blocked = false;
+		contents.emit("will-navigate", { url, preventDefault: () => (blocked = true) });
+		return blocked;
+	};
+	expect(navigate("mailto:a@b.c")).toBe(true);
+	expect(navigate("https://github.com/o/r")).toBe(true);
+	expect(navigate("file:///app/index.html")).toBe(false);
+	expect(opened).toEqual(["mailto:a@b.c", "https://github.com/o/r"]);
+});

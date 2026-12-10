@@ -229,7 +229,9 @@ function createWindow(projectId?: string): BrowserWindow {
 	});
 	windowProject.set(win, projectId ?? null);
 	guardPageFrames(win.webContents);
-	openLinksExternally(win.webContents, (url) => shell.openExternal(url).catch(() => {}));
+	openLinksExternally(win.webContents, (url) =>
+		shell.openExternal(url).catch((err) => console.warn("[links] could not open", url, err)),
+	);
 
 	// Pin the project by stamping the renderer URL; the preload reads it back via
 	// window.boundProjectId(). A hash keeps loadFile working (no querystring file).

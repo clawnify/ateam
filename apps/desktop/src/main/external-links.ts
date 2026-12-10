@@ -23,14 +23,18 @@ export function openLinksExternally(contents: WebContents, open: (url: string) =
 		return { action: "deny" };
 	});
 	contents.on("will-navigate", (e) => {
-		let from: string;
-		try {
-			from = new URL(contents.getURL()).origin;
-		} catch {
-			from = "";
-		}
 		const to = externalUrl(e.url);
-		if (!to || new URL(to).origin === from) return;
+		if (!to) return;
+		// mailto: and the packaged file:// page both have the opaque origin "null":
+		// only an http(s) page of the app's own origin stays in the window.
+		const target = new URL(to);
+		if (target.protocol !== "mailto:") {
+			try {
+				if (target.origin === new URL(contents.getURL()).origin) return;
+			} catch {
+				/* no page yet: the link still leaves */
+			}
+		}
 		e.preventDefault();
 		open(to);
 	});
