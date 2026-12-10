@@ -550,8 +550,8 @@ no repos to list offers **Connect GitHub** instead of the box terminal.
 Its terminal is a real login shell on the box too, so re-logging into `claude` when a
 session expires and `gh auth refresh` also work from the app. On the phone, tap the
 login URL the agent prints, even where it wraps across lines, and it opens in Safari;
-tapping the output never hides the keyboard (the chevron key at the end of the
-shortcut bar does), and a long press selects text for Copy without bringing the
+tapping the output never hides the keyboard (the keyboard key pinned at the right end
+of the shortcut bar does), and a long press selects text for Copy without bringing the
 keyboard up.
 
 The phone opens on **Home**, the desktop sidebar as a list: the project dropdown at the
@@ -563,7 +563,9 @@ drive it from the shortcut bar, or expand it to type), and **Loops** (create, ed
 run, pause and delete loops, the same ones the Mac shows; a loop that runs every day
 at a set time is scheduled from the Mac, and the phone shows that schedule without
 changing it; moving a loop to another machine is done from the Mac too). Opening a task keeps the
-navbar; the back arrow is the first key in the shortcut bar.
+navbar; the back key stays pinned at the left end of the shortcut bar and the keyboard
+key at the right, while the keys between them scroll, tick as each one passes, and come
+to rest with a key beside the back key.
 
 The speech bubble at the navbar's right corner opens the **Lead**, the chat that reads
 the board and steers its agents. On the phone it runs on the box itself (a **v24 box**;

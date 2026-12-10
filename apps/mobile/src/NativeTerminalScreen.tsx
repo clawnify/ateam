@@ -335,34 +335,34 @@ export function NativeTerminal({
 						keyboardUp={keyboardUp}
 						disabled={ioDisabled}
 						onKey={send}
-						leading={
-							<>
-								<Pressable
-									style={keyStyles.key}
-									onPress={onClose}
-									hitSlop={4}
-									accessibilityRole="button"
-									accessibilityLabel="Back to previous section"
-								>
-									{backIcon ?? <Feather name="home" size={16} color={C.ink} />}
-								</Pressable>
-								<Pressable
-									style={[keyStyles.key, ioDisabled && keyStyles.keyDisabled]}
-									onPress={attachFiles}
-									disabled={attaching || ioDisabled}
-									hitSlop={4}
-									accessibilityRole="button"
-									accessibilityLabel="Attach photos or files"
-								>
-									{attaching ? (
-										<ActivityIndicator color={C.ink} size="small" />
-									) : (
-										<Feather name="paperclip" size={16} color={C.ink} />
-									)}
-								</Pressable>
-							</>
+						pinnedStart={
+							<Pressable
+								style={keyStyles.key}
+								onPress={onClose}
+								hitSlop={4}
+								accessibilityRole="button"
+								accessibilityLabel="Back to previous section"
+							>
+								{backIcon ?? <Feather name="home" size={16} color={C.ink} />}
+							</Pressable>
 						}
-						trailing={
+						leading={
+							<Pressable
+								style={[keyStyles.key, ioDisabled && keyStyles.keyDisabled]}
+								onPress={attachFiles}
+								disabled={attaching || ioDisabled}
+								hitSlop={4}
+								accessibilityRole="button"
+								accessibilityLabel="Attach photos or files"
+							>
+								{attaching ? (
+									<ActivityIndicator color={C.ink} size="small" />
+								) : (
+									<Feather name="paperclip" size={16} color={C.ink} />
+								)}
+							</Pressable>
+						}
+						pinnedEnd={
 							<Pressable
 								style={[keyStyles.key, keyboardUp && keyStyles.keyActive]}
 								onPress={() =>
