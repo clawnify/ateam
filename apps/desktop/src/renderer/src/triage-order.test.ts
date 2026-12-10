@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { TaskDTO, TriageBucket } from "@ateam/protocol";
-import { byWhatsNext, nextRank, relativeAge, waitingLabel, waitState } from "./triage-order";
+import {
+	byWhatsNext,
+	nextRank,
+	relativeAge,
+	waitingLabel,
+	waitingTitle,
+	waitState,
+} from "./triage-order";
 
 const NOW = 1_700_000_000_000;
 
@@ -129,4 +136,18 @@ test("waitState and the card's line follow the date", () => {
 	expect(waitingLabel(late, NOW)).toBe("check on Twilio · due 2d ago");
 	expect(waitState({ waitingUntil: null }, NOW)).toBe("none");
 	expect(waitingLabel({ waitingReason: null, waitingUntil: null }, NOW)).toBeNull();
+});
+
+test("a wait the engine already fired is due even if this clock has not reached it", () => {
+	expect(waitState({ waitingUntil: NOW + 5_000, waitingFiredAt: NOW + 5_000 }, NOW)).toBe("due");
+	expect(waitState({ waitingUntil: NOW + 5_000, waitingFiredAt: null }, NOW)).toBe("live");
+});
+
+test("the hover names the date as well as how far off it is", () => {
+	const until = new Date(2026, 11, 10, 9, 0).getTime();
+	const title = waitingTitle({ waitingReason: "pass rate", waitingUntil: until }, until - 13 * 3_600_000);
+	expect(title?.startsWith("Waiting for pass rate · 13h (")).toBe(true);
+	expect(title).toContain("10");
+	expect(title).toMatch(/09[:.]00|9[:.]00/);
+	expect(waitingTitle({ waitingReason: null, waitingUntil: null }, NOW)).toBeNull();
 });

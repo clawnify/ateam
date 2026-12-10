@@ -4,5 +4,6 @@ export {
 	nextRank,
 	relativeAge,
 	taskWaitingLabel as waitingLabel,
+	taskWaitingTitle as waitingTitle,
 	waitState,
 } from "@ateam/protocol";

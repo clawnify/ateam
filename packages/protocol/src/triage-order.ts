@@ -35,10 +35,18 @@ const BUCKET_RANK: Record<TriageBucket, number> = {
 /** A live wait sits between "an agent has it" and "finished": nothing to do yet. */
 const WAITING_RANK = 8;
 
-/** Is the task parked, and has its date passed? */
-export function waitState(t: Pick<TaskDTO, "waitingUntil">, now: number): "none" | "live" | "due" {
+/**
+ * Is the task parked, and has its date passed? Due by this client's clock, or
+ * because the engine says it fired: the clock covers a box asleep that cannot
+ * fire, and the engine's stamp covers a clock a little behind the box's, so the
+ * card turns due the moment the notification arrives.
+ */
+export function waitState(
+	t: Pick<TaskDTO, "waitingUntil"> & { waitingFiredAt?: number | null },
+	now: number,
+): "none" | "live" | "due" {
 	if (t.waitingUntil == null) return "none";
-	return t.waitingUntil > now ? "live" : "due";
+	return t.waitingUntil > now && t.waitingFiredAt == null ? "live" : "due";
 }
 
 /**
@@ -89,6 +97,30 @@ export function taskWaitingLabel(
 	if (t.waitingUntil > now) return `waiting for ${what} · ${relativeAge(now, t.waitingUntil)}`;
 	const ago = relativeAge(t.waitingUntil, now);
 	return `check on ${what} · due ${ago === "just now" ? "now" : `${ago} ago`}`;
+}
+
+/** A wait's date in the user's own locale and zone: "Thu 10 Dec, 09:00". */
+export function waitDateText(until: number): string {
+	return new Date(until).toLocaleString(undefined, {
+		weekday: "short",
+		day: "numeric",
+		month: "short",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+}
+
+/**
+ * The longer account a hover gives: the card line plus the date itself, since a
+ * relative "13h" alone does not say whether that is tonight or tomorrow morning.
+ */
+export function taskWaitingTitle(
+	t: Pick<TaskDTO, "waitingUntil" | "waitingReason">,
+	now: number,
+): string | null {
+	const line = taskWaitingLabel(t, now);
+	if (line == null || t.waitingUntil == null) return null;
+	return `${line.charAt(0).toUpperCase()}${line.slice(1)} (${waitDateText(t.waitingUntil)})`;
 }
 
 // The card's age label lives in shared/ now, so the Lead's get_board words an

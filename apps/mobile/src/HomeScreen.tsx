@@ -16,7 +16,9 @@ import {
 	type TaskSortMode,
 	type TaskTriage,
 	taskGlyphs,
+	taskWaitingTitle,
 	toggled,
+	waitState,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -239,6 +241,8 @@ function TaskRow({
 	const hasDiff =
 		Boolean(task.gitStatus?.hasBranchCommits && task.gitStatus.dirty > 0) ||
 		(task.gitStatus?.uncommitted ?? 0) > 0;
+	// Grey while it waits, amber (the Needs You colour) once it is due, as on the Mac.
+	const wait = waitState(task, Date.now());
 
 	if (rail) {
 		return (
@@ -307,6 +311,14 @@ function TaskRow({
 					</View>
 				)}
 				<View style={styles.rowIcons}>
+					{wait !== "none" && (
+						<Feather
+							name="clock"
+							size={11}
+							color={wait === "due" ? C.amber : C.faint}
+							accessibilityLabel={taskWaitingTitle(task, Date.now()) ?? undefined}
+						/>
+					)}
 					<TaskGitIcons task={task} />
 					{hasDiff && <DiffIcon size={12} color={C.green} />}
 					<Feather name="server" size={11} color={C.faint} />

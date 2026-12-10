@@ -45,6 +45,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	CircleAlert,
+	Clock,
 	Columns2,
 	Copy,
 	Diff,
@@ -131,6 +132,7 @@ import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { usePrompt } from "./components/usePrompt";
 import { VscodeLogo } from "./components/VscodeLogo";
+import { WaitDialog } from "./components/WaitDialog";
 import {
 	type GetStartedState,
 	nextGetStarted,
@@ -188,7 +190,7 @@ import {
 } from "./sidebar-view";
 import { draggedTaskId, TASK_DRAG_MIME } from "./task-drag";
 import { matchesTagQuery, taskIcon } from "./task-tags";
-import { byWhatsNext, relativeAge, waitingLabel, waitState } from "./triage-order";
+import { byWhatsNext, relativeAge, waitingLabel, waitingTitle, waitState } from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
@@ -705,6 +707,8 @@ export function App() {
 	const [composerOpen, setComposerOpen] = useState(false);
 	// A composer reopened with a task that didn't start, filled in as it was asked.
 	const [composerSeed, setComposerSeed] = useState<ComposeInput | null>(null);
+	// The task whose wait is being set or moved, while its dialog is open.
+	const [waitDialog, setWaitDialog] = useState<TaskDTO | null>(null);
 	// A Run on a box that stopped because the box's GitHub access can't see the repo:
 	// which box and repo, and the task as asked, so Try again loses nothing typed.
 	const [githubFix, setGithubFix] = useState<{
@@ -1927,28 +1931,37 @@ export function App() {
 			await loadProjects();
 		});
 
-	// Park a task on an outside party from the open task's ··· menu, or end the
-	// wait. The agent's own path is the `set_waiting` board tool; both meet in
-	// the engine.
-	const toggleWaiting = (t: TaskDTO) =>
+	// A task's wait, from its sidebar row's menu or the open task's ··· menu: park
+	// it, move the date, or end it. The agent's own path is the `set_waiting`
+	// board tool; both meet in the engine. A wait that came due is done in one
+	// click: the reminder did its job, and there is nothing to lose.
+	const endWait = (t: TaskDTO) =>
 		run(async () => {
-			if (t.waitingUntil != null) {
-				const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
-				if (!ok) return;
-				await window.ateam.tasks.setWaiting(t.id, null);
-				return;
-			}
-			const reason = await ask("Waiting for what?");
-			if (!reason) return;
-			const daysText = await ask("Check back in how many days?", "5");
-			if (daysText == null) return;
-			const days = Number(daysText);
-			if (!Number.isFinite(days) || days <= 0) throw new Error("Enter a number of days.");
-			await window.ateam.tasks.setWaiting(t.id, {
-				reason,
-				until: Date.now() + days * 86_400_000,
-			});
+			await window.ateam.tasks.setWaiting(t.id, null);
 		});
+	const waitActions = (t: TaskDTO): MenuItem[] => {
+		const state = waitState(t, Date.now());
+		const edit = () => setWaitDialog(t);
+		if (state === "none") return [{ label: "Wait on someone…", icon: Hourglass, onClick: edit }];
+		if (state === "due") {
+			return [
+				{ label: "Done", icon: Check, onClick: () => void endWait(t) },
+				{ label: "Remind me later…", icon: Clock, onClick: edit },
+			];
+		}
+		return [
+			{ label: "Change date…", icon: Clock, onClick: edit },
+			{
+				label: "Stop waiting",
+				icon: Hourglass,
+				onClick: () =>
+					void run(async () => {
+						const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
+						if (ok) await window.ateam.tasks.setWaiting(t.id, null);
+					}),
+			},
+		];
+	};
 	// Delete a task and its worktree, from the sidebar row's menu or the open
 	// task's (both take a second click to confirm). The task leaves the board and
 	// its panel closes right away: the engine's removal (kill the sessions, `git
@@ -2453,6 +2466,7 @@ export function App() {
 														onClick={() => openRow(t)}
 														pinned={pinnedIds.has(t.id)}
 														pinAction={pinAction(t.id)}
+														waitActions={waitActions(t)}
 														onDelete={() => deleteTask(t)}
 													/>
 												);
@@ -2846,7 +2860,7 @@ export function App() {
 							alias={originOf(selectedTask.projectId)}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-							onWait={() => toggleWaiting(selectedTask)}
+							waitActions={waitActions(selectedTask)}
 							mode={panelMode}
 							onSetMode={(m) => (m === "side" ? collapseFocus() : setPanelMode(m))}
 							collapseLabel={FOCUS_COLLAPSE_LABEL[view]}
@@ -2975,7 +2989,7 @@ export function App() {
 									alias={originOf(selectedTask.projectId)}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-									onWait={() => toggleWaiting(selectedTask)}
+									waitActions={waitActions(selectedTask)}
 									mode={panelMode}
 									onSetMode={setPanelMode}
 									terminalId={termByTask[selectedTask.id] ?? null}
@@ -3202,6 +3216,21 @@ export function App() {
 						</div>
 					</DialogContent>
 				</Dialog>
+			)}
+			{waitDialog && (
+				<WaitDialog
+					taskName={waitDialog.name}
+					reason={waitDialog.waitingReason ?? undefined}
+					until={waitDialog.waitingUntil ?? undefined}
+					onClose={() => setWaitDialog(null)}
+					onSave={(reason, until) => {
+						const t = waitDialog;
+						setWaitDialog(null);
+						void run(async () => {
+							await window.ateam.tasks.setWaiting(t.id, { reason, until });
+						});
+					}}
+				/>
 			)}
 			{loopDialog && activeCard && (loopDialog.editId === null || editingLoop) && (
 				<LoopForm
@@ -3622,6 +3651,7 @@ function TaskRow({
 	pulse,
 	pinned,
 	pinAction,
+	waitActions,
 	onClick,
 	onDelete,
 }: {
@@ -3638,9 +3668,12 @@ function TaskRow({
 	pulse: boolean;
 	pinned: boolean;
 	pinAction: MenuItem;
+	waitActions: MenuItem[];
 	onClick: () => void;
 	onDelete: () => void;
 }) {
+	// Grey while it waits, amber (the Needs You pill's colour) once it is due.
+	const wait = waitState(t, Date.now());
 	return (
 		<div className="tasknode-row">
 			<TaskPeek
@@ -3657,6 +3690,16 @@ function TaskRow({
 					<TaskMark task={t} />
 					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
+						{wait !== "none" && (
+							<span className={`row-wait ${wait}`} title={waitingTitle(t, Date.now()) ?? undefined}>
+								<Clock
+									size={12}
+									strokeWidth={1.75}
+									role="img"
+									aria-label={wait === "due" ? "Wait came due" : "Waiting"}
+								/>
+							</span>
+						)}
 						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
 						<TaskRowGitIcons task={t} />
 						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
@@ -3688,6 +3731,7 @@ function TaskRow({
 					icon={EllipsisVertical}
 					className="h-full w-5 [&_svg:not([class*='size-'])]:size-3.5"
 					items={[
+						...waitActions,
 						pinAction,
 						{
 							label: "Delete task",
@@ -3901,7 +3945,7 @@ function Board({
 								    says so first. */}
 											<div
 												className={`triage wait-${waitState(t, Date.now())}`}
-												title={proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
+												title={proposalLabel(t) ?? waitingTitle(t, Date.now()) ?? t.triage.reason}
 											>
 												{proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
 											</div>
@@ -4106,7 +4150,7 @@ export function TaskPanel({
 	alias,
 	onInstallAgent,
 	onOpenProposal,
-	onWait,
+	waitActions,
 	mode,
 	onSetMode,
 	collapseLabel = "Show beside the board",
@@ -4130,8 +4174,8 @@ export function TaskPanel({
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
 	onOpenProposal: (proposalId: string) => void;
-	/** Park this task on an outside party, or end the wait. */
-	onWait: () => void;
+	/** Park this task on an outside party, move the date, or end the wait. */
+	waitActions: MenuItem[];
 	mode: "side" | "full";
 	onSetMode: (m: "side" | "full") => void;
 	/** Tooltip for the minimize button — where collapsing takes you. */
@@ -5009,11 +5053,7 @@ export function TaskPanel({
 				/>
 				<Menu
 					items={[
-						{
-							label: task.waitingUntil != null ? "Stop waiting" : "Wait on someone…",
-							icon: Hourglass,
-							onClick: onWait,
-						},
+						...waitActions,
 						...(pinAction ? [pinAction] : []),
 						{
 							label: "Remove task & worktree",
