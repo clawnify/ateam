@@ -524,9 +524,13 @@ OLD_PID="$(daemon_pid)"
 # a new engine 2s after the kill (see below), and that one must not read as the
 # old daemon refusing to stop. It parks at the startup gate held above.
 OLD_PIDS="$(pgrep -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true)"
+# Still matching the pattern, so a zombie (its cmdline is empty) or a reused pid
+# does not count as alive.
 old_alive() {
+	local now
+	now="$(pgrep -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true)"
 	for p in $OLD_PIDS; do
-		if kill -0 "$p" 2>/dev/null; then return 0; fi
+		if printf '%s\n' "$now" | grep -qx "$p"; then return 0; fi
 	done
 	return 1
 }
