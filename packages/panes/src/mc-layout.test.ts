@@ -22,6 +22,17 @@ test("native fixed layouts match desktop slot counts and main/side placement", (
 	]);
 });
 
+test("split puts two terminals side by side, stack puts two one above the other", () => {
+	expect(mcShapeRects(fixedMcShape("split"), { width: 390, height: 600 })).toEqual([
+		{ left: 0, top: 0, width: 195, height: 600 },
+		{ left: 195, top: 0, width: 195, height: 600 },
+	]);
+	expect(mcShapeRects(fixedMcShape("stack"), { width: 390, height: 600 })).toEqual([
+		{ left: 0, top: 0, width: 390, height: 300 },
+		{ left: 0, top: 300, width: 390, height: 300 },
+	]);
+});
+
 test("native Auto frames fill iPad and compact windows without gaps or overlaps", () => {
 	for (const width of [403, 744, 1032 - 280, 1032 - 56, 1376 - 280]) {
 		for (const height of [350, 700, 1000]) {
