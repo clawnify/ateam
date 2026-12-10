@@ -122,6 +122,10 @@ export function TerminalView({
 			// renderer into an unbounded loop in that path computation and killed
 			// the window (out of memory). No agent wants those arrows anyway.
 			altClickMovesCursor: false,
+			// A link an agent prints (OSC 8) opens in the user's own browser, signed
+			// in there: main turns this window.open into shell.openExternal. xterm's
+			// default asks in a confirm() and opens a blank in-app window instead.
+			linkHandler: { activate: (_e, uri) => window.open(uri, "_blank") },
 		});
 		const fit = new FitAddon();
 		term.loadAddon(fit);

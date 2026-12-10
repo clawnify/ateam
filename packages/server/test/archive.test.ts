@@ -98,6 +98,19 @@ describe("archiveIdleTasks", () => {
 		expect(ids).toEqual([firedWait.id]);
 	});
 
+	it("gives a wait that just came due a fresh stretch: its reminder just went to the top", () => {
+		const db = createTestDb();
+		// Parked 40 days on a task already idle 50: it fired an hour ago.
+		const t = makeTask(db, "long-wait", {
+			lastEventAt: NOW - 90 * DAY,
+			waitingReason: "quarterly numbers",
+			waitingUntil: NOW - 3_600_000,
+			waitingFiredAt: NOW - 3_600_000,
+		});
+		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW)).toEqual([]);
+		expect(archiveIdleTasks({ db, ...notLive }, 30, NOW + 30 * DAY)).toEqual([t.id]);
+	});
+
 	it("does nothing when the setting is 0", () => {
 		const db = createTestDb();
 		makeTask(db, "idle", { lastEventAt: NOW - 400 * DAY });
