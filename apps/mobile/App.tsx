@@ -139,6 +139,7 @@ import { type ProposalItem, ProposalSheet } from "./src/ProposalSheet";
 import { ProviderIcon } from "./src/ProviderIcon";
 import { type PairLink, pairTarget, parsePairLinks } from "./src/pair-link";
 import type { SSHSetup } from "./src/provider-setup";
+import type { QuestionAnswer } from "./src/QuestionCard";
 import { ScanQrIcon } from "./src/ScanQrIcon";
 import { emptySSHForm, SSHFields, type SSHForm, savedSSHForm, saveSSHForm } from "./src/SSHFields";
 import { SSHPreview } from "./src/SSHPreview";
@@ -187,6 +188,7 @@ import { useBoxCreation } from "./src/useBoxCreation";
 import { KEYBOARD_EASING, useKeyboardHeight } from "./src/useKeyboardVisible";
 import { useLeadBadge } from "./src/useLeadBadge";
 import { useLeadRole } from "./src/useLeadRole";
+import { WaitingBar, WaitingSheet } from "./src/WaitingSheet";
 import { onReminderTap, syncReminders } from "./src/wait-notifications";
 import type { ReminderData } from "./src/wait-reminders";
 
@@ -1098,6 +1100,7 @@ function Shell({
 	updatingLeadBox,
 	onStartProposal,
 	onAnswerQuestion,
+	onAnswerTaskQuestion,
 }: {
 	sidebarCollapsed: boolean;
 	onToggleSidebar: () => void;
@@ -1199,6 +1202,8 @@ function Shell({
 	/** "Start it" on one of the Lead's proposals. */
 	onStartProposal: (item: ProposalItem) => void;
 	onAnswerQuestion?: LeadClient["answer"];
+	/** Answers the open task's question, from the line above its terminal. */
+	onAnswerTaskQuestion: (input: QuestionAnswer) => Promise<unknown>;
 }) {
 	const { width } = useWindowDimensions();
 	const wide = width >= SIDEBAR_MIN_WINDOW;
@@ -1611,6 +1616,12 @@ function Shell({
 							backIcon={<TabIcon tab={contentTab} size={16} color={C.ink} />}
 							reconnectStatus={openTaskView.status}
 							wakeError={openTaskView.wakeError}
+							waiting={(() => {
+								const live = tasks.find((t) => t.id === openTask.id) ?? openTask;
+								return live.question ? (
+									<WaitingBar tasks={[live]} onAnswer={onAnswerTaskQuestion} />
+								) : null;
+							})()}
 						/>
 					) : openTask && !openTaskView.api ? (
 						<ReconnectingTerminal
@@ -3578,6 +3589,34 @@ export default function App() {
 		},
 		[leadClient, mainChat, shared?.relayMac, fleet, link, board],
 	);
+	// From a task's own screen or the snackbar's sheet: straight to the box that
+	// runs the task, as the desktop's task panel does, and through the Lead only
+	// when the phone holds no connection of its own to that box. (A Lead on
+	// another box may not know the task at all.)
+	const answerQuestion = useCallback(
+		async (input: QuestionAnswer) => {
+			const owner = fleet.ownerOf(input.taskId);
+			if (owner && link.conn(owner)) {
+				await board.tasks.answerQuestion(input);
+				return;
+			}
+			await answerTaskQuestion(input);
+		},
+		[fleet, link, board, answerTaskQuestion],
+	);
+	const asking = useMemo(
+		() =>
+			tasks
+				.filter((t) => t.question)
+				.sort((a, b) => (b.question?.askedAt ?? 0) - (a.question?.askedAt ?? 0)),
+		[tasks],
+	);
+	const [askingOpen, setAskingOpen] = useState(false);
+	const closeAsking = useCallback(() => setAskingOpen(false), []);
+	// A question answered somewhere else takes its snackbar with it.
+	useEffect(() => {
+		if (!asking.length) setAsked(null);
+	}, [asking.length]);
 	// A call with the Lead follows its box and connection (src/lead-call.ts), and
 	// tells a task's new question once, as the desktop's does.
 	const callName = shared?.label ?? (multi && leadKey ? `Lead on ${labelOf(leadKey)}` : "Lead");
@@ -4056,7 +4095,10 @@ export default function App() {
 						// The list copy has the launch's newer status, if it has arrived.
 						if (startedTask)
 							setOpenTask(tasks.find((t) => t.id === startedTask.task.id) ?? startedTask.task);
-						else if (leadSent || asked) setLeadOpen(true);
+						else if (leadSent) setLeadOpen(true);
+						// A new question opens in the sheet, over whatever is on screen,
+						// unless it was answered somewhere else in the meantime.
+						else if (asked && asking.length) setAskingOpen(true);
 						setStartedTask(null);
 						setLeadSent(false);
 						setAsked(null);
@@ -4195,6 +4237,7 @@ export default function App() {
 						leadKey && !mainChat && !demo.current ? () => openAiKeys(leadKey) : undefined
 					}
 					onAnswerQuestion={mainChat ? answerTaskQuestion : undefined}
+					onAnswerTaskQuestion={answerQuestion}
 					onStartProposal={(item) => {
 						if (!leadKey) return;
 						const ownerKey = relayId ? fleet.ownerOf(item.projectId) : leadKey;
@@ -4384,6 +4427,13 @@ export default function App() {
 						onClose={() => setSSHPreview(null)}
 					/>
 				)}
+				<WaitingSheet
+					visible={askingOpen}
+					tasks={asking}
+					onClose={closeAsking}
+					onOpenTask={setOpenTask}
+					onAnswer={answerQuestion}
+				/>
 				<PreviewModal
 					ssh={Boolean(boxByKey(previewKey ?? runOnKey ?? link.liveKeys()[0] ?? "")?.ssh)}
 					visible={previewOpen}
