@@ -3,6 +3,7 @@ import type { TaskDTO, TriageBucket } from "@ateam/protocol";
 import {
 	byWhatsNext,
 	nextRank,
+	nextWaitDue,
 	relativeAge,
 	waitingLabel,
 	waitingTitle,
@@ -150,4 +151,21 @@ test("the hover names the date as well as how far off it is", () => {
 	expect(title).toContain("10");
 	expect(title).toMatch(/09[:.]00|9[:.]00/);
 	expect(waitingTitle({ waitingReason: null, waitingUntil: null }, NOW)).toBeNull();
+});
+
+test("the next due moment is the soonest wait still ahead, ignoring fired and past ones", () => {
+	const ahead = (ms: number) => ({ waitingUntil: NOW + ms, waitingFiredAt: null });
+	expect(
+		nextWaitDue(
+			[
+				ahead(3_600_000),
+				ahead(60_000),
+				{ waitingUntil: NOW + 30_000, waitingFiredAt: NOW },
+				ahead(-60_000),
+				{ waitingUntil: null },
+			],
+			NOW,
+		),
+	).toBe(NOW + 60_000);
+	expect(nextWaitDue([ahead(-1), { waitingUntil: null }], NOW)).toBeNull();
 });

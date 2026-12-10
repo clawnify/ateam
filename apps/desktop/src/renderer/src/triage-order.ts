@@ -2,6 +2,7 @@
 export {
 	byWhatsNext,
 	nextRank,
+	nextWaitDue,
 	relativeAge,
 	taskWaitingLabel as waitingLabel,
 	taskWaitingTitle as waitingTitle,

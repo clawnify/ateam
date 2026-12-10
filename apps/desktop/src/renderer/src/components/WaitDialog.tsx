@@ -1,13 +1,9 @@
-import { waitDateText } from "@ateam/protocol";
+import { MAX_WAIT_MS, waitDateText } from "@ateam/protocol";
 import { useRef, useState } from "react";
 import { defaultWaitAt, fromFields, toFields, waitPresets } from "../wait-time";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
-
-/** The engine's own limit (waits.ts MAX_WAIT_MS), checked here so the dialog
- *  can say so before sending. */
-const MAX_WAIT_MS = 365 * 24 * 3_600_000;
 
 /**
  * Park a task on someone, or move a wait's date: what it waits for, and the
@@ -30,6 +26,9 @@ export function WaitDialog({
 	onClose: () => void;
 }) {
 	const [now] = useState(Date.now);
+	// Bumped to recheck the time when a save finds it has passed since the
+	// dialog last drew.
+	const [, recheck] = useState(0);
 	const dateField = useRef<HTMLInputElement>(null);
 	const [reason, setReason] = useState(initialReason ?? "");
 	const [fields, setFields] = useState(() =>
@@ -46,6 +45,10 @@ export function WaitDialog({
 					: null;
 	const save = () => {
 		if (!reason.trim() || at == null || problem) return;
+		if (at <= Date.now()) {
+			recheck((n) => n + 1);
+			return;
+		}
 		onSave(reason.trim(), at);
 	};
 	return (
@@ -61,8 +64,14 @@ export function WaitDialog({
 					dateField.current?.focus();
 				}}
 				onKeyDown={(e) => {
-					// From a field only: Enter on a quick choice picks it.
-					if (e.key === "Enter" && e.target instanceof HTMLInputElement) save();
+					// From a field only: Enter on a quick choice picks it, and Enter that
+					// ends an input method's composition is not a save.
+					if (
+						e.key === "Enter" &&
+						!e.nativeEvent.isComposing &&
+						e.target instanceof HTMLInputElement
+					)
+						save();
 				}}
 			>
 				<DialogTitle className="pr-8 text-sm font-medium">

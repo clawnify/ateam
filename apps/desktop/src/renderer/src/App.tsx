@@ -190,7 +190,14 @@ import {
 } from "./sidebar-view";
 import { draggedTaskId, TASK_DRAG_MIME } from "./task-drag";
 import { matchesTagQuery, taskIcon } from "./task-tags";
-import { byWhatsNext, relativeAge, waitingLabel, waitingTitle, waitState } from "./triage-order";
+import {
+	byWhatsNext,
+	nextWaitDue,
+	relativeAge,
+	waitingLabel,
+	waitingTitle,
+	waitState,
+} from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
@@ -1485,6 +1492,17 @@ export function App() {
 	);
 	// The view the list is drawn with: All keeps a grouping of its own.
 	const listView = useMemo(() => scopedView(sideView, allProjects), [sideView, allProjects]);
+	// A wait comes due by the clock even when its engine cannot say so (a box
+	// asleep), so look again at the next due moment: the row turns amber and
+	// rises into To check on time. Capped so a far wait cannot overflow setTimeout.
+	const [waitTick, setWaitTick] = useState(Date.now);
+	const nextDue = useMemo(() => nextWaitDue(sidebarTasks, waitTick), [sidebarTasks, waitTick]);
+	useEffect(() => {
+		if (nextDue == null) return;
+		const delay = Math.min(Math.max(0, nextDue - Date.now()) + 50, 24 * 3_600_000);
+		const timer = window.setTimeout(() => setWaitTick(Date.now()), delay);
+		return () => window.clearTimeout(timer);
+	}, [nextDue]);
 	const sidebarGroups = useMemo(
 		() =>
 			groupTasks(
@@ -1495,11 +1513,11 @@ export function App() {
 					machineLabel: boxNameOf,
 					projectOf,
 					statusLabel: (c) => COLUMNS.find((col) => col.key === c)?.label ?? c,
-					now: Date.now(),
+					now: Math.max(Date.now(), waitTick),
 				},
 				pinnedIds,
 			),
-		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds],
+		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds, waitTick],
 	);
 	const sidebarOrderIds = useMemo(
 		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),

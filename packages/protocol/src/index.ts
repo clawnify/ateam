@@ -2100,7 +2100,9 @@ export * from "./session-tabs";
 export * from "./sidebar-view";
 export {
 	byWhatsNext,
+	MAX_WAIT_MS,
 	nextRank,
+	nextWaitDue,
 	taskWaitingLabel,
 	taskWaitingTitle,
 	waitDateText,

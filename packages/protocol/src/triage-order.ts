@@ -35,6 +35,27 @@ const BUCKET_RANK: Record<TriageBucket, number> = {
 /** A live wait sits between "an agent has it" and "finished": nothing to do yet. */
 const WAITING_RANK = 8;
 
+/** Longest a single wait may be. A year is "someday", not a date to chase. The
+ *  engine refuses longer (waits.ts), and the clients' dialogs say so first. */
+export const MAX_WAIT_MS = 365 * 24 * 3600_000;
+
+/**
+ * The next moment a wait in `tasks` comes due by the clock, or null. A client
+ * looks again then: the engine's push may never come (a box asleep that cannot
+ * be woken), and the row must still turn due and rise on time.
+ */
+export function nextWaitDue(
+	tasks: readonly (Pick<TaskDTO, "waitingUntil"> & { waitingFiredAt?: number | null })[],
+	now: number,
+): number | null {
+	let next: number | null = null;
+	for (const t of tasks) {
+		if (waitState(t, now) !== "live" || t.waitingUntil == null) continue;
+		if (next == null || t.waitingUntil < next) next = t.waitingUntil;
+	}
+	return next;
+}
+
 /**
  * Is the task parked, and has its date passed? Due by this client's clock, or
  * because the engine says it fired: the clock covers a box asleep that cannot
