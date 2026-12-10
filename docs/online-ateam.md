@@ -802,6 +802,16 @@ the installer says so — it still can't be protected from the OOM killer, becau
 lowering the score needs `CAP_SYS_RESOURCE` and systemd *silently ignores* the
 setting in a user unit rather than failing.
 
+The other cause is an agent on the box. Port 8787 is also `wrangler dev`'s default,
+and an agent freeing it for its own server kills whatever listens there, which is
+the engine. systemd counts a death by SIGTERM (or SIGHUP, SIGINT, SIGPIPE) as a
+clean exit, so `Restart=on-failure` alone left the engine down until someone started
+it by hand. The unit therefore also sets
+`RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE`: the engine is back about 2
+seconds later and its agents never stop. `systemctl stop` and `restart` are
+unaffected. A unit written by an older installer lacks the line until the box is
+updated; `journalctl -u ateam` then shows `code=killed, signal=TERM` and no restart.
+
 Which one you have:
 
 ```bash
