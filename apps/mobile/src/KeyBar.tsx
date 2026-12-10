@@ -300,12 +300,15 @@ export function KeyBar({
 		const widths = ids.map((id) => keyWidths.current.get(id) as number);
 		// Split when every key fits in two halves with SPLIT_MIDDLE between them, measured from this
 		// bar's own keys (text size included).
-		const pins = [pinnedStart && pinWidths.current.start, pinnedEnd && pinWidths.current.end];
-		const items = widths.length + pins.filter(Boolean).length;
+		const pins = [
+			...(pinnedStart ? [pinWidths.current.start] : []),
+			...(pinnedEnd ? [pinWidths.current.end] : []),
+		];
+		const items = widths.length + pins.length;
 		const splitAt =
 			2 * TRAY_PAD +
 			4 * ROW_PAD +
-			[...widths, ...pins].reduce<number>((a, w) => a + (w || 0), 0) +
+			[...widths, ...pins].reduce((a, w) => a + w, 0) +
 			(items - 2) * GAP +
 			SPLIT_MIDDLE;
 		const next: Plan = {
@@ -492,16 +495,21 @@ export function KeyBar({
 				<View style={styles.split}>
 					{glass(
 						<View style={[styles.row, styles.half]}>
-							{pinnedStart}
-							{leading}
-							{TERMINAL_KEYS.filter((k) => k.side === "left").map((k) => keyButton(k))}
+							{/* Measured here too, so a text-size change or a new button re-decides the split. */}
+							{pinnedStart ? <View onLayout={measurePin("start")}>{pinnedStart}</View> : null}
+							{leading ? <View onLayout={measure("leading")}>{leading}</View> : null}
+							{TERMINAL_KEYS.filter((k) => k.side === "left").map((k) =>
+								keyButton(k, measure(k.label)),
+							)}
 						</View>,
 						"left",
 					)}
 					{glass(
 						<View style={[styles.row, styles.half]}>
-							{TERMINAL_KEYS.filter((k) => k.side === "right").map((k) => keyButton(k))}
-							{pinnedEnd}
+							{TERMINAL_KEYS.filter((k) => k.side === "right").map((k) =>
+								keyButton(k, measure(k.label)),
+							)}
+							{pinnedEnd ? <View onLayout={measurePin("end")}>{pinnedEnd}</View> : null}
 						</View>,
 						"right",
 					)}
