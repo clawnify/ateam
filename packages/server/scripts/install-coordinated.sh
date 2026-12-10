@@ -520,13 +520,23 @@ step "[5/7] stop the daemon still running the old dist"
 # supervisor starts the new payload after activation; verification is connect-only.
 # A Sprite's keeper itself is deliberately left alone.
 OLD_PID="$(daemon_pid)"
+# Every daemon running now. Waited on by pid, not by DAEMON_PAT: systemd can start
+# a new engine 2s after the kill (see below), and that one must not read as the
+# old daemon refusing to stop. It parks at the startup gate held above.
+OLD_PIDS="$(pgrep -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true)"
+old_alive() {
+	for p in $OLD_PIDS; do
+		if kill -0 "$p" 2>/dev/null; then return 0; fi
+	done
+	return 1
+}
 if [ -n "$OLD_PID" ]; then
 	pkill -u "$(id -u)" -f "$DAEMON_PAT" 2>/dev/null || true
     for _ in $(seq 1 100); do
-        [ -z "$(daemon_pid)" ] && break
+        old_alive || break
         sleep 0.1
     done
-    [ -z "$(daemon_pid)" ] || die "old daemon did not stop; installation was not activated"
+    ! old_alive || die "old daemon did not stop; installation was not activated"
 	info "stopped the old daemon (pid $OLD_PID); its agents keep running"
 	# Under systemd a unit this installer wrote restarts it 2s later
 	# (RestartForceExitStatus, see the service step); that engine waits at the
