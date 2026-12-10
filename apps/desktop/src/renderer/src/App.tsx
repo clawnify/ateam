@@ -1502,11 +1502,13 @@ export function App() {
 	useEffect(() => {
 		if (nextDue == null) return;
 		const look = () => setWaitTick(Date.now());
+		// Focus only redraws once the wait is due: switching windows is constant.
+		const lookIfDue = () => Date.now() >= nextDue && look();
 		const timer = window.setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
-		window.addEventListener("focus", look);
+		window.addEventListener("focus", lookIfDue);
 		return () => {
 			window.clearTimeout(timer);
-			window.removeEventListener("focus", look);
+			window.removeEventListener("focus", lookIfDue);
 		};
 	}, [nextDue, waitTick]);
 	const sidebarGroups = useMemo(

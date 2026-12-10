@@ -532,7 +532,7 @@ export function useSidebarTasks(
 		const look = () => setWaitTick(Date.now());
 		const timer = setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
 		const foreground = AppState.addEventListener("change", (state) => {
-			if (state === "active") look();
+			if (state === "active" && Date.now() >= nextDue) look();
 		});
 		return () => {
 			clearTimeout(timer);
