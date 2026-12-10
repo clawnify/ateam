@@ -2076,6 +2076,25 @@ input {
 	min-height: 0;
 	border-right: none;
 }
+/* A question the agent asked (QuestionCard): open, the card fills the tile
+   below the bar, its amber edge running the tile's height so a waiting tile is
+   found at a glance, and it scrolls inside itself on a short tile. Folded, it
+   is its head row above the terminal. */
+.mc-question {
+	flex: none;
+	padding: 6px 6px 0;
+}
+.mc-question.open {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding-bottom: 6px;
+}
+.mc-question.open > .question {
+	flex: 1;
+	min-height: 0;
+}
 
 /* A tile's sessions as read-only tabs: switching only. Creating and closing
    sessions belongs to the task panel, where the + and the x live, so a tile
