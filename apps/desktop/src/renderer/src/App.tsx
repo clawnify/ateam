@@ -5688,6 +5688,16 @@ export function MissionControl({
 		fetchDiff(taskId); // opening is asking for the current state
 		setChangesOf((m) => ({ ...m, [taskId]: null }));
 	};
+	// The questions folded to their head row, to read the terminal behind them.
+	// Held by question id, as on the task panel, so the agent's next question
+	// takes the tile again.
+	const [foldedQuestions, setFoldedQuestions] = useState<ReadonlySet<string>>(() => new Set());
+	const toggleQuestion = (questionId: string) =>
+		setFoldedQuestions((s) => {
+			const next = new Set(s);
+			if (!next.delete(questionId)) next.add(questionId);
+			return next;
+		});
 
 	// A sidebar click lands here: flip to the page holding that task's tile and
 	// focus its terminal once the tile is on screen. Only jumps sent while
@@ -5717,7 +5727,10 @@ export function MissionControl({
 		const el = id ? tileEls.current.get(id) : undefined;
 		if (!el) return;
 		pendingFocusRef.current = null;
-		el.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")?.focus();
+		// A question over the terminal hides it, so its answer box takes the focus.
+		el.querySelector<HTMLTextAreaElement>(
+			".mc-question.open textarea, .xterm-helper-textarea",
+		)?.focus();
 	});
 
 	// Drag a tile by its bar onto another tile and the two trade places;
@@ -5929,6 +5942,8 @@ export function MissionControl({
 					const diff = diffs[task.id];
 					const changesOpen = task.id in changesOf;
 					const openFile = changesOf[task.id] ?? null;
+					const question = task.question;
+					const questionOpen = !!question && !foldedQuestions.has(question.id);
 					return (
 						<motion.div
 							key={task.id}
@@ -6024,8 +6039,15 @@ export function MissionControl({
 									{diff && (
 										<DiffStat
 											diff={diff}
-											open={changesOpen}
-											onToggle={() => toggleChanges(task.id)}
+											open={changesOpen && !questionOpen}
+											onToggle={() => {
+												// The changes are behind the question: fold it away.
+												if (question && questionOpen) {
+													toggleQuestion(question.id);
+													if (changesOpen) return;
+												}
+												toggleChanges(task.id);
+											}}
 										/>
 									)}
 									{task.agentStatus && <span className={`tstatus ${task.agentStatus}`} />}
@@ -6056,6 +6078,7 @@ export function MissionControl({
 												// A tab means "show me that terminal", as in the task panel.
 												pendingFocusRef.current = task.id;
 												if (changesOpen) toggleChanges(task.id);
+												if (question && questionOpen) toggleQuestion(question.id);
 											}}
 										>
 											{label}
@@ -6063,9 +6086,26 @@ export function MissionControl({
 									))}
 								</div>
 							)}
-							{/* Hidden, not unmounted, under the changes view, so the xterm
-							    survives (the task panel does the same). */}
-							<div className="term-wrap" style={{ display: changesOpen ? "none" : "flex" }}>
+							{/* A question the agent asked fills the tile: the terminal can't
+							    show it, and a strip above a tile's terminal would leave neither
+							    readable. Folded, it is one line above the terminal, as on the
+							    task panel. */}
+							{question && (
+								<div className={`mc-question${questionOpen ? " open" : ""}`}>
+									<QuestionCard
+										key={question.id}
+										task={task}
+										folded={!questionOpen}
+										onFold={() => toggleQuestion(question.id)}
+									/>
+								</div>
+							)}
+							{/* Hidden, not unmounted, under the changes view or a question, so
+							    the xterm survives (the task panel does the same). */}
+							<div
+								className="term-wrap"
+								style={{ display: changesOpen || questionOpen ? "none" : "flex" }}
+							>
 								{/* An agent's tile gets the task panel's grammar and skills, but
 								    only the skills already sent there get a button: every pin
 								    would crowd a tile. Adding a skill stays in the panel. */}
@@ -6079,7 +6119,7 @@ export function MissionControl({
 							</div>
 							{/* A tile is too narrow for the panel's list-beside-diff, so the
 							    list fills it and a file's diff opens in its place. */}
-							{changesOpen && (
+							{changesOpen && !questionOpen && (
 								<div className="mc-changes">
 									{openFile ? (
 										<FileDiffView
