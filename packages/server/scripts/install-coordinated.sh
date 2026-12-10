@@ -528,9 +528,11 @@ if [ -n "$OLD_PID" ]; then
     done
     [ -z "$(daemon_pid)" ] || die "old daemon did not stop; installation was not activated"
 	info "stopped the old daemon (pid $OLD_PID); its agents keep running"
-	# Under systemd this does NOT come back on its own: SIGTERM is one of the signals
-	# systemd counts as a clean exit, so `Restart=on-failure` leaves the unit stopped
-	# until the service step below restarts it. If activation is interrupted, the
+	# Under systemd a unit this installer wrote restarts it 2s later
+	# (RestartForceExitStatus, see the service step); that engine waits at the
+	# startup gate held above, so it never runs a half-copied payload. A unit from an
+	# older installer leaves it stopped. Either way the service step below restarts
+	# it. If activation is interrupted, the
 	# durable state refuses startup until a retry completes the installation.
 else
 	info "no daemon was running"
@@ -775,6 +777,13 @@ elif [ "$WANT_SERVICE" = 1 ]; then
 		# StartLimitIntervalSec=0 above would never brake. An OOM kill is a SIGKILL,
 		# which counts as a failure, so self-healing is unaffected.
 		echo 'Restart=on-failure'
+		# systemd counts a death by SIGHUP, SIGINT, SIGTERM or SIGPIPE as a clean exit,
+		# so on-failure alone left the engine down whenever something on the box sent
+		# it one. Agents do: they free a port for their own dev server by killing
+		# whatever listens on it, and 8787 (the phone's port) is also wrangler dev's
+		# default. This restarts those deaths too. `systemctl stop` and `restart` are
+		# not affected, and the exit 0 of a daemon that bows out still is not restarted.
+		echo 'RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE'
 		echo 'RestartSec=2'
 		if [ -n "$WS_ADDR" ]; then echo "Environment=ATEAM_WS_ADDR=$WS_ADDR"; fi
 		echo ''
