@@ -232,8 +232,11 @@ function createWindow(projectId?: string): BrowserWindow {
 	openLinksExternally(win.webContents, (url) =>
 		shell
 			.openExternal(url)
-			// The origin only: a link's query can carry a token.
-			.catch((err) => console.warn("[links] could not open", new URL(url).origin, err)),
+			// Scheme and host only, never the error: a link (and the error naming it) can carry a token.
+			.catch(() => {
+				const link = new URL(url);
+				console.warn("[links] could not open a link:", link.protocol, link.host);
+			}),
 	);
 
 	// Pin the project by stamping the renderer URL; the preload reads it back via
