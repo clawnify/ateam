@@ -13,13 +13,20 @@ name: iOS release
 # A PR that changes this file runs the same build unsigned, with no secrets, as
 # the check that the runner can still build the app.
 #
-# Signing is Xcode's cloud signing: no certificate or profile is stored anywhere.
-# xcodebuild asks App Store Connect for them with an API key, which must have the
-# Admin role (a lesser key can't use the cloud distribution certificate). The key
-# lives in the `ios-release` environment as three secrets:
-#   ASC_KEY_ID      the key's ID, e.g. ABC123DEFG
-#   ASC_ISSUER_ID   the issuer UUID shown above the key list
-#   ASC_KEY_P8      the contents of the downloaded AuthKey_<id>.p8 file
+# Signing is Xcode's cloud signing plus one stored development certificate.
+# xcodebuild asks App Store Connect for the distribution certificate and the
+# profiles with an API key, which must have the Admin role (a lesser key can't use
+# the cloud distribution certificate). The `ios-release` environment holds:
+#   ASC_KEY_ID             the key's ID, e.g. ABC123DEFG
+#   ASC_ISSUER_ID          the issuer UUID shown above the key list
+#   ASC_KEY_P8             the contents of the downloaded AuthKey_<id>.p8 file
+#   DEV_CERT_P12_BASE64    an Apple Development certificate and its private key,
+#                          as a .p12 in base64 (`base64 -i ci.p12`)
+#   DEV_CERT_P12_PASSWORD  the .p12's password
+# Archiving signs with a development certificate before export re-signs for the
+# App Store. A fresh runner holds none, so Xcode used to make a new one on every
+# run until Apple refused ("maximum number of certificates"); CI keeps this one
+# instead. It lasts a year, and the release fails a month before it runs out.
 
 on:
   workflow_dispatch:
@@ -151,9 +158,12 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DEV_CERT_P12_BASE64: ${{ secrets.DEV_CERT_P12_BASE64 }}
+          DEV_CERT_P12_PASSWORD: ${{ secrets.DEV_CERT_P12_PASSWORD }}
         run: |
-          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ]; then
-            echo "::error::Set ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 in the ios-release environment."
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ] ||
+            [ -z "$DEV_CERT_P12_BASE64" ] || [ -z "$DEV_CERT_P12_PASSWORD" ]; then
+            echo "::error::Set ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, DEV_CERT_P12_BASE64 and DEV_CERT_P12_PASSWORD in the ios-release environment."
             exit 1
           fi
       - name: Toolchain
@@ -178,6 +188,31 @@ jobs:
           mkdir -p ~/.appstoreconnect/private_keys
           printf '%s\n' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_"$ASC_KEY_ID".p8
           chmod 600 ~/.appstoreconnect/private_keys/AuthKey_"$ASC_KEY_ID".p8
+      # The development certificate the archive signs with, in a keychain of its own
+      # (see the top of this file). Loaded after the install steps, like the key.
+      - name: Signing certificate
+        env:
+          DEV_CERT_P12_BASE64: ${{ secrets.DEV_CERT_P12_BASE64 }}
+          DEV_CERT_P12_PASSWORD: ${{ secrets.DEV_CERT_P12_PASSWORD }}
+        run: |
+          p12="$RUNNER_TEMP/ci.p12"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -base64 24)
+          printf '%s' "$DEV_CERT_P12_BASE64" | base64 --decode -o "$p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$p12" -P "$DEV_CERT_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # A month's warning, while there is time to make a new one.
+          cert=$(security find-certificate -c "Apple Development" -p "$keychain")
+          if ! printf '%s\n' "$cert" | openssl x509 -noout -checkend 2592000 > /dev/null; then
+            ends=$(printf '%s\n' "$cert" | openssl x509 -noout -enddate | cut -d= -f2)
+            echo "::error::The CI signing certificate runs out on $ends. Revoke it, make a new Apple Development certificate and store it with its private key as DEV_CERT_P12_BASE64 and DEV_CERT_P12_PASSWORD (see the top of this file)."
+            exit 1
+          fi
       - name: Archive
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
