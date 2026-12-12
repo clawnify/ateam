@@ -52,9 +52,13 @@ jobs:
   check:
     name: Build (unsigned)
     if: github.event_name == 'pull_request'
-    # Pinned to the Xcode 27 image: Apple requires the iOS 27 SDK for uploads from April 2027
-    # (altool warning 90725 on every upload built with Xcode 26). `macos-latest` moves on its own.
-    runs-on: xcode-27
+    # Pinned to Xcode 26.6, this image's default. `macos-latest` moves on its own.
+    # Not Xcode 27 yet: an app built with the iOS 27 SDK must use the UIScene life
+    # cycle or it won't launch on iOS 27 (Apple TN3187), and Ateam Go doesn't yet.
+    # 1.4.8 (45), built with Xcode 27.1, was rejected for crashing on launch. Move
+    # back once it does: Apple requires the iOS 27 SDK for uploads from April 2027
+    # (altool warning 90725 on every upload built with Xcode 26).
+    runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
@@ -129,7 +133,7 @@ jobs:
     name: Build and upload to TestFlight
     needs: bump
     if: needs.bump.outputs.release == 'true'
-    runs-on: xcode-27
+    runs-on: macos-26 # Xcode 26.6; see the check job
     timeout-minutes: 90
     environment: ios-release
     defaults:
