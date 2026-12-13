@@ -47,130 +47,163 @@ const ORIGINS = {
 	"local-gamma": null,
 	"box-only": "mybox",
 };
+const LOCAL_ONLY = [LOCAL_ALPHA, LOCAL_BETA, LOCAL_GAMMA];
+const LOCAL_ORIGINS = { "local-alpha": null, "local-beta": null, "local-gamma": null };
 
-test("detached window always stays on boundProjectId", () => {
+test("detached window always stays on boundProjectId with no pending selection", () => {
 	expect(
 		resolveActiveProject({
 			boundProjectId: "local-beta",
-			currentId: null,
+			current: { id: null, pending: { projectId: "local-alpha", cardKey: "gh:acme/alpha" } },
 			currentCardKey: null,
-			saved: { projectId: "local-alpha", cardKey: "gh:acme/alpha" },
 			projects: PROJECTS,
 			origins: ORIGINS,
 			projectOrder: ["gh:acme/gamma"],
 		}),
-	).toBe("local-beta");
+	).toEqual({ id: "local-beta", pending: null });
 });
 
-test("keeps currentId when it is still in the reloaded project list", () => {
+test("keeps current id when it is still in the reloaded project list", () => {
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: "box-beta",
+			current: { id: "box-beta", pending: null },
 			currentCardKey: "gh:acme/beta",
-			saved: null,
 			projects: PROJECTS,
 			origins: ORIGINS,
 			projectOrder: ["gh:acme/gamma"],
 		}),
-	).toBe("box-beta");
+	).toEqual({ id: "box-beta", pending: null });
 });
 
 test("keeps the same repo when a box member drops while the local copy remains", () => {
-	const withoutBox = [LOCAL_ALPHA, LOCAL_BETA, LOCAL_GAMMA];
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: "box-beta",
+			current: { id: "box-beta", pending: null },
 			currentCardKey: "gh:acme/beta",
-			saved: { projectId: "box-beta", cardKey: "gh:acme/beta" },
-			projects: withoutBox,
-			origins: { "local-alpha": null, "local-beta": null, "local-gamma": null },
+			projects: LOCAL_ONLY,
+			origins: LOCAL_ORIGINS,
 			projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
 		}),
-	).toBe("local-beta");
+	).toEqual({ id: "local-beta", pending: null });
 });
 
 test("restores the saved active project across reloads instead of projects[0]", () => {
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: null,
+			current: { id: null, pending: { projectId: "local-beta", cardKey: "gh:acme/beta" } },
 			currentCardKey: null,
-			saved: { projectId: "local-beta", cardKey: "gh:acme/beta" },
 			projects: PROJECTS,
 			origins: ORIGINS,
 			projectOrder: ["gh:acme/gamma"],
 		}),
-	).toBe("local-beta");
+	).toEqual({ id: "local-beta", pending: null });
 });
 
 test("restores the saved repo via cardKey if its box copy is absent at launch", () => {
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: null,
+			current: { id: null, pending: { projectId: "box-beta", cardKey: "gh:acme/beta" } },
 			currentCardKey: null,
-			saved: { projectId: "box-beta", cardKey: "gh:acme/beta" },
-			projects: [LOCAL_ALPHA, LOCAL_BETA, LOCAL_GAMMA],
-			origins: { "local-alpha": null, "local-beta": null, "local-gamma": null },
+			projects: LOCAL_ONLY,
+			origins: LOCAL_ORIGINS,
 			projectOrder: ["gh:acme/gamma"],
 		}),
-	).toBe("local-beta");
+	).toEqual({ id: "local-beta", pending: null });
 });
 
-test("falls back to most recent projectOrder before projects[0] when nothing is saved or current vanished", () => {
-	// Initial launch with no saved activeProject yet, but with projectOrder history.
+test("holds a missing box-only project in pending and returns to it once its box appears", () => {
+	const savedBoxOnly = { projectId: "box-only", cardKey: "engine:mybox:box-only" };
+
+	// Startup before snapshot-less box connects: temporarily displays projectOrder[0], keeps pending.
+	const atStartup = resolveActiveProject({
+		boundProjectId: null,
+		current: { id: null, pending: savedBoxOnly },
+		currentCardKey: null,
+		projects: LOCAL_ONLY,
+		origins: LOCAL_ORIGINS,
+		projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
+	});
+	expect(atStartup).toEqual({ id: "local-gamma", pending: savedBoxOnly });
+
+	// Box connects on the next reload: snaps back to box-only and clears pending.
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: null,
-			currentCardKey: null,
-			saved: null,
+			current: atStartup,
+			currentCardKey: "gh:acme/gamma",
 			projects: PROJECTS,
 			origins: ORIGINS,
 			projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
 		}),
-	).toBe("local-gamma");
-
-	// Active box-only project vanished (e.g. box forgotten): falls back to projectOrder[0], not projects[0].
-	expect(
-		resolveActiveProject({
-			boundProjectId: null,
-			currentId: "box-only",
-			currentCardKey: "engine:mybox:box-only",
-			saved: { projectId: "box-only", cardKey: "engine:mybox:box-only" },
-			projects: [LOCAL_ALPHA, LOCAL_BETA, LOCAL_GAMMA],
-			origins: { "local-alpha": null, "local-beta": null, "local-gamma": null },
-			projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
-		}),
-	).toBe("local-gamma");
+	).toEqual({ id: "box-only", pending: null });
 });
 
-test("falls back to projects[0] when there is no saved project or projectOrder, and null when empty", () => {
+test("transiently missing active box-only project falls back to projectOrder[0] and recovers when back", () => {
+	// Wake timeout drops box-only for one read: shows projectOrder[0] (not projects[0]) and remembers box-only.
+	const duringDrop = resolveActiveProject({
+		boundProjectId: null,
+		current: { id: "box-only", pending: null },
+		currentCardKey: "engine:mybox:box-only",
+		projects: LOCAL_ONLY,
+		origins: LOCAL_ORIGINS,
+		projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
+	});
+	expect(duringDrop).toEqual({
+		id: "local-gamma",
+		pending: { projectId: "box-only", cardKey: "engine:mybox:box-only" },
+	});
+
+	// Box offline stand-in / reconnect arrives next: returns to box-only.
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: null,
+			current: duringDrop,
+			currentCardKey: "gh:acme/gamma",
+			projects: PROJECTS,
+			origins: ORIGINS,
+			projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
+		}),
+	).toEqual({ id: "box-only", pending: null });
+});
+
+test("falls back to most recent projectOrder before projects[0], and preserves pending when empty", () => {
+	expect(
+		resolveActiveProject({
+			boundProjectId: null,
+			current: { id: null, pending: null },
 			currentCardKey: null,
-			saved: null,
+			projects: PROJECTS,
+			origins: ORIGINS,
+			projectOrder: ["gh:acme/gamma", "gh:acme/beta"],
+		}),
+	).toEqual({ id: "local-gamma", pending: null });
+
+	expect(
+		resolveActiveProject({
+			boundProjectId: null,
+			current: { id: null, pending: null },
+			currentCardKey: null,
 			projects: PROJECTS,
 			origins: ORIGINS,
 			projectOrder: [],
 		}),
-	).toBe("local-alpha");
+	).toEqual({ id: "local-alpha", pending: null });
 
+	const pendingBox = { projectId: "box-only", cardKey: "engine:mybox:box-only" };
 	expect(
 		resolveActiveProject({
 			boundProjectId: null,
-			currentId: "local-beta",
-			currentCardKey: "gh:acme/beta",
-			saved: null,
+			current: { id: null, pending: pendingBox },
+			currentCardKey: null,
 			projects: [],
 			origins: {},
-			projectOrder: ["gh:acme/gamma"],
+			projectOrder: [],
 		}),
-	).toBeNull();
+	).toEqual({ id: null, pending: pendingBox });
 });
 
 test("saved active project survives storage round-trip and ignores corrupt JSON", () => {

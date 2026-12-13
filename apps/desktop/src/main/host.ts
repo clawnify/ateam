@@ -180,6 +180,9 @@ const CONNECT_TIMEOUT_MS = 20_000;
 // SSH needs none of this — a dead ssh child exits and closes the pipe for real.
 const WS_PING_INTERVAL_MS = 15_000;
 const WS_PING_TIMEOUT_MS = 10_000;
+// Shorter than MERGE_TIMEOUT_MS (10s) so half-open sockets caught on wake swap
+// to their offline stand-in before a merged projects:list read times out.
+const WS_RESUME_PING_TIMEOUT_MS = 5_000;
 // A held box's board is re-read this long after its first change, so a burst of
 // updates costs one read and what is kept for its sleep is at most this stale.
 const SNAPSHOT_DELAY_MS = 10_000;
@@ -336,7 +339,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	const unbinders = new Map<string | null, () => void>();
 	// Per-alias health probes (ws only) — cleared on disconnect so a dropped box
 	// stops pinging a socket nobody is listening to.
-	const probes = new Map<string, { timer: ReturnType<typeof setInterval>; check: () => void }>();
+	const probes = new Map<
+		string,
+		{ timer: ReturnType<typeof setInterval>; check: (timeoutMs?: number) => void }
+	>();
 	// alias → the SystemInfo learned at handshake. A held engine's identity doesn't
 	// change while it's held (its agent list can, and installAgent refreshes it), so
 	// every status read answers from here instead of asking the box again. Asking was
@@ -903,12 +909,12 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		alias: string,
 		backend: Backend,
 		rpc: RpcClient,
-	): { timer: ReturnType<typeof setInterval>; check: () => void } {
+	): { timer: ReturnType<typeof setInterval>; check: (timeoutMs?: number) => void } {
 		let inFlight = false;
-		const check = () => {
+		const check = (timeoutMs = WS_PING_TIMEOUT_MS) => {
 			if (inFlight) return;
 			inFlight = true;
-			void withTimeout(rpc.call(CH.systemHello), WS_PING_TIMEOUT_MS)
+			void withTimeout(rpc.call(CH.systemHello), timeoutMs)
 				.catch(() => {
 					if (backends.get(alias) === backend) lose(alias);
 				})
@@ -916,14 +922,14 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 					inFlight = false;
 				});
 		};
-		const timer = setInterval(check, WS_PING_INTERVAL_MS);
+		const timer = setInterval(() => check(), WS_PING_INTERVAL_MS);
 		// Never hold the app open just to ping a box.
 		timer.unref?.();
 		return { timer, check };
 	}
 
 	function probeConnections(): void {
-		for (const p of probes.values()) p.check();
+		for (const p of probes.values()) p.check(WS_RESUME_PING_TIMEOUT_MS);
 	}
 
 	/** The user let go of a box: drop it and leave it be until they connect again. */
