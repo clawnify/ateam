@@ -11,8 +11,8 @@ import {
 	type Effort,
 	isEffort,
 } from "@ateam/protocol";
-import { shell } from "./headless";
 import { JsonProcess } from "./lead/runtime";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "./login-env";
 
 const pexec = promisify(execFile);
 
@@ -202,13 +202,13 @@ async function claudeEffort(cwd: string): Promise<AgentEffort | null> {
 	// Send only SDK control requests. Safe mode retains the configured model
 	// while skipping project hooks, plugins, skills, and MCP servers.
 	const child = spawn(
-		shell,
+		defaultShell(),
 		[
-			"-lc",
+			hasResolvedLoginEnv() ? "-c" : "-lc",
 			`test -n "$CLAUDE_CODE_EFFORT_LEVEL" && echo ${CLAUDE_EFFORT_ENV}; ` +
 				"exec claude -p --safe-mode --no-session-persistence --input-format stream-json --output-format stream-json --verbose",
 		],
-		{ cwd, stdio: ["pipe", "pipe", "ignore"] },
+		{ cwd, env: childShellEnv(), stdio: ["pipe", "pipe", "ignore"] },
 	);
 	const lines = createInterface({ input: child.stdout });
 	const stop = () => {
@@ -473,20 +473,25 @@ export function parseOpencodeCapabilities(input: {
 }
 
 async function opencodeEffort(cwd: string): Promise<AgentEffort | null> {
-	const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	const env = childShellEnv();
+	const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
 	const statePath = join(stateHome, "opencode", "model.json");
+	const shellPath = defaultShell();
+	const flag = hasResolvedLoginEnv() ? "-c" : "-lc";
 
 	const [modelsOut, configOut, stateJson] = await Promise.all([
-		pexec(shell, ["-lc", "opencode models --pure"], {
+		pexec(shellPath, [flag, "opencode models --pure"], {
 			cwd,
+			env,
 			timeout: PROBE_TIMEOUT_MS,
 			maxBuffer: 4 * 1024 * 1024,
 		}).then(
 			(r) => r.stdout,
 			() => "",
 		),
-		pexec(shell, ["-lc", "opencode debug config --pure"], {
+		pexec(shellPath, [flag, "opencode debug config --pure"], {
 			cwd,
+			env,
 			timeout: PROBE_TIMEOUT_MS,
 			maxBuffer: 4 * 1024 * 1024,
 		}).then(
