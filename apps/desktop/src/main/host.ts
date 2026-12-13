@@ -922,7 +922,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		};
 		const armDeadline = (timeoutMs: number) => {
 			clearDeadline();
-			deadlineAt = Date.now() + timeoutMs;
+			deadlineAt = performance.now() + timeoutMs;
 			deadlineTimer = setTimeout(() => {
 				deadlineTimer = null;
 				deadlineAt = 0;
@@ -932,7 +932,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		};
 		const check = (timeoutMs = WS_PING_TIMEOUT_MS) => {
 			if (inFlight) {
-				if (Date.now() + timeoutMs < deadlineAt) armDeadline(timeoutMs);
+				if (performance.now() + timeoutMs < deadlineAt) armDeadline(timeoutMs);
 				return;
 			}
 			inFlight = true;
