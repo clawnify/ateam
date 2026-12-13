@@ -262,6 +262,7 @@ export function agentCommand(
 		/** Working dir to scope agent mode to (the task's worktree). */
 		cwd?: string;
 		prompt?: string;
+		model?: string | null;
 		effort?: Effort | null;
 		/** Id to pin a FRESH conversation to, so this tab can be resumed by name. */
 		sessionId?: string;
@@ -293,10 +294,23 @@ export function agentCommand(
 	// agy 1.5.19 uses --add-dir for the agent's workspace roots even when its
 	// terminal already starts in that directory. Without it hooks can be absent.
 	if (agent.id === "antigravity" && opts.cwd) cmd += " --add-dir " + sq(opts.cwd);
-	if (opts.effort && agent.id === "codex") {
-		cmd = `${cmd} -c model_reasoning_effort=${sq(JSON.stringify(opts.effort))}`;
-	} else if (opts.effort && agent.id === "claude") {
-		cmd = `${cmd} --effort ${sq(opts.effort)}`;
+	// Per-launch model and effort overrides apply only to fresh conversations;
+	// resumed sessions keep the conversation's own settings.
+	if (!resumeOne && !opts.resume) {
+		if (
+			opts.model &&
+			(agent.id === "claude" ||
+				agent.id === "codex" ||
+				agent.id === "opencode" ||
+				agent.id === "antigravity")
+		) {
+			cmd = `${cmd} --model ${sq(opts.model)}`;
+		}
+		if (opts.effort && agent.id === "codex") {
+			cmd = `${cmd} -c model_reasoning_effort=${sq(JSON.stringify(opts.effort))}`;
+		} else if (opts.effort && (agent.id === "claude" || agent.id === "antigravity")) {
+			cmd = `${cmd} --effort ${sq(opts.effort)}`;
+		}
 	}
 	// Only a fresh launch takes an id: a resumed conversation already has one,
 	// and handing it a second would either be refused or fork it in two.
