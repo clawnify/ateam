@@ -14,7 +14,7 @@
 // login shell included. A Codex without the subcommand fails at once (exit 2,
 // "unexpected argument '--thread'") without starting anything.
 import { execFile } from "node:child_process";
-import { shell } from "./headless";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "./login-env";
 
 const QUEUE_TIMEOUT_MS = 30_000;
 
@@ -23,8 +23,11 @@ export type RunShell = (command: string, cwd: string) => Promise<{ ok: boolean; 
 
 const runShell: RunShell = (command, cwd) =>
 	new Promise((resolve) => {
-		execFile(shell, ["-lc", command], { cwd, timeout: QUEUE_TIMEOUT_MS }, (err, stdout) =>
-			resolve({ ok: !err, stdout: String(stdout) }),
+		execFile(
+			defaultShell(),
+			[hasResolvedLoginEnv() ? "-c" : "-lc", command],
+			{ cwd, env: childShellEnv(), timeout: QUEUE_TIMEOUT_MS },
+			(err, stdout) => resolve({ ok: !err, stdout: String(stdout) }),
 		);
 	});
 

@@ -1,31 +1,42 @@
-// Resolving the user's real login environment.
+// Resolving the user's real interactive login environment.
 //
-// A macOS app launched from Finder (or relaunched by the updater) inherits
-// launchd's PATH — `/usr/bin:/bin:/usr/sbin:/sbin` — not the user's. Nearly
-// everything this engine shells out to lives outside it: the agent CLIs
-// (`claude`, `codex`, `opencode`), `gh` for every GitHub operation, and the
-// headless turns behind task tagging and AI search. So the engine resolves the
-// login shell's PATH once at startup and adopts it into `process.env`, which
-// every child then inherits.
+// Two hosts lose the user's real shell environment:
+//   - A macOS app launched from Finder (or relaunched by the updater) inherits
+//     launchd's PATH (`/usr/bin:/bin:/usr/sbin:/sbin`), not `~/.zshrc`.
+//   - A Linux box daemon started by systemd or a Sprite keeper runs under
+//     non-interactive `bash -lc`, so Ubuntu/Debian's `~/.bashrc` exits on its
+//     interactive guard (`case $- in *i*) ;; *) return;; esac`), dropping nvm,
+//     npm/npx/pnpm globals, bun, cargo, pyenv, opencode, infisical, supabase,
+//     and every other rc-configured CLI and variable.
 //
-// The hard part is not the probe, it is what happens when the probe MISSES.
-// One silent miss used to break agent launch, agent detection, tagging, AI
-// search and every `gh` call for the whole life of the app, with no recovery
-// but a restart (VS Code carries the same single-shot design, which is why its
-// failure dialog offers a "Restart" button). Three layers make a miss
-// survivable here: a background retry, the last PATH that resolved on this
-// machine, and finally the dirs agent CLIs are actually installed into.
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+// So the engine resolves the user's interactive login shell (`$SHELL -ilc`,
+// falling back to `-lc`) once at startup and refreshes it when shell rc files
+// change or on demand. Only `PATH` (sanitized and deduplicated) is persisted
+// in SQLite; only `PATH` and `LANG` are adopted onto the engine's own
+// `process.env`; the remaining user-added/changed shell variables stay in
+// memory and flow into child agent/tool spawns via `childShellEnv()`.
+//
+// Three layers make a startup miss survivable: a background retry, the last
+// PATH that resolved on this machine, and finally the dirs CLIs install into.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { defaultShell } from "@ateam/agents";
 import { type AteamDb, repo } from "@ateam/db";
+import { PROXY_ENV_NAMES } from "./proxy/config";
 
-const pexec = promisify(execFile);
+export { defaultShell };
 
 /** VS Code's default, and its FAQ's answer to "why did resolution time out". */
 export const PROBE_TIMEOUT_MS = 10_000;
+
+/** Cap the `-lc` fallback when `-ilc` failed or timed out. */
+const LOGIN_FALLBACK_TIMEOUT_MS = 5_000;
+
+/** Guard against a noisy rc file dumping megabytes onto stdout. */
+const MAX_PROBE_STDOUT = 2 * 1024 * 1024;
 
 /**
  * Backoff for re-probing after a miss. A miss is nearly always contention at
@@ -48,12 +59,46 @@ const PROBE_ENV = {
 	ZSH_TMUX_AUTOSTARTED: "true",
 };
 
-const MARKER = /__ATEAM_PATH__([\s\S]*?)__SEP__([\s\S]*?)__END__/;
-const PROBE_CMD = 'printf "__ATEAM_PATH__%s__SEP__%s__END__" "$PATH" "${LANG:-}"';
+/** Ephemeral/control vars that must never be copied from a probe into child spawns. */
+const STRIP_EXACT = new Set<string>([
+	"PATH",
+	"LANG",
+	"SHLVL",
+	"PWD",
+	"OLDPWD",
+	"_",
+	"PS1",
+	"PS2",
+	"PROMPT_COMMAND",
+	"RANDOM",
+	"LINENO",
+	"BASH_EXECUTION_STRING",
+	"PPID",
+	"SECONDS",
+	"COLUMNS",
+	"LINES",
+	"IFS",
+	"OPTIND",
+	"OPTARG",
+	"HISTCMD",
+	"MAILCHECK",
+	"TERM",
+	"TERM_PROGRAM",
+	"TERM_PROGRAM_VERSION",
+	"TERM_SESSION_ID",
+	"ELECTRON_RUN_AS_NODE",
+	...Object.keys(PROBE_ENV),
+]);
+
+const STRIP_PREFIXES = ["ATEAM_", "GROVE_", "ELECTRON_", "BASH_FUNC_"];
+
+const PROXY_ENV_SET = new Set<string>(PROXY_ENV_NAMES);
 
 export interface LoginEnv {
 	path: string;
 	lang: string;
+	/** Filtered env vars added/changed by the user's shell rc (in-memory only). */
+	vars?: Record<string, string>;
 }
 
 /**
@@ -75,12 +120,44 @@ export function fallbackBinDirs(home: string = homedir()): string[] {
 }
 
 /**
+ * Shell startup files and nvm default alias whose edits signal that a newly
+ * installed CLI may have added a directory to PATH or updated shell vars.
+ */
+export function shellRcPaths(home: string = homedir()): string[] {
+	return [
+		join(home, ".bashrc"),
+		join(home, ".bash_profile"),
+		join(home, ".bash_login"),
+		join(home, ".profile"),
+		join(home, ".zshrc"),
+		join(home, ".zprofile"),
+		join(home, ".zshenv"),
+		join(home, ".config", "fish", "config.fish"),
+		join(home, ".nvm", "alias", "default"),
+	];
+}
+
+/** True when any watched shell rc file was modified after `sinceMs`. */
+export function shellRcChangedSince(sinceMs: number, home: string = homedir()): boolean {
+	if (sinceMs <= 0) return false;
+	for (const file of shellRcPaths(home)) {
+		try {
+			if (statSync(file).mtimeMs > sinceMs) return true;
+		} catch {
+			/* absent or unreadable */
+		}
+	}
+	return false;
+}
+
+/**
  * This PATH is adopted into every child process the app spawns, so it is a
  * trust boundary: reject anything that doesn't look like one. Control
  * characters genuinely arrive here — a TERM-driven reset sequence leaking into
  * captured output is a known failure of this technique (fix-path#6) — and a
  * PATH naming no directory that exists is a parse that went wrong rather than
- * an answer from the shell.
+ * an answer from the shell. Duplicate segments are collapsed, preserving first
+ * occurrence so tool precedence stays exact.
  */
 export function sanitizeLoginPath(raw: string): string | null {
 	const clean = raw
@@ -88,7 +165,13 @@ export function sanitizeLoginPath(raw: string): string | null {
 		.replace(/\u001B\[[0-9;?]*[\u0020-\u002F]*[@-~]/g, "")
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
 		.replace(/[\u0000-\u001F\u007F]/g, "");
-	const dirs = clean.split(":").filter(Boolean);
+	const seen = new Set<string>();
+	const dirs: string[] = [];
+	for (const d of clean.split(":")) {
+		if (!d || seen.has(d)) continue;
+		seen.add(d);
+		dirs.push(d);
+	}
 	if (!dirs.some((d) => d.startsWith("/") && existsSync(d))) return null;
 	return dirs.join(":");
 }
@@ -100,77 +183,241 @@ export function appendMissingDirs(path: string, dirs: string[]): string {
 	return [...own, ...dirs.filter((d) => !have.has(d))].join(":");
 }
 
-/** One probe of the login shell. Null on any failure — timeout, junk, non-zero exit. */
-export async function probeLoginEnv(
-	shell = process.env.SHELL || "/bin/zsh",
-	env: NodeJS.ProcessEnv = process.env,
-): Promise<LoginEnv | null> {
-	try {
-		// Interactive AND login: PATH is very often exported from ~/.zshrc, which a
-		// non-interactive shell never reads, rather than from ~/.zprofile. Same
-		// flags VS Code and shell-env use.
-		const { stdout } = await pexec(shell, ["-ilc", PROBE_CMD], {
-			encoding: "utf8",
-			timeout: PROBE_TIMEOUT_MS,
-			env: { ...env, ...PROBE_ENV },
-		});
-		const m = stdout.match(MARKER);
-		if (!m?.[1]) return null;
-		const path = sanitizeLoginPath(m[1]);
-		return path ? { path, lang: m[2] ?? "" } : null;
-	} catch {
-		return null;
+const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** Extract user-added/changed shell variables, dropping ephemera and Ateam/Electron internals. */
+export function extractShellVars(
+	probed: Record<string, string>,
+	baseInput: NodeJS.ProcessEnv,
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [key, val] of Object.entries(probed)) {
+		if (typeof val !== "string") continue;
+		if (STRIP_EXACT.has(key)) continue;
+		if (STRIP_PREFIXES.some((p) => key.startsWith(p))) continue;
+		if (baseInput[key] === val) continue;
+		out[key] = val;
 	}
+	return out;
+}
+
+/**
+ * Snapshot the initial boot env before the engine ever mutates `env.PATH`.
+ * Every subsequent probe starts from this clean base so refreshes never
+ * compound duplicate PATH segments or keep deleted/switched nvm versions.
+ */
+const bootEnvs = new WeakMap<NodeJS.ProcessEnv, Record<string, string>>();
+
+function bootSnapshot(env: NodeJS.ProcessEnv): Record<string, string> {
+	let snap = bootEnvs.get(env);
+	if (!snap) {
+		snap = {};
+		for (const [k, v] of Object.entries(env)) {
+			if (typeof v === "string") snap[k] = v;
+		}
+		bootEnvs.set(env, snap);
+	}
+	return snap;
+}
+
+function runShellEnvProbe(
+	shell: string,
+	flag: "-ilc" | "-lc",
+	baseInput: NodeJS.ProcessEnv,
+	execPath: string,
+	timeoutMs: number,
+): Promise<Record<string, string> | null> {
+	const marker = `__ATEAM_ENV_${randomUUID()}__`;
+	// No single/double quotes, `$`, or backslashes in the JS body so it runs
+	// identically under bash, zsh, sh, dash, fish, and tcsh. Marker arrives in
+	// argv[1] (never in process.env) so it cannot collide with JSON output.
+	const js = "const m=process.argv[1];process.stdout.write(m+JSON.stringify(process.env)+m)";
+	const cmd = `${sq(execPath)} -e ${sq(js)} ${marker}`;
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (result: Record<string, string> | null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(result);
+		};
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(shell, [flag, cmd], {
+				stdio: ["ignore", "pipe", "ignore"],
+				env: { ...baseInput, ...PROBE_ENV, ELECTRON_RUN_AS_NODE: "1" },
+			});
+		} catch {
+			return finish(null);
+		}
+		const timer = setTimeout(() => {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				/* already gone */
+			}
+			finish(null);
+		}, timeoutMs);
+		let stdout = "";
+		child.stdout?.on("data", (chunk: Buffer) => {
+			if (stdout.length < MAX_PROBE_STDOUT) {
+				stdout += chunk.toString("utf8");
+			}
+		});
+		child.on("error", () => finish(null));
+		child.on("close", (code) => {
+			if (code !== 0) return finish(null);
+			const start = stdout.indexOf(marker);
+			if (start === -1) return finish(null);
+			const bodyStart = start + marker.length;
+			const end = stdout.indexOf(marker, bodyStart);
+			if (end === -1) return finish(null);
+			try {
+				const parsed = JSON.parse(stdout.slice(bodyStart, end)) as unknown;
+				if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return finish(null);
+				const out: Record<string, string> = {};
+				for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+					if (typeof v === "string") out[k] = v;
+				}
+				finish(out);
+			} catch {
+				finish(null);
+			}
+		});
+	});
+}
+
+/**
+ * One probe of the user's shell. Tries interactive login (`-ilc`) first so
+ * `~/.bashrc` and `~/.zshrc` are loaded, then falls back to non-interactive
+ * login (`-lc`) if `-ilc` fails or times out. Null on total failure.
+ */
+export async function probeLoginEnv(
+	shell = defaultShell(),
+	env: NodeJS.ProcessEnv = process.env,
+	opts: { execPath?: string; timeoutMs?: number } = {},
+): Promise<LoginEnv | null> {
+	const baseInput = bootSnapshot(env);
+	const execPath = opts.execPath ?? process.execPath;
+	const timeoutMs = opts.timeoutMs ?? PROBE_TIMEOUT_MS;
+	const probed =
+		(await runShellEnvProbe(shell, "-ilc", baseInput, execPath, timeoutMs)) ??
+		(await runShellEnvProbe(
+			shell,
+			"-lc",
+			baseInput,
+			execPath,
+			Math.min(timeoutMs, LOGIN_FALLBACK_TIMEOUT_MS),
+		));
+	if (!probed?.PATH) return null;
+	const path = sanitizeLoginPath(probed.PATH);
+	if (!path) return null;
+	return {
+		path,
+		lang: probed.LANG ?? "",
+		vars: extractShellVars(probed, baseInput),
+	};
+}
+
+/**
+ * How often a refresh is allowed to pay for a real probe when no rc file was
+ * modified. An interactive login shell can take up to PROBE_TIMEOUT_MS to
+ * answer, so callers must not each spend that on an unchanged machine.
+ */
+export const REFRESH_MIN_INTERVAL_MS = 60_000;
+let lastRefreshAt = 0;
+let lastRefreshWallMs = 0;
+let resolvedVars: Record<string, string> = {};
+let resolvedOnce = false;
+
+/** Whether a real shell probe succeeded in this process. */
+export function hasResolvedLoginEnv(): boolean {
+	return resolvedOnce;
+}
+
+/** Wall-clock timestamp of the last probe/adoption (0 until first run). */
+export function lastLoginEnvRefreshAt(): number {
+	return lastRefreshWallMs;
+}
+
+/** Test seam: forget prior refresh timestamps and captured shell vars. */
+export function resetLoginPathRefresh(): void {
+	lastRefreshAt = 0;
+	lastRefreshWallMs = 0;
+	resolvedVars = {};
+	resolvedOnce = false;
+}
+
+/**
+ * Build the environment for a child agent or tool process: starts from
+ * `baseEnv` (typically `process.env`), layers user shell rc variables captured
+ * in memory (without letting stale rc proxy settings overwrite an active
+ * `BoxProxy` setting in `baseEnv`), then applies explicit `overrides`.
+ */
+export function childShellEnv(
+	baseEnv: NodeJS.ProcessEnv = process.env,
+	overrides?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+	const out: NodeJS.ProcessEnv = {};
+	for (const [k, v] of Object.entries(baseEnv)) {
+		if (v !== undefined) out[k] = v;
+	}
+	for (const [k, v] of Object.entries(resolvedVars)) {
+		// BoxProxy owns PROXY_ENV_NAMES on process.env while active.
+		if (PROXY_ENV_SET.has(k) && out[k] !== undefined) continue;
+		out[k] = v;
+	}
+	if (overrides) {
+		for (const [k, v] of Object.entries(overrides)) {
+			if (v !== undefined) out[k] = v;
+		}
+	}
+	return out;
 }
 
 /**
  * Take a resolved login environment as this process's own. `at` is when the
  * resolution happened, on the caller's clock — one clock per mechanism, so an
  * injected one in a test isn't quietly overruled by the wall clock in here.
+ *
+ * Only `PATH` is persisted to SQLite (never secrets or arbitrary shell vars),
+ * and only `PATH` + `LANG` are written to `env` so user rc vars cannot
+ * destabilize the engine or Electron runtime.
  */
 function adoptLoginEnv(db: AteamDb, env: NodeJS.ProcessEnv, resolved: LoginEnv, at: number): void {
 	env.PATH = resolved.path;
 	// GUI apps also launch with no LANG, and pbcopy then reads UTF-8 as Mac OS
 	// Roman — copying "→ — €" out of a terminal yields mojibake.
 	if (!env.LANG) env.LANG = resolved.lang || "en_US.UTF-8";
+	resolvedVars = resolved.vars ? { ...resolved.vars } : {};
+	resolvedOnce = true;
 	repo.updateSettings(db, { loginPath: resolved.path });
 	// Startup counts as a resolution, so the first refresh after launch is a
 	// no-op rather than a second probe of a machine nothing has changed yet.
 	lastRefreshAt = at;
+	lastRefreshWallMs = Date.now();
 }
 
 /**
- * How often a refresh is allowed to pay for a real probe. An interactive login
- * shell can take up to PROBE_TIMEOUT_MS to answer, so the callers below (the
- * agent catalog, and a launch about to be refused) must not each spend that.
- */
-export const REFRESH_MIN_INTERVAL_MS = 60_000;
-let lastRefreshAt = 0;
-
-/** Test seam: forget that a refresh just happened. */
-export function resetLoginPathRefresh(): void {
-	lastRefreshAt = 0;
-}
-
-/**
- * Re-resolve the login shell's PATH and adopt it, if one hasn't been resolved
- * recently.
+ * Re-resolve the user's interactive login shell environment and adopt it, if
+ * one hasn't been resolved recently or a watched shell rc file was edited.
  *
  * `ensureLoginEnv` runs ONCE at startup and returns the moment a probe lands,
  * so without this the PATH this process spawns everything with is a snapshot of
  * the machine as it was when the app opened. A CLI installed afterwards — by
- * this app's own installer, by brew, by a terminal — stays invisible until the
- * app is restarted, and "restart Ateam" becomes the unwritten last step of
- * every install. Observed with `opencode`: the installer appended to ~/.zshrc,
- * a fresh login shell found it, and the running app could not.
+ * this app's own installer, by brew, by nvm/npm, by a terminal — stays
+ * invisible until the app is restarted, and "restart Ateam" becomes the
+ * unwritten last step of every install.
  *
- * Returns whether the PATH changed, so a caller can say something happened.
+ * Returns whether `PATH` changed, so a caller can re-probe binaries only when
+ * the search path moved.
  */
 export async function refreshLoginPath(opts: {
 	db: AteamDb;
 	env?: NodeJS.ProcessEnv;
 	probe?: () => Promise<LoginEnv | null>;
 	platform?: NodeJS.Platform;
+	home?: string;
 	now?: () => number;
 	/** Probe even if one ran recently — for the moment right after an install. */
 	force?: boolean;
@@ -178,18 +425,20 @@ export async function refreshLoginPath(opts: {
 	const {
 		db,
 		env = process.env,
-		probe = () => probeLoginEnv(),
 		platform = process.platform,
+		home = homedir(),
+		probe = () => probeLoginEnv(defaultShell(env, platform), env),
 		now = Date.now,
 		force = false,
 	} = opts;
-	// Same reason ensureLoginEnv skips it: only a GUI launch loses the
-	// environment. A Linux daemon was started FROM the login shell, and its
-	// PTYs re-read the profile on every spawn.
-	if (platform !== "darwin") return false;
+	if (platform === "win32") return false;
+	// Ensure boot snapshot exists before the first adoption mutates env.PATH.
+	bootSnapshot(env);
 	const at = now();
-	if (!force && at - lastRefreshAt < REFRESH_MIN_INTERVAL_MS) return false;
+	const rcChanged = !force && shellRcChangedSince(lastRefreshWallMs, home);
+	if (!force && !rcChanged && at - lastRefreshAt < REFRESH_MIN_INTERVAL_MS) return false;
 	lastRefreshAt = at;
+	lastRefreshWallMs = Date.now();
 	const resolved = await probe();
 	if (!resolved) return false;
 	const before = env.PATH;
@@ -209,7 +458,8 @@ export interface EnsureLoginEnvOptions {
 }
 
 /**
- * Adopt the login shell's PATH (and LANG) into `env`, then keep trying in the
+ * Adopt the interactive login shell's PATH (and LANG) into `env` (and keep its
+ * user shell vars in memory for child spawns), then keep trying in the
  * background until one probe succeeds. Awaiting the first attempt is
  * deliberate: agent detection and `gh` run within a second of the engine coming
  * up, and a wrong answer there is what the user sees.
@@ -219,14 +469,14 @@ export async function ensureLoginEnv(opts: EnsureLoginEnvOptions): Promise<void>
 		db,
 		log,
 		env = process.env,
-		probe = () => probeLoginEnv(),
 		platform = process.platform,
 		home = homedir(),
+		probe = () => probeLoginEnv(defaultShell(env, platform), env),
 		retryDelaysMs = RETRY_DELAYS_MS,
 	} = opts;
-	// Only a GUI launch loses the environment; a Linux box runs the daemon from
-	// the login shell that started it.
-	if (platform !== "darwin") return;
+	if (platform === "win32") return;
+	// Capture boot env before any adoption mutates env.PATH.
+	bootSnapshot(env);
 
 	const adopt = (resolved: LoginEnv): void => adoptLoginEnv(db, env, resolved, Date.now());
 
@@ -237,8 +487,8 @@ export async function ensureLoginEnv(opts: EnsureLoginEnvOptions): Promise<void>
 	}
 
 	// Fall back, best first: the last PATH that worked on this machine, then the
-	// dirs agent CLIs install into. Both only ever ADD to what launchd gave us,
-	// and both are replaced the moment a retry succeeds.
+	// dirs agent CLIs install into. Both only ever ADD to what the init system
+	// gave us, and both are replaced the moment a retry succeeds.
 	const remembered = repo.getSettings(db).loginPath;
 	if (remembered) {
 		log("[ateam] login-shell probe failed; using the PATH last resolved on this machine");

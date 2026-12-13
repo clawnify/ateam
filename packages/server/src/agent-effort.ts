@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { type AgentEffort, isEffort } from "@ateam/protocol";
-import { shell } from "./headless";
 import { JsonProcess } from "./lead/runtime";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "./login-env";
 
 const PROBE_TIMEOUT_MS = 4_000;
 const pendingProbes = new Map<string, Promise<AgentEffort | null>>();
@@ -74,13 +74,13 @@ async function claudeEffort(cwd: string): Promise<AgentEffort | null> {
 	// Send only SDK control requests. Safe mode retains the configured model
 	// while skipping project hooks, plugins, skills, and MCP servers.
 	const child = spawn(
-		shell,
+		defaultShell(),
 		[
-			"-lc",
+			hasResolvedLoginEnv() ? "-c" : "-lc",
 			`test -n "$CLAUDE_CODE_EFFORT_LEVEL" && echo ${CLAUDE_EFFORT_ENV}; ` +
 				"exec claude -p --safe-mode --no-session-persistence --input-format stream-json --output-format stream-json --verbose",
 		],
-		{ cwd, stdio: ["pipe", "pipe", "ignore"] },
+		{ cwd, env: childShellEnv(), stdio: ["pipe", "pipe", "ignore"] },
 	);
 	const lines = createInterface({ input: child.stdout });
 	const stop = () => {

@@ -149,7 +149,7 @@ const WS_DEFAULT_PORT = 8787;
 // git identity: once the box is signed into GitHub, derive name+email from the account
 // — `gh auth login` authenticates but does NOT set the commit identity. `\\(` becomes
 // `\(` in the string so jq gets its interpolation syntax.
-const READINESS_PROBE = `GH=$(command -v gh || true)
+const READINESS_PROBE = `GH=$(command -v gh || DISABLE_AUTO_UPDATE=true bash -ilc 'p=$(command -v gh 2>/dev/null) && printf "\\n__ATEAM_BIN__%s\\n" "$p"' </dev/null 2>/dev/null | sed -n 's/^__ATEAM_BIN__//p' | tail -n 1 || true)
 SIGNED=0; LOGIN=""
 if [ -n "$GH" ] && "$GH" auth status >/dev/null 2>&1; then
 	SIGNED=1
@@ -1454,9 +1454,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		const agent = getAgent(agentId);
 		if (!agent?.install) throw new Error(`Don't know how to install "${agentId}".`);
 		if (!backends.has(alias)) throw new Error(`Not connected to "${alias}".`);
-		// Run the official installer in a login shell (PATH/profile set up), then confirm
-		// the binary is on the login PATH the daemon will actually spawn it from.
-		const remote = `bash -lc '${agent.install} && command -v ${agent.bin}'`;
+		// Run the official installer in a login shell, then confirm the binary
+		// resolves on either the login or interactive-login PATH (the engine
+		// adopts ~/.bashrc via -ilc on startup and refresh).
+		const remote = `bash -lc '${agent.install} && { command -v ${agent.bin} || DISABLE_AUTO_UPDATE=true bash -ilc "command -v ${agent.bin}" </dev/null 2>/dev/null; }'`;
 		const result = await sshExec(alias, remote, {
 			onData: (chunk) =>
 				broadcast(HOST_CH.evtInstallLog, { dest: alias, chunk } satisfies InstallLogEvent),
