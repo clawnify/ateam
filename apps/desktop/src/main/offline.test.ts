@@ -68,6 +68,9 @@ test("an offline box's cards merge into the board and route back to it", async (
 	expect(await agg.handle(CH.ptyListForTask, ["tBox"])).toEqual([]);
 	// Anything that would reach the engine is refused, recognisably.
 	await expect(agg.handle(CH.ptySpawnAgent, [{ taskId: "tBox" }])).rejects.toThrow(OFFLINE_ERROR);
+	await expect(
+		agg.handle(CH.tasksSetWaiting, ["tBox", { reason: "review", until: Date.now() + 60_000 }]),
+	).rejects.toThrow(OFFLINE_ERROR);
 });
 
 test("rehome hands an offline box's ids to the live engine that replaces it", async () => {
