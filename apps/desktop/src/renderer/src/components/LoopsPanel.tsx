@@ -30,7 +30,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useBoxName } from "../box-name";
 import { moveLoop } from "../lib/loop-move";
 import { AgentPicker } from "./AgentPicker";
-import { EffortPicker } from "./EffortPicker";
+import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
+import { ModelPicker } from "./ModelPicker";
 import { EnvironmentPicker, type EnvOption } from "./EnvironmentPicker";
 import { SCHEDULE_PRESETS, type ScheduleKind, SchedulePicker } from "./SchedulePicker";
 
@@ -153,6 +154,7 @@ export function LoopForm({
 	const [name, setName] = useState(editing?.title ?? start?.name ?? "");
 	const [prompt, setPrompt] = useState(editing?.prompt ?? start?.prompt ?? "");
 	const [followUp, setFollowUp] = useState(editing?.followUp ?? start?.followUp ?? "");
+	const [model, setModel] = useState<string | null>(editing?.model ?? null);
 	const [effort, setEffort] = useState<Effort | null>(editing?.effort ?? null);
 	// Default environment: the proposing task's, else this Mac when it has the
 	// repo, else the first box.
@@ -229,6 +231,12 @@ export function LoopForm({
 	// interval, so the save would look applied and not be.
 	const scheduleBlockedBy = gatedBy("loopSchedules");
 	const effortBlockedBy = gatedBy("agentEffort");
+	const modelBlockedBy = gatedBy("agentModel");
+	const capabilities = useAgentCapabilities({
+		projectId: effortBlockedBy === null ? projectId : undefined,
+		agentId,
+		loopId: editing?.id,
+	});
 
 	// The schedule fields to send. A calendar keeps the zone it was set in (so
 	// re-saving from another machine doesn't shift it); a new one takes this
@@ -276,6 +284,7 @@ export function LoopForm({
 						config: {
 							prompt: prompt.trim(),
 							agentId,
+							...(modelBlockedBy === null && model ? { model } : {}),
 							...(effortBlockedBy === null && effort ? { effort } : {}),
 							followUp: followUpBlockedBy === null ? followUp.trim() : "",
 							yolo: autoBlockedBy === null ? yolo : false,
@@ -293,6 +302,7 @@ export function LoopForm({
 					config: {
 						prompt: prompt.trim(),
 						agentId,
+						...(modelBlockedBy === null ? { model } : {}),
 						...(effortBlockedBy === null ? { effort } : {}),
 						followUp: followUpBlockedBy === null ? followUp.trim() : "",
 						yolo: autoBlockedBy === null ? yolo : false,
@@ -309,6 +319,7 @@ export function LoopForm({
 					config: {
 						prompt: prompt.trim(),
 						agentId,
+						...(modelBlockedBy === null && model ? { model } : {}),
 						...(effortBlockedBy === null && effort ? { effort } : {}),
 						followUp: followUpBlockedBy === null ? followUp.trim() : "",
 						yolo: autoBlockedBy === null ? yolo : false,
@@ -396,19 +407,30 @@ export function LoopForm({
 						<AgentPicker
 							agents={agents}
 							value={agentId}
-							onChange={setAgentId}
+							onChange={(next) => {
+								setAgentId(next);
+								if (next !== agentId) setModel(null);
+							}}
 							isAvailable={(id) => agents.find((a) => a.id === id)?.available ?? false}
 							alias={ownerAlias}
 							onInstallAgent={onInstallAgent}
 						/>
 						{effortBlockedBy === null && (
-							<EffortPicker
-								projectId={projectId}
-								agentId={agentId}
-								loopId={editing?.id}
-								value={effort}
-								onChange={setEffort}
-							/>
+							<>
+								<ModelPicker
+									capabilities={capabilities}
+									supported={modelBlockedBy === null}
+									value={model}
+									onChange={setModel}
+								/>
+								<EffortPicker
+									agentId={agentId}
+									capabilities={capabilities}
+									selectedModel={model}
+									value={effort}
+									onChange={setEffort}
+								/>
+							</>
 						)}
 						<EnvironmentPicker environments={envOptions} value={ownerAlias} onChange={pickEnv} />
 						<SchedulePicker

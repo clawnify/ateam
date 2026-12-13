@@ -151,6 +151,51 @@ describe("the launch line", () => {
 		}
 	});
 
+	it("validates model against the live list, resolves effort for that model, and falls back to default", async () => {
+		const read = spyOn(effortDiscovery, "readAgentEffort");
+		read
+			.mockResolvedValueOnce({
+				model: "gemini-4-neon",
+				levels: ["low", "medium", "high", "xhigh"],
+				models: [
+					{
+						id: "gemini-4-neon",
+						label: "Gemini 4 Neon",
+						levels: ["low", "medium", "high", "xhigh"],
+					},
+					{ id: "gemini-4-carbon", label: "Gemini 4 Carbon", levels: ["low", "medium", "high"] },
+				],
+			})
+			.mockResolvedValueOnce({
+				model: "claude-sonnet-5-5",
+				levels: ["low", "high"],
+				models: [{ id: "sonnet", label: "Sonnet", levels: ["low", "high"] }],
+			});
+		try {
+			const matched = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "antigravity",
+				model: "gemini-4-carbon",
+				effort: "xhigh",
+			});
+			const retired = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "claude",
+				model: "retired-model",
+				effort: "high",
+			});
+			expect(matched.model).toBe("gemini-4-carbon");
+			expect(matched.effort).toBe("high");
+			expect(launches[0]?.args.at(-1)).toContain("--model 'gemini-4-carbon' --effort 'high'");
+			expect(retired.model).toBeNull();
+			expect(retired.effort).toBe("high");
+			expect(launches[1]?.args.at(-1)).not.toContain("--model");
+			expect(launches[1]?.args.at(-1)).toContain("--effort 'high'");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it("reports the agent's exit before the pane falls back to a shell", async () => {
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
 		const notify = services.notifyScriptPath;

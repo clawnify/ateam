@@ -29,6 +29,7 @@ import {
 	byLatestActivity,
 	describeMergeResult,
 	effortLabel,
+	modelLabel,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
 	PROTOCOL_VERSION,
@@ -330,6 +331,7 @@ interface ComposeInput {
 	nameAuto: boolean;
 	prompt: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo: boolean;
 	files: string[];
@@ -2202,9 +2204,10 @@ export function App() {
 				if (!input.open) announceStarted(task.id, `${task.name} already has a task`);
 				return;
 			}
-			const { terminalId, effort } = await window.ateam.pty.spawnAgent({
+			const { terminalId, effort, model } = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
 				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
@@ -2213,8 +2216,15 @@ export function App() {
 			});
 			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
 			// Only once the agent is really up: a failed launch shows its error instead.
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
 			if (input.effort && effort !== input.effort) {
-				announceStarted(task.id, `Started ${task.name} · Effort: ${effortLabel(effort ?? null)}`);
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				announceStarted(task.id, `Started ${task.name} · ${notes.join(" · ")}`);
 			} else if (!input.open) announceStarted(task.id, `Started ${task.name}`);
 		});
 
@@ -2884,6 +2894,10 @@ export function App() {
 							agents={agents}
 							envAgents={envAgents}
 							alias={originOf(selectedTask.projectId)}
+							engineProtocol={(() => {
+								const a = originOf(selectedTask.projectId);
+								return a ? envProtocol[a] : undefined;
+							})()}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 							waitActions={waitActions(selectedTask)}
@@ -2897,6 +2911,7 @@ export function App() {
 							confirm={confirm}
 							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
+							onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 							onClose={closeTask}
 						/>
 					) : (view === "board" || view === "lead") && showGetStarted ? (
@@ -3013,6 +3028,10 @@ export function App() {
 									agents={agents}
 									envAgents={envAgents}
 									alias={originOf(selectedTask.projectId)}
+									engineProtocol={(() => {
+										const a = originOf(selectedTask.projectId);
+										return a ? envProtocol[a] : undefined;
+									})()}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 									waitActions={waitActions(selectedTask)}
@@ -3025,6 +3044,7 @@ export function App() {
 									confirm={confirm}
 									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
+									onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 									onClose={closeTask}
 								/>
 							) : null}
@@ -3171,6 +3191,7 @@ export function App() {
 					initialFiles={composerSeed?.files ?? composerFiles}
 					defaultAgentId={composerSeed?.agentId}
 					initialYolo={composerSeed?.yolo}
+					initialModel={composerSeed?.model}
 					initialEffort={composerSeed?.effort}
 					effortMembers={activeMembers}
 					initialAlias={composerSeed?.alias}
@@ -4174,6 +4195,7 @@ export function TaskPanel({
 	agents,
 	envAgents,
 	alias,
+	engineProtocol,
 	onInstallAgent,
 	onOpenProposal,
 	waitActions,
@@ -4187,6 +4209,7 @@ export function TaskPanel({
 	confirm,
 	pinAction,
 	onDelete,
+	onAnnounce,
 	onClose,
 }: {
 	task: TaskDTO;
@@ -4196,6 +4219,8 @@ export function TaskPanel({
 	envAgents: Record<string, string[]>;
 	/** The engine this task runs on; null = this Mac. */
 	alias: Alias;
+	/** Protocol version of the box this task runs on; undefined for this Mac. */
+	engineProtocol?: number;
 	/** Install a coding agent's CLI on this task's environment (the picker's flow). */
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
@@ -4214,6 +4239,8 @@ export function TaskPanel({
 	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
+	/** Show a launch fallback notice (e.g. unavailable model or stepped-down effort). */
+	onAnnounce?: (text: string) => void;
 	onClose: () => void;
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
@@ -4576,20 +4603,38 @@ export function TaskPanel({
 	const composeSession = (input: {
 		prompt: string;
 		agentId: string;
+		model?: string;
+		effort?: Effort;
 		yolo: boolean;
 		files: string[];
 	}) =>
 		run(async () => {
 			setSessionComposerOpen(false);
-			const { terminalId: tid } = await window.ateam.pty.spawnAgent({
+			const {
+				terminalId: tid,
+				model,
+				effort,
+			} = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
+				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
 				files: input.files.length ? input.files : undefined,
 			});
 			await refreshSessions();
 			showTerminal(tid);
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
+			if (input.effort && effort !== input.effort) {
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				onAnnounce?.(`Started session · ${notes.join(" · ")}`);
+			}
 		});
 
 	const shell = () =>
@@ -5176,6 +5221,9 @@ export function TaskPanel({
 						agents={agents}
 						variant="session"
 						sessionAlias={alias}
+						sessionProjectId={task.projectId}
+						sessionTaskId={task.id}
+						sessionSkew={engineProtocol}
 						defaultAgentId={fallbackAgentId}
 						envAgents={envAgents}
 						onInstallAgent={onInstallAgent}

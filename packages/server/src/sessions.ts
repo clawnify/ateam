@@ -6,7 +6,15 @@ import { join, resolve } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
 import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
-import { type AgentStatus, type Effort, isEffort, resolveEffort, runsAgent } from "@ateam/protocol";
+import {
+	type AgentStatus,
+	type Effort,
+	isAgentModel,
+	isEffort,
+	resolveAgentModel,
+	resolveEffort,
+	runsAgent,
+} from "@ateam/protocol";
 import { readAgentEffort } from "./agent-effort";
 import {
 	BOARD_MCP_TOOLS,
@@ -38,6 +46,7 @@ export { shell };
 export interface SpawnAgentInput {
 	taskId: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo?: boolean;
 	resume?: boolean;
@@ -338,7 +347,7 @@ export function spawnAgentInTask(
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
 	restoreRowId?: string,
-): Promise<{ terminalId: string; effort?: Effort | null }> {
+): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }> {
 	// Tracked, so deleting the task waits for a launch already under way instead
 	// of racing it (see worktree-guard.ts).
 	const launch = () =>
@@ -368,7 +377,7 @@ async function launchAgent(
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
 	restoreRowId?: string,
-): Promise<{ terminalId: string; effort?: Effort | null }> {
+): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }> {
 	const task = repo.getTask(services.db, input.taskId);
 	if (!task) throw new Error(`Task not found: ${input.taskId}`);
 	const agent = getAgent(input.agentId);
@@ -482,18 +491,28 @@ async function launchAgent(
 		throw new Error("That session is not restorable");
 	}
 
-	const requestedEffort =
-		!input.agentMode &&
-		!input.resume &&
-		!input.resumeSessionId &&
-		!input.standIn &&
-		isEffort(input.effort)
-			? input.effort
-			: undefined;
-	const capabilities = requestedEffort ? await readAgentEffort(agent.id, task.worktreePath) : null;
-	const effort = requestedEffort
-		? resolveEffort(requestedEffort, capabilities?.levels ?? [])
-		: undefined;
+	const freshOverride =
+		!input.agentMode && !input.resume && !input.resumeSessionId && !input.standIn;
+	const requestedModel =
+		freshOverride && isAgentModel(input.model) ? input.model.trim() : undefined;
+	const requestedEffort = freshOverride && isEffort(input.effort) ? input.effort : undefined;
+	const capabilities =
+		requestedModel || requestedEffort
+			? await readAgentEffort(agent.id, task.worktreePath)
+			: null;
+	// Validate any requested model against the CLI's live allowlist so retired loop
+	// models or cross-box mismatches degrade safely to the CLI's default instead
+	// of crashing launch or passing unvalidated strings to the shell.
+	const matchedModel = requestedModel
+		? resolveAgentModel(requestedModel, capabilities?.models)
+		: null;
+	const model = requestedModel ? (matchedModel?.id ?? null) : undefined;
+	const availableLevels = capabilities?.effortLocked
+		? []
+		: matchedModel
+			? matchedModel.levels
+			: (capabilities?.levels ?? []);
+	const effort = requestedEffort ? resolveEffort(requestedEffort, availableLevels) : undefined;
 
 	// A delete may have begun during the probes above; it is waiting on this
 	// launch, so stop before writing anything rather than start an agent it
@@ -601,6 +620,7 @@ async function launchAgent(
 		agentMode: input.agentMode,
 		cwd: task.worktreePath,
 		prompt,
+		model,
 		effort,
 		sessionId: agentSessionId ?? undefined,
 		resumeSessionId,
@@ -705,5 +725,9 @@ async function launchAgent(
 		task.id,
 		{ files: input.files, resume: isResume },
 	);
-	return { terminalId, ...(requestedEffort ? { effort } : {}) };
+	return {
+		terminalId,
+		...(requestedEffort ? { effort } : {}),
+		...(requestedModel ? { model } : {}),
+	};
 }
