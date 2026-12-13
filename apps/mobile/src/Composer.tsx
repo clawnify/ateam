@@ -666,12 +666,17 @@ export function Composer({
 											<View style={styles.sheetHeader}>
 												<Pressable
 													style={styles.sheetCircleBtn}
-													onPress={() =>
-														sheetPage === "main" ||
-														(sheetPage === "project" && directProjectRef.current)
-															? closeOptions()
-															: setSheetPage("main")
-													}
+													onPress={() => {
+														if (
+															sheetPage === "main" ||
+															(sheetPage === "project" && directProjectRef.current)
+														) {
+															closeOptions();
+														} else {
+															if (sheetPage === "model") setModelQuery("");
+															setSheetPage("main");
+														}
+													}}
 													hitSlop={8}
 													accessibilityRole="button"
 													accessibilityLabel={
@@ -708,6 +713,7 @@ export function Composer({
 											<ScrollView
 												bounces={false}
 												showsVerticalScrollIndicator={false}
+												keyboardShouldPersistTaps="handled"
 												contentContainerStyle={styles.sheetBody}
 											>
 												{sheetPage === "main" && (

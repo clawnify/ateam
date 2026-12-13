@@ -76,6 +76,29 @@ describe("parseClaudeCapabilities", () => {
 		expect(caps?.models?.[0]?.levels).toEqual([]);
 		expect(effortForModel(caps, "opus").levels).toEqual([]);
 	});
+
+	it("derives active model and isDefault from the default alias when appliedModel is unset", () => {
+		const caps = parseClaudeCapabilities({
+			appliedModel: "",
+			models: [
+				{
+					value: "default",
+					resolvedModel: "claude-opus-5-5",
+					displayName: "Default",
+					supportedEffortLevels: ["low", "high"],
+				},
+				{
+					value: "opus",
+					resolvedModel: "claude-opus-5-5",
+					displayName: "Opus",
+					supportedEffortLevels: ["low", "high"],
+				},
+			],
+		});
+
+		expect(caps?.model).toBe("claude-opus-5-5");
+		expect(caps?.models?.[0]?.isDefault).toBe(true);
+	});
 });
 
 describe("parseCodexCapabilities", () => {
@@ -167,6 +190,32 @@ describe("parseAntigravityCapabilities", () => {
 		]);
 		expect(effortForModel(caps, "gemini-pro-orchestrator-neon").levels).toEqual([]);
 	});
+
+	it("uses thought_level fallback for the default model when it is omitted from availableModels", () => {
+		const caps = parseAntigravityCapabilities({
+			models: {
+				availableModels: [{ modelId: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)" }],
+			},
+			configOptions: [
+				{
+					id: "model",
+					currentValue: "gemini-4-neon",
+					options: [
+						{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
+						{ value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+					],
+				},
+				{
+					id: "thought_level",
+					currentValue: "high",
+					options: [{ value: "low" }, { value: "high" }],
+				},
+			],
+		});
+
+		expect(caps?.levels).toEqual(["low", "high"]);
+		expect(caps?.models?.find((m) => m.id === "gemini-4-neon")?.levels).toEqual(["low", "high"]);
+	});
 });
 
 describe("parseOpencodeCapabilities", () => {
@@ -200,5 +249,32 @@ describe("parseOpencodeCapabilities", () => {
 		]);
 		expect(modelLabel("openrouter/z-ai/glm-5.3", caps?.models)).toBe("z-ai/glm-5.3");
 		expect(resolveAgentModel("openrouter/missing", caps?.models)).toBeNull();
+	});
+
+	it("returns null when opencode models output is empty and skips invalid recents or flag-like ids", () => {
+		expect(
+			parseOpencodeCapabilities({
+				modelsStdout: "",
+				configStdout: JSON.stringify({ model: "openrouter/z-ai/glm-5.3" }),
+			}),
+		).toBeNull();
+
+		const caps = parseOpencodeCapabilities({
+			modelsStdout: ["-bad/flag", "openrouter/z-ai/glm-5.3", "opencode/big-pickle"].join("\n"),
+			configStdout: null,
+			stateJson: JSON.stringify({
+				recent: [
+					{ providerID: "openrouter", modelID: "retired/gone" },
+					{ providerID: "opencode", modelID: "big-pickle" },
+				],
+			}),
+		});
+
+		expect(caps?.model).toBe("opencode/big-pickle");
+		expect(caps?.models?.map((m) => m.id)).toEqual([
+			"opencode/big-pickle",
+			"openrouter/z-ai/glm-5.3",
+		]);
+		expect(caps?.models?.[0]?.isDefault).toBe(true);
 	});
 });

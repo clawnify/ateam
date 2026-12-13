@@ -69,7 +69,7 @@ export function parseCodexCapabilities(
 	for (const entry of entries) {
 		if (entry.hidden) continue;
 		const id = idOf(entry);
-		if (!id || seen.has(id)) continue;
+		if (!id || id.startsWith("-") || seen.has(id)) continue;
 		seen.add(id);
 		const desc = entry.description?.trim();
 		models.push({
@@ -152,6 +152,7 @@ export function parseClaudeCapabilities(input: {
 				(entry) => entry.resolvedModel === appliedModel || entry.value === appliedModel,
 			)
 		: input.models.find((entry) => entry.value === "default");
+	const activeModel = appliedModel || defaultEntry?.resolvedModel?.trim() || "";
 
 	const nonDefault = input.models.filter((entry) => entry.value && entry.value !== "default");
 	const primary = nonDefault.filter((entry) => !entry.overflow);
@@ -160,11 +161,11 @@ export function parseClaudeCapabilities(input: {
 	const seen = new Set<string>();
 	const models: AgentModelOption[] = [];
 	for (const entry of selectable) {
-		if (seen.has(entry.value)) continue;
+		if (seen.has(entry.value) || entry.value.startsWith("-")) continue;
 		seen.add(entry.value);
 		const desc = entry.description?.trim();
 		const isDefault = Boolean(
-			appliedModel && (entry.resolvedModel === appliedModel || entry.value === appliedModel),
+			activeModel && (entry.resolvedModel === activeModel || entry.value === activeModel),
 		);
 		models.push({
 			id: entry.value,
@@ -175,9 +176,9 @@ export function parseClaudeCapabilities(input: {
 		});
 	}
 
-	if (!appliedModel && models.length === 0) return null;
+	if (!activeModel && models.length === 0) return null;
 	return {
-		model: appliedModel,
+		model: activeModel,
 		levels: levelsOf(defaultEntry),
 		models,
 		...(effortLocked ? { effortLocked: true } : {}),
@@ -305,7 +306,7 @@ export function parseAntigravityCapabilities(
 
 		for (const opt of modelConfig.options) {
 			const id = typeof opt.value === "string" ? opt.value.trim() : "";
-			if (!id || seen.has(id)) continue;
+			if (!id || id.startsWith("-") || seen.has(id)) continue;
 			seen.add(id);
 
 			const prefix = `${id}-`;
@@ -322,11 +323,9 @@ export function parseAntigravityCapabilities(
 			const levels =
 				derivedLevels.length > 0
 					? derivedLevels
-					: available.length === 0 && id === defaultModel
+					: !hasExactNoEffort && id === defaultModel
 						? fallbackThoughtLevels
-						: hasExactNoEffort
-							? []
-							: [];
+						: [];
 
 			models.push({
 				id,
@@ -346,7 +345,7 @@ export function parseAntigravityCapabilities(
 			typeof result.models?.currentModelId === "string" ? result.models.currentModelId : "";
 		for (const am of available) {
 			const id = typeof am.modelId === "string" ? am.modelId.trim() : "";
-			if (!id || seen.has(id)) continue;
+			if (!id || id.startsWith("-") || seen.has(id)) continue;
 			seen.add(id);
 			models.push({
 				id,
@@ -364,7 +363,7 @@ export function parseAntigravityCapabilities(
 async function antigravityEffort(cwd: string): Promise<AgentEffort | null> {
 	const peer = new JsonProcess(
 		"agy",
-		["acp"],
+		["acp", "--include-default-customizations=false"],
 		cwd,
 		{},
 		() => {},
@@ -400,7 +399,7 @@ export function parseOpencodeCapabilities(input: {
 	const validSet = new Set<string>();
 	for (const rawLine of input.modelsStdout.split(/\r?\n/)) {
 		const line = rawLine.trim();
-		if (!/^[^\s/]+\/[^\s]+$/.test(line) || validSet.has(line)) continue;
+		if (line.startsWith("-") || !/^[^\s/]+\/[^\s]+$/.test(line) || validSet.has(line)) continue;
 		validSet.add(line);
 		allIds.push(line);
 	}
@@ -439,7 +438,7 @@ export function parseOpencodeCapabilities(input: {
 	}
 
 	if (!defaultModel && recents.length > 0) {
-		defaultModel = recents[0] ?? "";
+		defaultModel = recents.find((id) => validSet.has(id)) ?? "";
 	}
 
 	const toOption = (id: string, group: "favorite" | "recent" | "other"): AgentModelOption => {
@@ -469,7 +468,7 @@ export function parseOpencodeCapabilities(input: {
 	if (defaultModel) pushIfValid(defaultModel, "recent");
 	for (const id of allIds) pushIfValid(id, "other");
 
-	if (!defaultModel && models.length === 0) return null;
+	if (models.length === 0) return null;
 	return { model: defaultModel, levels: [], models };
 }
 
@@ -478,7 +477,7 @@ async function opencodeEffort(cwd: string): Promise<AgentEffort | null> {
 	const statePath = join(stateHome, "opencode", "model.json");
 
 	const [modelsOut, configOut, stateJson] = await Promise.all([
-		pexec(shell, ["-lc", "opencode models"], {
+		pexec(shell, ["-lc", "opencode models --pure"], {
 			cwd,
 			timeout: PROBE_TIMEOUT_MS,
 			maxBuffer: 4 * 1024 * 1024,
@@ -486,7 +485,7 @@ async function opencodeEffort(cwd: string): Promise<AgentEffort | null> {
 			(r) => r.stdout,
 			() => "",
 		),
-		pexec(shell, ["-lc", "opencode debug config"], {
+		pexec(shell, ["-lc", "opencode debug config --pure"], {
 			cwd,
 			timeout: PROBE_TIMEOUT_MS,
 			maxBuffer: 4 * 1024 * 1024,
@@ -533,7 +532,11 @@ export function readAgentEffort(agentId: string, cwd: string): Promise<AgentEffo
 	const next = probe(cwd)
 		.then((value) => {
 			if (value) {
-				cachedProbes.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+				const now = Date.now();
+				for (const [k, entry] of cachedProbes) {
+					if (entry.expiresAt <= now) cachedProbes.delete(k);
+				}
+				cachedProbes.set(key, { expiresAt: now + CACHE_TTL_MS, value });
 			}
 			return value;
 		})

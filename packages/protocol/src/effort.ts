@@ -41,11 +41,13 @@ export function isEffort(value: unknown): value is Effort {
 }
 
 export function isAgentModel(value: unknown): value is string {
+	if (typeof value !== "string") return false;
+	const trimmed = value.trim();
 	return (
-		typeof value === "string" &&
-		value.trim().length > 0 &&
-		value.length <= 200 &&
-		!/[\r\n\0]/.test(value)
+		trimmed.length > 0 &&
+		trimmed.length <= 200 &&
+		!trimmed.startsWith("-") &&
+		!/[\r\n\0]/.test(trimmed)
 	);
 }
 

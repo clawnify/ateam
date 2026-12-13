@@ -2911,6 +2911,7 @@ export function App() {
 							confirm={confirm}
 							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
+							onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 							onClose={closeTask}
 						/>
 					) : (view === "board" || view === "lead") && showGetStarted ? (
@@ -3043,6 +3044,7 @@ export function App() {
 									confirm={confirm}
 									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
+									onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 									onClose={closeTask}
 								/>
 							) : null}
@@ -4207,6 +4209,7 @@ export function TaskPanel({
 	confirm,
 	pinAction,
 	onDelete,
+	onAnnounce,
 	onClose,
 }: {
 	task: TaskDTO;
@@ -4236,6 +4239,8 @@ export function TaskPanel({
 	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
+	/** Show a launch fallback notice (e.g. unavailable model or stepped-down effort). */
+	onAnnounce?: (text: string) => void;
 	onClose: () => void;
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
@@ -4605,7 +4610,11 @@ export function TaskPanel({
 	}) =>
 		run(async () => {
 			setSessionComposerOpen(false);
-			const { terminalId: tid } = await window.ateam.pty.spawnAgent({
+			const {
+				terminalId: tid,
+				model,
+				effort,
+			} = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
 				model: input.model,
@@ -4616,6 +4625,16 @@ export function TaskPanel({
 			});
 			await refreshSessions();
 			showTerminal(tid);
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
+			if (input.effort && effort !== input.effort) {
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				onAnnounce?.(`Started session · ${notes.join(" · ")}`);
+			}
 		});
 
 	const shell = () =>
