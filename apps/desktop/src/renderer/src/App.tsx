@@ -102,6 +102,13 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	type ActiveProjectSelection,
+	readActiveProject,
+	resolveActiveProject,
+	type SavedActiveProject,
+	saveActiveProject,
+} from "./active-project";
 import { BoxNameContext, boxName, useBoxName } from "./box-name";
 import { SessionGlyphs, SessionIcon } from "./components/AgentIcon";
 import { ChangesPane } from "./components/ChangeSteps";
@@ -378,7 +385,17 @@ export function App() {
 	// The active repo's `origin` remote URL (null = local-only). A task can go remote
 	// only if there's a remote to clone the project from onto the box.
 	const [activeRepoRemote, setActiveRepoRemote] = useState<string | null>(null);
-	const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+	const [activeSelection, setActiveSelection] = useState<ActiveProjectSelection>(() => ({
+		id: null,
+		pending: boundProjectId ? null : readActiveProject(),
+	}));
+	const activeProjectId = activeSelection.id;
+	// Explicit selections clear any pending recovery target so a box reconnecting
+	// later never pulls the user back away from a project they chose.
+	const setActiveProjectId = useCallback(
+		(id: string | null) => setActiveSelection({ id, pending: null }),
+		[],
+	);
 	// Every project at once: the sidebar, the board, Mission Control and the
 	// Loops tab list all of them. activeProjectId stays the project new work
 	// goes to (the dialogs' Project pill), following the task last opened. A
@@ -400,6 +417,15 @@ export function App() {
 		return map;
 	}, [unifiedProjects]);
 	const activeCard = activeProjectId ? (cardByProject.get(activeProjectId) ?? null) : null;
+	// Kept as a ref paired with its projectId so loadProjects only matches a
+	// dropped box project's repo card when the ref corresponds to `cur`, without
+	// re-subscribing IPC listeners on every project switch.
+	const activeCardRef = useRef<SavedActiveProject | null>(null);
+	activeCardRef.current =
+		activeProjectId && activeCard
+			? { projectId: activeProjectId, cardKey: activeCard.key }
+			: null;
+	const loadProjectsSeq = useRef(0);
 	const viewKey = allProjects ? "all" : (activeCard?.key ?? "none");
 	// Window-local navigation belongs to the switcher entry, including all copies of its repo.
 	const [views, setViews] = useState<Record<string, ProjectView>>({});
@@ -812,19 +838,28 @@ export function App() {
 	}, []);
 
 	const loadProjects = useCallback(async () => {
+		const seq = ++loadProjectsSeq.current;
 		// projects.list() merges every connected engine's projects (main/aggregate.ts);
 		// origins() then reports which engine owns each, learned during that same read.
 		const list = await window.ateam.projects.list();
 		const scoped = boundProjectId ? list.filter((p) => p.id === boundProjectId) : list;
 		const nextOrigins = await window.ateamHost.origins();
+		// Discard stale reloads (e.g. an earlier read that hung 10s on a dying box)
+		// so they never overwrite a newer snapshot-backed list and drop activeProjectId.
+		if (seq !== loadProjectsSeq.current) return;
 		setProjects(scoped);
 		setOrigins(nextOrigins);
-		setActiveProjectId((cur) => {
-			if (boundProjectId) return boundProjectId;
-			// Keep the current project only if it still exists (a box may have dropped).
-			if (cur && scoped.some((p) => p.id === cur)) return cur;
-			return scoped[0]?.id ?? null;
-		});
+		setActiveSelection((cur) =>
+			resolveActiveProject({
+				boundProjectId,
+				current: cur,
+				currentCardKey:
+					activeCardRef.current?.projectId === cur.id ? activeCardRef.current.cardKey : null,
+				projects: scoped,
+				origins: nextOrigins,
+				projectOrder: projectOrderRef.current,
+			}),
+		);
 		// With the active project, in one render: loaded and no active project
 		// then means no project at all.
 		setProjectsLoaded(true);
@@ -972,6 +1007,13 @@ export function App() {
 	// `switchedTo` holds a switch until its card is on the board: a project just
 	// added arrives a render after it is selected.
 	const [projectOrder, setProjectOrder] = useState(readProjectOrder);
+	const projectOrderRef = useRef(projectOrder);
+	projectOrderRef.current = projectOrder;
+	useEffect(() => {
+		if (!projectsLoaded || boundProjectId || activeSelection.pending) return;
+		if (!activeProjectId) saveActiveProject(null);
+		else if (activeCard) saveActiveProject({ projectId: activeProjectId, cardKey: activeCard.key });
+	}, [projectsLoaded, boundProjectId, activeSelection.pending, activeProjectId, activeCard]);
 	const [switchedTo, setSwitchedTo] = useState<string | null>(null);
 	const switcherCards = useMemo(
 		() => orderProjects(unifiedProjects, projectOrder),
@@ -1653,7 +1695,7 @@ export function App() {
 		});
 	};
 	const selectProject = (id: string, tab?: View, key = cardByProject.get(id)?.key) => {
-		if (id === activeProjectId && !allProjects) return;
+		if (id === activeProjectId && !allProjects && !activeSelection.pending) return;
 		if (key) visit(key, tab);
 		setAllProjects(false);
 		setActiveProjectId(id);
@@ -1956,6 +1998,12 @@ export function App() {
 				return next;
 			});
 			setLoops((prev) => prev.filter((loop) => loop.projectId !== member.projectId));
+			if (!card || card.members.length <= 1) {
+				setActiveSelection((cur) => ({
+					id: cur.id === member.projectId ? null : cur.id,
+					pending: cur.pending?.projectId === member.projectId ? null : cur.pending,
+				}));
+			}
 			await loadProjects();
 		});
 

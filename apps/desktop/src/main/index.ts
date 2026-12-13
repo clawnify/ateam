@@ -406,6 +406,7 @@ app
 		});
 		powerMonitor.on("resume", () => {
 			sleeping = false;
+			host.probeConnections();
 		});
 		const macLink = startMacLink(
 			host,
