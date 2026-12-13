@@ -99,7 +99,7 @@ describe("createSessionInCallerTask", () => {
 			expect(launch.cwd).toBe(scratch);
 			expect(launch.env.ATEAM_TERMINAL_ID).toBe(opened.terminalId);
 			expect(launch.env.ATEAM_TERMINAL_TOKEN).toBe(peerToken("test-secret", opened.terminalId));
-			expect(launch.args[0]).toBe("-c");
+			expect(["-c", "-lc"]).toContain(launch.args[0]);
 			const command = launch.args[1]!;
 			expect(command).toContain("review this task");
 			expect(command).not.toContain("--continue");

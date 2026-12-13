@@ -46,4 +46,21 @@ exec /bin/sh -c "$1"
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("treats both exit 1 (bash/zsh) and exit 127 (dash /bin/sh) as absent, and other codes as unknown", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ateam-probe-rc-"));
+		const makeShell = (name: string, exitCode: number) => {
+			const p = join(dir, name);
+			writeFileSync(p, `#!/bin/sh\nexit ${exitCode}\n`);
+			chmodSync(p, 0o755);
+			return p;
+		};
+		try {
+			expect(await probeAgentBinary("missing", makeShell("rc1.sh", 1))).toBe("absent");
+			expect(await probeAgentBinary("missing", makeShell("rc127.sh", 127))).toBe("absent");
+			expect(await probeAgentBinary("missing", makeShell("rc2.sh", 2))).toBe("unknown");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

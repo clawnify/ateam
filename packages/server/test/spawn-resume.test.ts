@@ -11,6 +11,7 @@ import * as effortDiscovery from "../src/agent-effort";
 import { peerToken } from "../src/agent-setup";
 import { FollowUps } from "../src/follow-ups";
 import { BOARD_INSTRUCTIONS } from "../src/hooks/board-mcp";
+import { ensureLoginEnv, resetLoginPathRefresh } from "../src/login-env";
 import type { Services } from "../src/services";
 import {
 	adoptReportedConversation,
@@ -49,9 +50,9 @@ beforeEach(() => {
 	services = {
 		db,
 		pty: {
-			// `args` is `["-c", "<agent cmd>; sh notify AgentExit; exec <shell> -l"]`.
+			// `args` is `["-c" | "-lc", "<agent cmd>; sh notify AgentExit; exec <shell> -l"]`.
 			spawn: (o: { args: string[]; cwd: string }) => {
-				expect(o.args[0]).toBe("-c");
+				expect(["-c", "-lc"]).toContain(o.args[0]);
 				spawned = { command: o.args[1] ?? "", cwd: o.cwd };
 				launches.push(o);
 				return "pty";
@@ -201,6 +202,28 @@ describe("the launch line", () => {
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
 		const notify = services.notifyScriptPath;
 		expect(spawned?.command).toMatch(new RegExp(`; sh '${notify}' AgentExit; exec \\S+ -l$`));
+	});
+
+	it("falls back to -lc before login-env resolves and switches to -c once resolved", async () => {
+		resetLoginPathRefresh();
+		try {
+			await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
+			expect(launches.at(-1)?.args[0]).toBe("-lc");
+
+			const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+			await ensureLoginEnv({
+				db,
+				log: () => {},
+				env,
+				platform: "linux",
+				retryDelaysMs: [],
+				probe: async () => ({ path: "/opt/bin:/usr/bin:/bin", lang: "en_US.UTF-8" }),
+			});
+			await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
+			expect(launches.at(-1)?.args[0]).toBe("-c");
+		} finally {
+			resetLoginPathRefresh();
+		}
 	});
 });
 

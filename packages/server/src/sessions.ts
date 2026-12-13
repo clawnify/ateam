@@ -716,15 +716,16 @@ async function launchAgent(
 	if (!(agent.id === "claude" && input.agentMode)) {
 		services.boardConnections?.launched(terminalId, task.id, agent.id);
 	}
-	// Spawn with `-c` (not `-l -c`): `env` already carries the interactive login
-	// shell's PATH and vars (login-env.ts) with `hooksDir` first. Running `-l`
-	// here would let macOS `path_helper`, Debian `/etc/profile`, or Ubuntu
-	// `~/.profile` reorder/wipe PATH and shadow Ateam's `gh` merge-queue shim.
-	// Once the agent exits, `exec <shell> -l` drops into a full interactive shell.
+	// Once login-env has resolved the interactive login shell into `env`, spawn
+	// with `-c` (not `-lc`) so macOS `path_helper`, Debian `/etc/profile`, or
+	// Ubuntu `~/.profile` cannot reorder/wipe PATH or shadow Ateam's `gh`
+	// merge-queue shim. If startup resolution has not succeeded yet, fall back
+	// to `-lc` to match `probeAgentBinary`'s login-shell probe. Once the agent
+	// exits, `exec <shell> -l` drops into a full interactive shell.
 	services.pty.spawn({
 		terminalId,
 		shell: loginShell,
-		args: ["-c", command],
+		args: [hasResolvedLoginEnv() ? "-c" : "-lc", command],
 		cwd: task.worktreePath,
 		env,
 	});

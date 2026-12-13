@@ -388,11 +388,13 @@ export async function probeAgentBinary(
 		});
 		return "present";
 	} catch (err) {
-		// Exit 1 is the shell answering "no such command" (POSIX `command -v`,
-		// verified on zsh, bash and sh). Every other ending is the probe itself
-		// failing: a timeout arrives as code null + killed, a missing shell as
-		// ENOENT, neither of which knows anything about the binary.
-		return (err as { code?: unknown }).code === 1 ? "absent" : "unknown";
+		const code = (err as { code?: unknown }).code;
+		// Exit 1 (bash, zsh, fish) or 127 (dash, Debian/Ubuntu /bin/sh) is the
+		// shell answering "no such command" (POSIX `command -v`). Every other
+		// ending is the probe itself failing: a timeout arrives as code null +
+		// killed, a missing shell as ENOENT, neither of which knows anything
+		// about the binary.
+		return code === 1 || code === 127 ? "absent" : "unknown";
 	}
 }
 
