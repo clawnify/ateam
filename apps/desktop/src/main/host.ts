@@ -272,6 +272,8 @@ export interface Host {
 	boxLink(alias: string): BoxLink | null;
 	/** Every box held right now, by alias (this Mac's own engine isn't one). */
 	heldBoxes(): string[];
+	/** Ping held WebSocket boxes now (e.g. on system resume) to drop dead sockets promptly. */
+	probeConnections(): void;
 	/** Told when a box comes to be held, stops being held, or is forgotten. */
 	onBoxChange(cb: (alias: string, change: BoxChange) => void): () => void;
 	/** Told when this Mac locks a box (pairing:lock), so links to it can pair. */
@@ -334,7 +336,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	const unbinders = new Map<string | null, () => void>();
 	// Per-alias health probes (ws only) — cleared on disconnect so a dropped box
 	// stops pinging a socket nobody is listening to.
-	const probes = new Map<string, ReturnType<typeof setInterval>>();
+	const probes = new Map<string, { timer: ReturnType<typeof setInterval>; check: () => void }>();
 	// alias → the SystemInfo learned at handshake. A held engine's identity doesn't
 	// change while it's held (its agent list can, and installAgent refreshes it), so
 	// every status read answers from here instead of asking the box again. Asking was
@@ -773,7 +775,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		client.transport.onClose?.(() => {
 			if (backends.get(alias) === backend) lose(alias);
 		});
-		if (wire === "ws") probes.set(alias, startHealthProbe(alias, rpc));
+		if (wire === "ws") probes.set(alias, startHealthProbe(alias, backend, rpc));
 		broadcastConnections();
 		tellBox(alias, "held");
 		return { mode: "remote", alias, info };
@@ -897,15 +899,31 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	 * dead engine, and telling the renderer. A visible disconnect beats a board that
 	 * quietly stops working.
 	 */
-	function startHealthProbe(alias: string, rpc: RpcClient): ReturnType<typeof setInterval> {
-		const timer = setInterval(() => {
-			void withTimeout(rpc.call(CH.systemHello), WS_PING_TIMEOUT_MS).catch(() => {
-				if (backends.has(alias)) lose(alias);
-			});
-		}, WS_PING_INTERVAL_MS);
+	function startHealthProbe(
+		alias: string,
+		backend: Backend,
+		rpc: RpcClient,
+	): { timer: ReturnType<typeof setInterval>; check: () => void } {
+		let inFlight = false;
+		const check = () => {
+			if (inFlight) return;
+			inFlight = true;
+			void withTimeout(rpc.call(CH.systemHello), WS_PING_TIMEOUT_MS)
+				.catch(() => {
+					if (backends.get(alias) === backend) lose(alias);
+				})
+				.finally(() => {
+					inFlight = false;
+				});
+		};
+		const timer = setInterval(check, WS_PING_INTERVAL_MS);
 		// Never hold the app open just to ping a box.
 		timer.unref?.();
-		return timer;
+		return { timer, check };
+	}
+
+	function probeConnections(): void {
+		for (const p of probes.values()) p.check();
 	}
 
 	/** The user let go of a box: drop it and leave it be until they connect again. */
@@ -931,7 +949,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		if (!backend) return; // unknown alias / already gone (null never routes here — it's not a key)
 		const probe = probes.get(alias);
 		if (probe) {
-			clearInterval(probe);
+			clearInterval(probe.timer);
 			probes.delete(alias);
 		}
 		const pending = snapshotTimers.get(alias);
@@ -1824,6 +1842,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		judgeGrammar,
 		boxLink: (alias) => links.get(alias) ?? null,
 		heldBoxes: () => [...links.keys()],
+		probeConnections,
 		pairingStatus,
 		pairingInvite,
 		pairingRevoke,

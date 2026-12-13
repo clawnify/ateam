@@ -101,6 +101,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { readActiveProject, resolveActiveProject, saveActiveProject } from "./active-project";
 import { BoxNameContext, boxName, useBoxName } from "./box-name";
 import { SessionGlyphs, SessionIcon } from "./components/AgentIcon";
 import { ChangesPane } from "./components/ChangeSteps";
@@ -398,6 +399,11 @@ export function App() {
 		return map;
 	}, [unifiedProjects]);
 	const activeCard = activeProjectId ? (cardByProject.get(activeProjectId) ?? null) : null;
+	// Kept as a ref so loadProjects can match a dropped box project's repo card
+	// without re-subscribing IPC listeners on every project switch.
+	const activeCardKeyRef = useRef<string | null>(null);
+	activeCardKeyRef.current = activeCard?.key ?? null;
+	const loadProjectsSeq = useRef(0);
 	const viewKey = allProjects ? "all" : (activeCard?.key ?? "none");
 	// Window-local navigation belongs to the switcher entry, including all copies of its repo.
 	const [views, setViews] = useState<Record<string, ProjectView>>({});
@@ -810,19 +816,29 @@ export function App() {
 	}, []);
 
 	const loadProjects = useCallback(async () => {
+		const seq = ++loadProjectsSeq.current;
 		// projects.list() merges every connected engine's projects (main/aggregate.ts);
 		// origins() then reports which engine owns each, learned during that same read.
 		const list = await window.ateam.projects.list();
 		const scoped = boundProjectId ? list.filter((p) => p.id === boundProjectId) : list;
 		const nextOrigins = await window.ateamHost.origins();
+		// Discard stale reloads (e.g. an earlier read that hung 10s on a dying box)
+		// so they never overwrite a newer snapshot-backed list and drop activeProjectId.
+		if (seq !== loadProjectsSeq.current) return;
 		setProjects(scoped);
 		setOrigins(nextOrigins);
-		setActiveProjectId((cur) => {
-			if (boundProjectId) return boundProjectId;
-			// Keep the current project only if it still exists (a box may have dropped).
-			if (cur && scoped.some((p) => p.id === cur)) return cur;
-			return scoped[0]?.id ?? null;
-		});
+		const savedActive = boundProjectId ? null : readActiveProject();
+		setActiveProjectId((cur) =>
+			resolveActiveProject({
+				boundProjectId,
+				currentId: cur,
+				currentCardKey: activeCardKeyRef.current,
+				saved: savedActive,
+				projects: scoped,
+				origins: nextOrigins,
+				projectOrder: projectOrderRef.current,
+			}),
+		);
 		// With the active project, in one render: loaded and no active project
 		// then means no project at all.
 		setProjectsLoaded(true);
@@ -970,6 +986,13 @@ export function App() {
 	// `switchedTo` holds a switch until its card is on the board: a project just
 	// added arrives a render after it is selected.
 	const [projectOrder, setProjectOrder] = useState(readProjectOrder);
+	const projectOrderRef = useRef(projectOrder);
+	projectOrderRef.current = projectOrder;
+	useEffect(() => {
+		if (!projectsLoaded || boundProjectId) return;
+		if (!activeProjectId) saveActiveProject(null);
+		else if (activeCard) saveActiveProject({ projectId: activeProjectId, cardKey: activeCard.key });
+	}, [projectsLoaded, boundProjectId, activeProjectId, activeCard]);
 	const [switchedTo, setSwitchedTo] = useState<string | null>(null);
 	const switcherCards = useMemo(
 		() => orderProjects(unifiedProjects, projectOrder),
