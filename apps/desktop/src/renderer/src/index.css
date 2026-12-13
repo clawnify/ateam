@@ -2336,8 +2336,16 @@ input {
 }
 .comp-foot {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
+	row-gap: 8px;
+}
+.comp-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
 }
 .comp-yolo.active {
 	color: var(--amber);

@@ -704,13 +704,19 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 
 		// ---- agents ----
-		[CH.agentsEffort]: (input: { projectId: string; agentId: string; loopId?: string }) => {
+		[CH.agentsEffort]: (input: {
+			projectId: string;
+			agentId: string;
+			loopId?: string;
+			taskId?: string;
+		}) => {
 			const project = requireProjectFor(services, input.projectId);
 			const loop = input.loopId && repo.getLoop(db, input.loopId);
 			const taskId =
-				loop && loop.projectId === project.id
+				input.taskId ??
+				(loop && loop.projectId === project.id
 					? (loop.config?.taskId ?? loop.config?.lastTaskId)
-					: undefined;
+					: undefined);
 			const task = typeof taskId === "string" ? repo.getTask(db, taskId) : undefined;
 			return readAgentEffort(
 				input.agentId,

@@ -21,7 +21,8 @@ import {
 	View,
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
-import { EffortPicker } from "./EffortPicker";
+import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
+import { ModelPicker } from "./ModelPicker";
 import type { ProjectRow } from "./HomeScreen";
 import { ProjectMark } from "./ProjectSwitcher";
 import { C, CONTENT_MAX } from "./theme";
@@ -248,6 +249,7 @@ export function LoopForm({
 	const [name, setName] = useState(editing?.title ?? from?.name ?? "");
 	const [prompt, setPrompt] = useState(editing?.prompt ?? from?.prompt ?? "");
 	const [followUp, setFollowUp] = useState(editing?.followUp ?? from?.followUp ?? "");
+	const [model, setModel] = useState<string | null>(editing?.model ?? null);
 	const [effort, setEffort] = useState<Effort | null>(editing?.effort ?? null);
 	const [agentId, setAgentId] = useState(
 		editing?.agentId ??
@@ -268,6 +270,7 @@ export function LoopForm({
 	const [yolo, setYolo] = useState(editing?.yolo ?? false);
 	const autoSupported = boxSupports("loopAutoMode", boxProtocol);
 	const effortSupported = boxSupports("agentEffort", boxProtocol);
+	const modelSupported = boxSupports("agentModel", boxProtocol);
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -281,8 +284,17 @@ export function LoopForm({
 	// Revalidate the chosen agent for new loops when switching the target project onto another box.
 	useEffect(() => {
 		if (editing) return;
-		if (current && current.id !== agentId) setAgentId(current.id);
+		if (current && current.id !== agentId) {
+			setAgentId(current.id);
+			setModel(null);
+		}
 	}, [editing, current, agentId]);
+	const capabilities = useAgentCapabilities(
+		api,
+		effortSupported ? (editing?.projectId ?? projectId) : undefined,
+		agentId,
+		editing?.id,
+	);
 	const showProjectPicker = !editing && !from && projectPicker && projectPicker.options.length > 1;
 	const currentProject = showProjectPicker
 		? (projectPicker.options.find((p) => p.key === projectPicker.value) ?? projectPicker.options[0])
@@ -307,6 +319,7 @@ export function LoopForm({
 				agentId: current?.id ?? agentId,
 				followUp: followUp.trim(),
 				...(autoSupported ? { yolo } : {}),
+				...(modelSupported && (editing || model) ? { model } : {}),
 				...(effortSupported && (editing || effort) ? { effort } : {}),
 			};
 			const intervalMs = Number(everyMin) * 60_000;
@@ -426,6 +439,7 @@ export function LoopForm({
 											style={styles.popRow}
 											disabled={!a.available}
 											onPress={() => {
+												if (a.id !== agentId) setModel(null);
 												setAgentId(a.id);
 												setPickerOpen(false);
 											}}
@@ -442,14 +456,24 @@ export function LoopForm({
 							</Pressable>
 						</Modal>
 						{effortSupported && (
-							<EffortPicker
-								api={api}
-								projectId={editing?.projectId ?? projectId}
-								agentId={agentId}
-								loopId={editing?.id}
-								value={effort}
-								onChange={setEffort}
-							/>
+							<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+								<ModelPicker
+									capabilities={capabilities}
+									supported={modelSupported}
+									value={model}
+									onChange={setModel}
+								/>
+								<EffortPicker
+									api={api}
+									projectId={editing?.projectId ?? projectId}
+									agentId={agentId}
+									loopId={editing?.id}
+									capabilities={capabilities}
+									selectedModel={model}
+									value={effort}
+									onChange={setEffort}
+								/>
+							</View>
 						)}
 						{autoSupported ? (
 							<>
