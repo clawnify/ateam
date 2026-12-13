@@ -81,7 +81,16 @@ export function resolveActiveProject(opts: {
 	projectOrder: string[];
 }): ActiveProjectSelection {
 	if (opts.boundProjectId) return { id: opts.boundProjectId, pending: null };
-	if (opts.projects.length === 0) return { id: null, pending: opts.current.pending };
+	if (opts.projects.length === 0) {
+		return {
+			id: null,
+			pending:
+				opts.current.pending ??
+				(opts.current.id && opts.currentCardKey
+					? { projectId: opts.current.id, cardKey: opts.currentCardKey }
+					: null),
+		};
+	}
 
 	const hasId = (id: string) => opts.projects.some((p) => p.id === id);
 	const cards = unifyProjects(opts.projects, opts.origins);

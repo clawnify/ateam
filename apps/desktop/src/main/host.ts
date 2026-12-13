@@ -341,7 +341,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	// stops pinging a socket nobody is listening to.
 	const probes = new Map<
 		string,
-		{ timer: ReturnType<typeof setInterval>; check: (timeoutMs?: number) => void }
+		{ stop: () => void; check: (timeoutMs?: number) => void }
 	>();
 	// alias → the SystemInfo learned at handshake. A held engine's identity doesn't
 	// change while it's held (its agent list can, and installAgent refreshes it), so
@@ -909,23 +909,54 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		alias: string,
 		backend: Backend,
 		rpc: RpcClient,
-	): { timer: ReturnType<typeof setInterval>; check: (timeoutMs?: number) => void } {
+	): { stop: () => void; check: (timeoutMs?: number) => void } {
 		let inFlight = false;
+		let deadlineAt = 0;
+		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+		const clearDeadline = () => {
+			if (deadlineTimer) {
+				clearTimeout(deadlineTimer);
+				deadlineTimer = null;
+			}
+			deadlineAt = 0;
+		};
+		const armDeadline = (timeoutMs: number) => {
+			clearDeadline();
+			deadlineAt = Date.now() + timeoutMs;
+			deadlineTimer = setTimeout(() => {
+				deadlineTimer = null;
+				deadlineAt = 0;
+				if (backends.get(alias) === backend) lose(alias);
+			}, timeoutMs);
+			deadlineTimer.unref?.();
+		};
 		const check = (timeoutMs = WS_PING_TIMEOUT_MS) => {
-			if (inFlight) return;
+			if (inFlight) {
+				if (Date.now() + timeoutMs < deadlineAt) armDeadline(timeoutMs);
+				return;
+			}
 			inFlight = true;
-			void withTimeout(rpc.call(CH.systemHello), timeoutMs)
-				.catch(() => {
-					if (backends.get(alias) === backend) lose(alias);
-				})
-				.finally(() => {
+			armDeadline(timeoutMs);
+			void rpc.call(CH.systemHello).then(
+				() => {
 					inFlight = false;
-				});
+					clearDeadline();
+				},
+				() => {
+					inFlight = false;
+					clearDeadline();
+					if (backends.get(alias) === backend) lose(alias);
+				},
+			);
 		};
 		const timer = setInterval(() => check(), WS_PING_INTERVAL_MS);
 		// Never hold the app open just to ping a box.
 		timer.unref?.();
-		return { timer, check };
+		const stop = () => {
+			clearInterval(timer);
+			clearDeadline();
+		};
+		return { stop, check };
 	}
 
 	function probeConnections(): void {
@@ -955,7 +986,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		if (!backend) return; // unknown alias / already gone (null never routes here — it's not a key)
 		const probe = probes.get(alias);
 		if (probe) {
-			clearInterval(probe.timer);
+			probe.stop();
 			probes.delete(alias);
 		}
 		const pending = snapshotTimers.get(alias);

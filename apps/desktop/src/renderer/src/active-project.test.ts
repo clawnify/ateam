@@ -204,6 +204,30 @@ test("falls back to most recent projectOrder before projects[0], and preserves p
 			projectOrder: [],
 		}),
 	).toEqual({ id: null, pending: pendingBox });
+
+	// Active box-only project with no local projects: an empty reload still captures it in pending.
+	expect(
+		resolveActiveProject({
+			boundProjectId: null,
+			current: { id: "box-only", pending: null },
+			currentCardKey: "engine:mybox:box-only",
+			projects: [],
+			origins: {},
+			projectOrder: [],
+		}),
+	).toEqual({ id: null, pending: pendingBox });
+
+	// Explicit removal clears current.id before reload, so an empty reload resolves with pending: null.
+	expect(
+		resolveActiveProject({
+			boundProjectId: null,
+			current: { id: null, pending: null },
+			currentCardKey: null,
+			projects: [],
+			origins: {},
+			projectOrder: [],
+		}),
+	).toEqual({ id: null, pending: null });
 });
 
 test("saved active project survives storage round-trip and ignores corrupt JSON", () => {
