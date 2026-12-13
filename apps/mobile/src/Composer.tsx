@@ -44,7 +44,8 @@ import {
 	type PickedFile,
 	useLeadAuto,
 } from "./attach";
-import { EffortPicker, useAgentEffort } from "./EffortPicker";
+import { EffortPicker, useAgentCapabilities, useAgentEffort } from "./EffortPicker";
+import { filterAgentModels, ModelPicker, useAgentModels } from "./ModelPicker";
 import { GLASS, GlassPill } from "./GlassPill";
 import type { ProjectRow } from "./HomeScreen";
 import { ProjectMark } from "./ProjectSwitcher";
@@ -83,6 +84,7 @@ export interface ComposerSubmit {
 	/** Explicit task/worktree name — set in agent mode, where there's no prompt to derive one from. */
 	name?: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo: boolean;
 	agentMode: boolean;
@@ -145,6 +147,7 @@ export function Composer({
 	preferences,
 	api,
 	effortProjectId,
+	modelSupported = true,
 	busy,
 	onSubmit,
 	lead,
@@ -166,6 +169,7 @@ export function Composer({
 	preferences: TaskPreferences;
 	api: AteamApi;
 	effortProjectId?: string;
+	modelSupported?: boolean;
 	busy: boolean;
 	/** Start the task. Resolves with why it couldn't, null once it has started. */
 	onSubmit: (input: ComposerSubmit) => Promise<string | null>;
@@ -202,18 +206,40 @@ export function Composer({
 	// One field, two roles: the agent's first instruction (normal), or the task
 	// name (agent mode, which drives its own interactive board with no prompt).
 
+	const [model, setModel] = useState<string | null>(null);
+	const [modelQuery, setModelQuery] = useState("");
 	const [effort, setEffort] = useState<Effort | null>(null);
+	const prevAgentRef = useRef(agentId);
+	useEffect(() => {
+		if (prevAgentRef.current === agentId) return;
+		prevAgentRef.current = agentId;
+		setModel(null);
+		setModelQuery("");
+	}, [agentId]);
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
-	const [sheetPage, setSheetPage] = useState<"main" | "effort" | "runOn" | "project">("main");
+	const [sheetPage, setSheetPage] = useState<"main" | "model" | "effort" | "runOn" | "project">(
+		"main",
+	);
 	const directProjectRef = useRef(false);
-	const effortState = useAgentEffort(api, effortProjectId, agentId, undefined, effort);
+	const capabilities = useAgentCapabilities(api, effortProjectId, agentId);
+	const modelState = useAgentModels(capabilities, modelSupported, model);
+	const filteredModels = filterAgentModels(modelState.models, modelQuery);
+	const effortState = useAgentEffort(
+		api,
+		effortProjectId,
+		agentId,
+		undefined,
+		effort,
+		model,
+		capabilities,
+	);
 	const activeProject =
 		projectPicker && projectPicker.options.length > 1
 			? (projectPicker.options.find((p) => p.key === projectPicker.value) ??
 				projectPicker.options[0])
 			: null;
-	const openOptions = (page: "main" | "effort" | "runOn" | "project" = "main") => {
+	const openOptions = (page: "main" | "model" | "effort" | "runOn" | "project" = "main") => {
 		directProjectRef.current = page === "project";
 		setSheetPage(page);
 		Keyboard.dismiss();
@@ -223,6 +249,7 @@ export function Composer({
 		directProjectRef.current = false;
 		setPickerOpen(false);
 		setSheetPage("main");
+		setModelQuery("");
 	};
 	const localKeyboardUp = useKeyboardVisible();
 	const keyboardUp = keyboardUpProp ?? localKeyboardUp;
@@ -355,6 +382,7 @@ export function Composer({
 				: {
 						prompt: value,
 						agentId,
+						model: modelSupported && model ? model : undefined,
 						effort: effort ?? undefined,
 						yolo,
 						agentMode: false,
@@ -363,6 +391,7 @@ export function Composer({
 					},
 		);
 		if (!failed) {
+			setModel(null);
 			setEffort(null);
 			onClose?.();
 			return;
@@ -590,7 +619,7 @@ export function Composer({
 									onPress={() => openOptions("main")}
 									hitSlop={4}
 									accessibilityRole="button"
-									accessibilityLabel={`Task options, ${current.label}${effort && !agentMode ? `, ${effortLabel(effort)}` : ""}${yolo ? ", auto mode" : ""}${agentMode ? ", agents mode" : ""}`}
+									accessibilityLabel={`Task options, ${current.label}${modelSupported && model && !agentMode ? `, ${modelState.label}` : ""}${effort && !agentMode ? `, ${effortLabel(effort)}` : ""}${yolo ? ", auto mode" : ""}${agentMode ? ", agents mode" : ""}`}
 								>
 									<AgentIcon agentId={current.id} size={14} />
 									<Text style={styles.chipTextOn} numberOfLines={1}>
@@ -600,9 +629,14 @@ export function Composer({
 										<Text style={styles.pillSecondary} numberOfLines={1}>
 											Agents
 										</Text>
-									) : effort ? (
+									) : (modelSupported && model) || effort ? (
 										<Text style={styles.pillSecondary} numberOfLines={1}>
-											{effortLabel(effort)}
+											{[
+												modelSupported && model ? modelState.label : null,
+												effort ? effortLabel(effort) : null,
+											]
+												.filter(Boolean)
+												.join(" · ")}
 										</Text>
 									) : null}
 									{yolo ? <Feather name="zap" size={12} color={C.amber} /> : null}
@@ -663,9 +697,11 @@ export function Composer({
 														? "Select agent"
 														: sheetPage === "project"
 															? "Project"
-															: sheetPage === "effort"
-																? "Effort"
-																: "Run on"}
+															: sheetPage === "model"
+																? "Model"
+																: sheetPage === "effort"
+																	? "Effort"
+																	: "Run on"}
 												</Text>
 												<View style={styles.sheetHeaderSpacer} />
 											</View>
@@ -730,6 +766,22 @@ export function Composer({
 																</View>
 															))}
 														</View>
+														{!agentMode && modelState.available ? (
+															<Pressable
+																style={[styles.sheetCard, styles.sheetNavRow]}
+																onPress={() => setSheetPage("model")}
+																accessibilityRole="button"
+																accessibilityLabel={`Model, ${modelState.label}`}
+															>
+																<Text style={styles.sheetRowTitle}>Model</Text>
+																<View style={styles.sheetNavRight}>
+																	<Text style={styles.sheetNavValue} numberOfLines={1}>
+																		{modelState.label}
+																	</Text>
+																	<Feather name="chevron-right" size={17} color={C.faint} />
+																</View>
+															</Pressable>
+														) : null}
 														{!agentMode && effortState.available ? (
 															<Pressable
 																style={[styles.sheetCard, styles.sheetNavRow]}
@@ -792,6 +844,151 @@ export function Composer({
 																/>
 															</View>
 														</View>
+													</>
+												)}
+												{sheetPage === "model" && (
+													<>
+														{modelState.searchable ? (
+															<TextInput
+																style={styles.sheetSearch}
+																value={modelQuery}
+																onChangeText={setModelQuery}
+																placeholder={`Search ${modelState.models.length} models…`}
+																placeholderTextColor={C.faint}
+																autoCapitalize="none"
+																autoCorrect={false}
+															/>
+														) : null}
+														<View style={styles.sheetCard}>
+															{filteredModels ? (
+																filteredModels.length > 0 ? (
+																	filteredModels.slice(0, 50).map((m, idx) => (
+																		<View key={m.id}>
+																			{idx > 0 && <View style={styles.sheetDivider} />}
+																			<Pressable
+																				style={styles.sheetRow}
+																				onPress={() => {
+																					setModel(m.id);
+																					setModelQuery("");
+																					setSheetPage("main");
+																				}}
+																				accessibilityRole="radio"
+																				accessibilityState={{ selected: m.id === model }}
+																			>
+																				<View style={styles.sheetRowText}>
+																					<Text style={styles.sheetRowTitle} numberOfLines={1}>
+																						{m.label}
+																					</Text>
+																					{m.description ? (
+																						<Text style={styles.sheetRowSub} numberOfLines={1}>
+																							{m.description}
+																						</Text>
+																					) : null}
+																				</View>
+																				{m.id === model ? (
+																					<Feather name="check" size={18} color={C.ink} />
+																				) : null}
+																			</Pressable>
+																		</View>
+																	))
+																) : (
+																	<View style={styles.sheetRow}>
+																		<Text style={styles.sheetRowSub}>No matching models</Text>
+																	</View>
+																)
+															) : (
+																(() => {
+																	const hasGroups =
+																		modelState.favorites.length > 0 ||
+																		modelState.recents.length > 0;
+																	const shownModels =
+																		modelState.searchable && hasGroups
+																			? [...modelState.favorites, ...modelState.recents]
+																			: modelState.searchable
+																				? modelState.models.slice(0, 30)
+																				: modelState.models;
+																	return (
+																		<>
+																			<Pressable
+																				style={styles.sheetRow}
+																				onPress={() => {
+																					setModel(null);
+																					setSheetPage("main");
+																				}}
+																				accessibilityRole="radio"
+																				accessibilityState={{ selected: model === null }}
+																			>
+																				<View style={styles.sheetRowText}>
+																					<Text style={styles.sheetRowTitle}>Default</Text>
+																					{modelState.defaultSub ? (
+																						<Text style={styles.sheetRowSub} numberOfLines={1}>
+																							{modelState.defaultSub}
+																						</Text>
+																					) : null}
+																				</View>
+																				{model === null ? (
+																					<Feather name="check" size={18} color={C.ink} />
+																				) : null}
+																			</Pressable>
+																			{model && modelState.valueMissing ? (
+																				<View>
+																					<View style={styles.sheetDivider} />
+																					<Pressable
+																						style={styles.sheetRow}
+																						onPress={() => setSheetPage("main")}
+																						accessibilityRole="radio"
+																						accessibilityState={{ selected: true }}
+																					>
+																						<View style={styles.sheetRowText}>
+																							<Text style={styles.sheetRowTitle} numberOfLines={1}>
+																								{model}
+																							</Text>
+																							<Text style={styles.sheetRowSub}>
+																								Unavailable · uses Default
+																							</Text>
+																						</View>
+																						<Feather name="check" size={18} color={C.ink} />
+																					</Pressable>
+																				</View>
+																			) : null}
+																			{shownModels.map((m) => (
+																				<View key={m.id}>
+																					<View style={styles.sheetDivider} />
+																					<Pressable
+																						style={styles.sheetRow}
+																						onPress={() => {
+																							setModel(m.id);
+																							setSheetPage("main");
+																						}}
+																						accessibilityRole="radio"
+																						accessibilityState={{ selected: m.id === model }}
+																					>
+																						<View style={styles.sheetRowText}>
+																							<Text style={styles.sheetRowTitle} numberOfLines={1}>
+																								{m.label}
+																							</Text>
+																							{m.description ? (
+																								<Text style={styles.sheetRowSub} numberOfLines={1}>
+																									{m.description}
+																								</Text>
+																							) : null}
+																						</View>
+																						{m.id === model ? (
+																							<Feather name="check" size={18} color={C.ink} />
+																						) : null}
+																					</Pressable>
+																				</View>
+																			))}
+																		</>
+																	);
+																})()
+															)}
+														</View>
+														{!filteredModels && modelState.searchable ? (
+															<Text style={styles.sheetSearchHint}>
+																Search above to browse all {modelState.models.length} models
+															</Text>
+														) : null}
 													</>
 												)}
 												{sheetPage === "effort" && (
@@ -948,14 +1145,25 @@ export function Composer({
 									</Pressable>
 								</Modal>
 								{!agentMode && (
-									<EffortPicker
-										api={api}
-										projectId={effortProjectId}
-										agentId={agentId}
-										value={effort}
-										onChange={setEffort}
-										compact
-									/>
+									<>
+										<ModelPicker
+											capabilities={capabilities}
+											supported={modelSupported}
+											value={model}
+											onChange={setModel}
+											compact
+										/>
+										<EffortPicker
+											api={api}
+											projectId={effortProjectId}
+											agentId={agentId}
+											capabilities={capabilities}
+											selectedModel={model}
+											value={effort}
+											onChange={setEffort}
+											compact
+										/>
+									</>
 								)}
 								<View style={styles.spacer} />
 								{/* Auto mode (yolo) */}
@@ -1336,4 +1544,15 @@ const styles = StyleSheet.create({
 	snackText: { color: C.ink, fontSize: 14 },
 	snackAction: { color: C.ink, fontSize: 14, fontWeight: "700" },
 	sendText: { color: "#15151a", fontSize: 18, fontWeight: "800" },
+	sheetSearch: {
+		backgroundColor: C.sunken,
+		borderWidth: 1,
+		borderColor: C.line,
+		borderRadius: 10,
+		paddingHorizontal: 12,
+		paddingVertical: 9,
+		color: C.ink,
+		fontSize: 14,
+	},
+	sheetSearchHint: { color: C.muted, fontSize: 12, textAlign: "center", paddingTop: 2 },
 });

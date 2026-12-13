@@ -235,12 +235,16 @@ ssh my-ateam-box "bash -lc 'ateam'"
    keeps its tasks on the board as they were last seen, dimmed and marked asleep or
    offline. Opening one wakes the box. The rest of the board never waits for it.
 
-**Reasoning effort.** On desktop and phone, **Effort** appears in the task and
-loop forms when the selected Claude Code or Codex model offers effort levels.
-**Default** uses the CLI's settings. If a chosen level is unavailable at launch,
-Ateam uses the highest supported level at or below it, or the CLI default if
-none qualifies. Loops save the requested level, check it on each run, and let
-you change it in **Edit loop**.
+**Model and reasoning effort.** On desktop and phone, **Model** appears in the
+task, session, and loop forms when the target engine (v45+) reports selectable
+models from the agent's own CLI (Claude Code, Codex, Antigravity, and OpenCode,
+with Favorites/Recent and search for large catalogs). **Effort** appears when
+the selected model offers effort levels (Claude Code, Codex, and Antigravity).
+**Default** uses the CLI's settings. If a saved model is unavailable at launch,
+Ateam falls back to the CLI default; if a chosen effort is unavailable for the
+active model, Ateam uses the highest supported level at or below it, or the CLI
+default if none qualifies. Loops save the requested model and effort, validate
+both on each run, and let you change them in **Edit loop**.
 
 **Moving a loop to another machine.** In **Edit loop**, pick another environment
 (this Mac or a box that has the repo) and save. The loop is created there and
