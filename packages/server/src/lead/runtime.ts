@@ -56,7 +56,7 @@ export class JsonProcess {
 					[hasResolvedLoginEnv() ? "-c" : "-lc", `exec ${bin} ${args.map(shellQuote).join(" ")}`],
 					{
 						cwd,
-						env: childShellEnv(process.env, env),
+						env: childShellEnv(process.env, { ATEAM_ORIGIN: "lead", ...env }),
 						stdio: ["pipe", "pipe", "pipe"],
 					},
 				);

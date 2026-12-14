@@ -67,6 +67,10 @@ export const HOST_CH = {
 	macBrowserSessions: "host:macBrowserSessions",
 	macBrowserDecide: "host:macBrowserDecide",
 	evtMacBrowserSessions: "host:evtMacBrowserSessions",
+	/** Open the local task that triggered a macOS TCC permission prompt. */
+	macPermissionOpenTask: "host:macPermissionOpenTask",
+	/** A macOS TCC permission prompt was attributed to a task or Ateam child process. */
+	evtMacPermissionPrompt: "evt:host:mac-permission-prompt",
 	macLinkSet: "host:macLinkSet",
 	/** Put this Mac (null) or a box in Linked, or take it out (the Settings → Boxes map). */
 	linkedSet: "host:linkedSet",
@@ -133,6 +137,20 @@ export type HostConnection = ConnectionDTO & { updating?: boolean };
 
 /** How a box update went: installed over SSH, or started by the box's own engine. */
 export type BoxUpdateResult = { via: "ssh" } | { via: "self"; started: boolean; logPath: string };
+
+/** One macOS TCC privacy prompt attributed to a task or background Ateam child. */
+export interface MacPermissionNotice {
+	/** Stable burst key (origin + binary + service) for coalescing repeated prompts. */
+	key: string;
+	/** Short heading (project / task, Lead chat, or macOS permission prompt). */
+	title: string;
+	/** Explanation naming the program, requested permission, and scope of allowing it. */
+	body: string;
+	/** Number of prompts coalesced in the current burst window. */
+	count: number;
+	/** Local task id to jump to when clicked, if attributed to a task terminal. */
+	taskId?: string;
+}
 
 /** One chunk of installer output, tagged with the destination it came from. */
 export interface InstallLogEvent {
@@ -462,4 +480,8 @@ export interface AteamHost {
 	onCreateProgress(cb: (e: CreateProgressEvent) => void): () => void;
 	/** Subscribe to the steps of waking and reaching a box; returns an unsubscribe. */
 	onConnectProgress(cb: (e: ConnectProgressEvent) => void): () => void;
+	/** Subscribe to attributed macOS TCC permission prompts; returns an unsubscribe. */
+	onMacPermissionPrompt(cb: (notice: MacPermissionNotice) => void): () => void;
+	/** Bring forward and open the local task named by a macOS permission notice. */
+	openMacPermissionTask(taskId: string): Promise<void>;
 }

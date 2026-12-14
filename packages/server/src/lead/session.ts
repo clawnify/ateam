@@ -146,7 +146,7 @@ function spawnThroughLoginShell(args: string[], cwd: string): ChildProcess {
 		[hasResolvedLoginEnv() ? "-c" : "-lc", `exec claude ${args.map(q).join(" ")}`],
 		{
 			cwd,
-			env: childShellEnv(),
+			env: childShellEnv(process.env, { ATEAM_ORIGIN: "lead" }),
 			stdio: ["pipe", "pipe", "pipe"],
 		},
 	);
