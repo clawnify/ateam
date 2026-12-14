@@ -562,15 +562,23 @@ describe("messages between sibling tabs", () => {
 		const second = addSession(task, "claude", "reviewer");
 		repo.updateSession(db, first.id, { startedAt: now - 200 });
 		repo.updateSession(db, second.id, { startedAt: now - 100 });
-		addSession(task, "opencode", "writer");
-		addSession(task, "shell", "shell");
+		const writer = addSession(task, "opencode", "writer");
+		const sh = addSession(task, "shell", "shell");
+		repo.updateSession(db, writer.id, { startedAt: now - 50 });
+		repo.updateSession(db, sh.id, { startedAt: now - 10 });
 		addSession(task, "codex", "quit", "stopped");
 		addSession(addTask("elsewhere"), "codex", "unrelated");
 		const tabs = messenger.listSessions("writer");
-		expect(tabs.map((s) => s.label)).toEqual(["Claude Code", "Claude Code 2", "OpenCode"]);
-		const origin = tabs.find((s) => s.you);
-		const to = tabs[1]?.address;
-		if (!origin || !to) throw new Error("missing agent tabs");
+		expect(tabs.map((s) => s.label)).toEqual(["Claude Code", "Claude Code 2", "OpenCode", "Shell"]);
+		expect(tabs.find((s) => s.agent === "shell")).toEqual({
+			label: "Shell",
+			agent: "shell",
+			terminalId: "shell",
+		});
+		const origin = tabs.find((s) => "you" in s && s.you);
+		const secondTab = tabs[1];
+		const to = secondTab && "address" in secondTab ? secondTab.address : undefined;
+		if (!origin || !("address" in origin) || !to) throw new Error("missing agent tabs");
 		const other = messenger.wait("primary");
 		const inbox = messenger.wait("reviewer");
 		expect(messenger.send({ fromTerminalId: "writer", to, body: "Review the change" }).ok).toBe(
