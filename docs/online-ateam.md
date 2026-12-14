@@ -397,8 +397,8 @@ land on the host. Open the task’s Browser panel from a desktop or phone connec
 to that host to watch or take over.
 
 If the preferred browser is unavailable, the task reports the outage and can
-retry later. In the desktop app, open the affected session and choose **Retry
-Mac Chrome** or **Retry shared browser** to check the connection. Retry only
+retry later. In the desktop app or Ateam Go, open the affected session and choose
+**Retry Mac Chrome** or **Retry shared browser** to check the connection. Retry only
 checks readiness. If a click or submission lost its reply, inspect the page
 before repeating it.
 

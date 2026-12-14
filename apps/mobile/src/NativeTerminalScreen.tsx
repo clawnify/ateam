@@ -142,7 +142,10 @@ function TerminalBrowser({
 	const [expanded, setExpanded] = useState(false);
 	const { id: taskId, browserHost } = task;
 	useEffect(() => {
-		if (!browserHost) return;
+		if (!browserHost) {
+			setRoute(undefined);
+			return;
+		}
 		let generation = 0;
 		const refresh = async () => {
 			const current = ++generation;
@@ -171,7 +174,7 @@ function TerminalBrowser({
 			)}
 			{(own || (task.browserUsedAt != null && !browserHost?.startsWith("mac:"))) && (
 				<BoxBrowser
-					key={own ? "own" : browserHost}
+					key={own ? route : browserHost}
 					api={api}
 					taskId={taskId}
 					terminalId={terminalId}
