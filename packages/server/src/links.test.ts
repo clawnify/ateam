@@ -399,37 +399,50 @@ describe("links to other boxes", () => {
 				reason: "it's off your tailnet",
 				cause: { kind: "offline" },
 			});
-			// A repeat failure with the same raw error keeps the prior diagnosis until the new one resolves.
-			let releaseDiag: (() => void) | null = null;
+			// A repeat failure with the same raw error keeps the prior diagnosis until the new one resolves,
+			// and reverts to the raw error if the new diagnosis returns null.
+			let releaseDiag = () => {};
 			const secondDiag = new Promise<void>((r) => {
 				releaseDiag = r;
 			});
+			let diagCalls = 0;
 			const retryLinks = new BoxLinks({
 				dataDir: dir(),
 				connect: () => {
 					throw new Error("connection refused");
 				},
-				retryMs: [25],
+				retryMs: [30, 500],
 				callTimeoutMs: 500,
 				diagnose: async () => {
-					if (failures.length >= 2) await secondDiag;
-					failures.push("diag");
-					return { reason: "it's off your tailnet", cause: { kind: "offline" } };
+					const n = ++diagCalls;
+					if (n === 1) return { reason: "it's off your tailnet", cause: { kind: "offline" } };
+					if (n === 2) {
+						await secondDiag;
+						return null;
+					}
+					return null;
 				},
 			});
 			try {
 				await retryLinks.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
 				await new Promise((r) => setTimeout(r, 10));
+				expect(diagCalls).toBe(1);
 				expect(retryLinks.status()[0]?.cause).toEqual({ kind: "offline" });
-				// Wait for the retry to fail while its second diagnosis is still pending.
+				// Wait for the second attempt (at 30ms) to fail while its diagnosis is still pending.
 				await new Promise((r) => setTimeout(r, 40));
+				expect(diagCalls).toBe(2);
 				expect(retryLinks.status()[0]).toMatchObject({
 					state: "unreachable",
 					reason: "it's off your tailnet",
 					cause: { kind: "offline" },
 				});
+				// Releasing the second diagnosis (which returns null) reverts to the raw error.
+				releaseDiag();
+				await new Promise((r) => setTimeout(r, 10));
+				expect(retryLinks.status()[0]?.reason).toBe("connection refused");
+				expect(retryLinks.status()[0]?.cause).toBeUndefined();
 			} finally {
-				releaseDiag?.();
+				releaseDiag();
 				retryLinks.dispose();
 			}
 			boxes[BETA] = fakeBox([]);

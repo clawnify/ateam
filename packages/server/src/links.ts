@@ -112,7 +112,8 @@ interface Live {
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
 	reason?: string;
-	/** The dial's own error behind the current diagnosis, so a repeat retry keeps it. */
+	/** The dial's own state and error behind the current diagnosis, so a repeat retry keeps it. */
+	rawState?: "unreachable" | "refused";
 	rawReason?: string;
 	/** Why it failed before the other box answered, when this box could tell. */
 	cause?: BoxLinkCause;
@@ -1271,6 +1272,7 @@ export class BoxLinks implements PeerRelay {
 		l.connectedId = randomUUID();
 		l.state = "connected";
 		l.reason = undefined;
+		l.rawState = undefined;
 		l.rawReason = undefined;
 		l.cause = undefined;
 		this.log(`[ateam] ${l.stored.name} answers again`);
@@ -1355,6 +1357,7 @@ export class BoxLinks implements PeerRelay {
 			l.connectedId = randomUUID();
 			l.state = "connected";
 			l.reason = undefined;
+			l.rawState = undefined;
 			l.rawReason = undefined;
 			l.cause = undefined;
 			l.attempt = 0;
@@ -1396,7 +1399,13 @@ export class BoxLinks implements PeerRelay {
 					l.cause = undefined;
 				}
 			})
-			.catch((e) => this.log(`[ateam] why ${l.stored.name} is out of reach: ${message(e)}`));
+			.catch((e) => {
+				if (!l.stopped && l.state === state && l.attempt === attempt) {
+					l.reason = raw;
+					l.cause = undefined;
+				}
+				this.log(`[ateam] why ${l.stored.name} is out of reach: ${message(e)}`);
+			});
 	}
 
 	/** Not connected, and why; try again later unless it was dropped. */
@@ -1408,8 +1417,10 @@ export class BoxLinks implements PeerRelay {
 	): void {
 		l.rpc = null;
 		l.authorityConfirmed = false;
-		const keep = keepDiagnosis && l.rawReason === reason && l.cause !== undefined;
+		const keep =
+			keepDiagnosis && l.rawState === state && l.rawReason === reason && l.cause !== undefined;
 		l.state = state;
+		l.rawState = keepDiagnosis ? state : undefined;
 		l.rawReason = keepDiagnosis ? reason : undefined;
 		if (!keep) {
 			l.reason = reason;
