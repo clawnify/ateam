@@ -54,11 +54,14 @@ export const MAX_OUTCOMES = 20;
 export const MAX_EVERY_MINUTES = 30 * 24 * 60;
 /** Disallow control characters (C0 incl. TAB/LF/CR/ESC/NUL, DEL, C1 incl. CSI),
  *  format/BiDi/zero-width/tag characters (Cf), Unicode line/paragraph separators,
- *  and invisible Hangul fillers / variation selectors so untrusted input cannot
- *  trigger shell completion (TAB), inject hidden keystrokes, or visually spoil
- *  what the user reviews before clicking Run. */
-const UNSAFE_CHAR = /\p{Cc}|\p{Cf}|\p{Zl}|\p{Zp}|\p{Variation_Selector}|\u115F|\u1160|\u3164/u;
-const hasUnsafeChar = (s: string): boolean => UNSAFE_CHAR.test(s);
+ *  and invisible Hangul fillers in commands so untrusted input cannot trigger
+ *  shell completion (TAB), inject hidden keystrokes, or visually spoil what the
+ *  user reviews before clicking Run. Variation selectors stay allowed so emoji
+ *  in echo/commit messages still work. */
+const UNSAFE_COMMAND = /\p{Cc}|\p{Cf}|\p{Zl}|\p{Zp}|\u115F|\u1160|\u3164/u;
+/** For display-only name/reason fields, block controls, line separators and
+ *  BiDi overrides while allowing ordinary emoji and international joiners. */
+const UNSAFE_DISPLAY = /\p{Cc}|\p{Zl}|\p{Zp}|[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
 /** Cap terminal outcomes separately from task/loop outcomes so a busy shell
  *  workflow never evicts created task/loop records needed for dedup. */
@@ -472,7 +475,13 @@ export function validateTerminalCommand(
 			reason:
 				"use a single-line command (chain steps with && or propose a follow-up command on the tab after)",
 		};
-	if (hasUnsafeChar(command))
+	if (command.includes("\t"))
+		return {
+			ok: false,
+			reason:
+				"tabs cannot be sent safely to an interactive shell (they trigger tab completion); use spaces instead",
+		};
+	if (UNSAFE_COMMAND.test(command))
 		return {
 			ok: false,
 			reason:
@@ -492,16 +501,16 @@ export function validateTerminalProposal(
 			ok: false,
 			reason: `the name is ${name.length} characters; keep it under ${MAX_NAME}`,
 		};
-	if (hasUnsafeChar(name))
-		return { ok: false, reason: "the name contains disallowed control or invisible characters" };
+	if (UNSAFE_DISPLAY.test(name))
+		return { ok: false, reason: "the name contains disallowed control or BiDi characters" };
 	const reason = text(req.reason);
 	if (reason.length > MAX_REASON)
 		return {
 			ok: false,
 			reason: `the reason is over ${MAX_REASON} characters; say it in a line or two`,
 		};
-	if (hasUnsafeChar(reason.replace(/\n/g, " ")))
-		return { ok: false, reason: "the reason contains disallowed control or invisible characters" };
+	if (UNSAFE_DISPLAY.test(reason.replace(/[\r\n\t]/g, " ")))
+		return { ok: false, reason: "the reason contains disallowed control or BiDi characters" };
 	const terminalId = text(req.terminalId);
 	return {
 		ok: true,

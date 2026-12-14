@@ -336,16 +336,16 @@ describe("terminal proposals", () => {
 		);
 		expect(
 			validateTerminalProposal({
-				command: "export FOO=1 && echo $FOO",
-				name: " Setup ",
-				reason: " Interactive setup ",
+				command: 'export FOO=1 && echo "⚠️ $FOO"',
+				name: " ⚠️ Setup ",
+				reason: " Interactive setup\r\nRequires browser login ",
 			}),
 		).toEqual({
 			ok: true,
 			proposal: {
-				command: "export FOO=1 && echo $FOO",
-				name: "Setup",
-				reason: "Interactive setup",
+				command: 'export FOO=1 && echo "⚠️ $FOO"',
+				name: "⚠️ Setup",
+				reason: "Interactive setup\r\nRequires browser login",
 			},
 		});
 	});
