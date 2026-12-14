@@ -62,7 +62,9 @@ export interface TaskQuestion {
 	askedAt: number;
 	choices?: QuestionChoice[];
 	select?: "one" | "many";
-	kind?: "permission" | "askUserQuestion";
+	kind?: "permission" | "askUserQuestion" | "handoff";
+	/** handoff: the tab whose agent hit its usage limit, and what it said. */
+	handoff?: { terminalId: string; agentId: string; message: string };
 	pageId?: string;
 }
 

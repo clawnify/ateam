@@ -256,8 +256,11 @@ export interface TaskQuestionDTO {
 	 *  that comes first.
 	 *  "askUserQuestion": Claude Code's own question tool, held the same way and
 	 *  shown as the question it is, one card per question of the call; a
-	 *  client with no special handling draws it like an ask_user question. */
-	kind?: "permission" | "askUserQuestion";
+	 *  client with no special handling draws it like an ask_user question.
+	 *  "handoff": filed by Ateam when a task's agent hits its usage limit
+	 *  (usage-limits.ts in the server); answering with a "Continue with" option
+	 *  opens that agent in a new tab of the task, told to call get_handoff. */
+	kind?: "permission" | "askUserQuestion" | "handoff";
 	/** The task's page (TaskDTO.page) drawn with this question: the agent laid
 	 *  the decision out in HTML, and the page's own buttons can answer. Only
 	 *  independently of TaskDTO.page, which names only the latest artifact. */
@@ -1495,6 +1498,7 @@ export interface SessionHitDTO {
 export { CH } from "./channels";
 export * from "./dotfiles";
 export * from "./effort";
+export * from "./handoff";
 export * from "./proxy";
 
 // ---- event payloads ----

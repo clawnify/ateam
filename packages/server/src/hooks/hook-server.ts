@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import http from "node:http";
 import { describeMergeResult, type MergeEnqueueDTO } from "@ateam/protocol";
 import { type BrowserReply, type BrowserService, MAX_BROWSER_BYTES } from "../shared-browser";
+import { LIMIT_EVENT, parseLimitHook } from "../usage-limits";
 import { type BoardHandlers, dispatchMcp } from "./board-mcp";
 
 export type { BoardHandlers };
@@ -510,12 +511,24 @@ export class HookServer extends EventEmitter {
 						// (repo.findTerminalByAgentSessionId); the body carries the id.
 						const sessionId = url.searchParams.get("sessionId") || hookSessionId(body);
 						if (terminalId && eventType) {
-							this.emit("hook", {
-								terminalId,
-								eventType,
-								sessionId,
-								...hookText(body),
-							} satisfies HookEvent);
+							if (eventType === LIMIT_EVENT) {
+								const limit = parseLimitHook(body);
+								if (limit.matched) {
+									this.emit("hook", {
+										terminalId,
+										eventType,
+										sessionId,
+										...(limit.message ? { lastAssistantMessage: limit.message } : {}),
+									} satisfies HookEvent);
+								}
+							} else {
+								this.emit("hook", {
+									terminalId,
+									eventType,
+									sessionId,
+									...hookText(body),
+								} satisfies HookEvent);
+							}
 						}
 						// A turn that ends with a follow-up armed continues instead of
 						// stopping: this body IS the agent's Stop-hook output, echoed

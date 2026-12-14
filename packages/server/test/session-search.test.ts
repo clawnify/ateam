@@ -241,6 +241,42 @@ describe("codexSource", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	// Codex files its approval reviewer, subagents and `exec` code reviews as
+	// rollouts in the same worktree: their turns are not the conversation.
+	test("marks a rollout Codex ran beside the conversation as a side thread", async () => {
+		const root = await mkdtemp(join(tmpdir(), "ateam-codex-"));
+		const store = join(root, ".codex", "sessions");
+		const day = join(store, "2026", "12", "05");
+		await mkdir(day, { recursive: true });
+		const cwd = join(root, "worktrees", "a-task");
+		const rollout = async (id: string, source: unknown) => {
+			const meta = { type: "session_meta", payload: { id, cwd, ...(source ? { source } : {}) } };
+			const turn = {
+				timestamp: "2026-12-05T10:01:00.000Z",
+				payload: { role: "user", content: [{ type: "input_text", text: `prompt of ${id}` }] },
+			};
+			await writeFile(
+				join(day, `rollout-2026-12-05T10-00-00-${id}.jsonl`),
+				`${JSON.stringify(meta)}\n${JSON.stringify(turn)}\n`,
+			);
+		};
+		await rollout("tui", "cli");
+		await rollout("old", null);
+		await rollout("review", "exec");
+		await rollout("guardian", { subagent: { other: "guardian" } });
+		try {
+			const side = Object.fromEntries(
+				(await codexSource(store).digestsFor([cwd])).map((d) => [
+					d.sessionId,
+					d.sideThread === true,
+				]),
+			);
+			expect(side).toEqual({ tui: false, old: false, review: true, guardian: true });
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });
 
 // The change steps read a task's turns as the agent's account of the work: each
@@ -342,6 +378,80 @@ describe("turn readers", () => {
 			expect(turns.map((t) => [t.role, t.text])).toEqual([
 				["user", "fix the bug"],
 				["agent", "Fixed the off-by-one."],
+			]);
+		} finally {
+			await done();
+		}
+	});
+
+	test("Codex: a turn the usage limit cut off ends on the agent's last words, unfinished", async () => {
+		const user = (n: number, text: string) => ({
+			timestamp: at(n),
+			type: "response_item",
+			payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+		});
+		const said = (n: number, text: string) => ({
+			timestamp: at(n),
+			type: "response_item",
+			payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+		});
+		const { path, done } = await write([
+			{ type: "session_meta", payload: { id: "s", cwd: "/w" } },
+			user(0, "move the lines"),
+			said(1, "Found the timeline renderer."),
+			said(2, "Now moving the guides behind the clips."),
+			// The limit: the turn ends with no message of its own.
+			{
+				timestamp: at(3),
+				type: "event_msg",
+				payload: { type: "task_complete", last_agent_message: null },
+			},
+			user(4, "continue"),
+			said(5, "Picking up the guides."),
+			// Still running when the transcript was read.
+		]);
+		try {
+			const turns = await readCodexTurns(path);
+			expect(turns.map((t) => [t.role, t.text, t.unfinished ?? false])).toEqual([
+				["user", "move the lines", false],
+				["agent", "Now moving the guides behind the clips.", true],
+				["user", "continue", false],
+				["agent", "Picking up the guides.", true],
+			]);
+		} finally {
+			await done();
+		}
+	});
+
+	test("Claude: a turn an API error ended keeps the agent's last words, unfinished", async () => {
+		const { path, done } = await write([
+			{ type: "user", timestamp: at(0), message: { content: "ship it" } },
+			{
+				type: "assistant",
+				timestamp: at(1),
+				message: { content: [{ type: "text", text: "Running the tests first." }] },
+			},
+			{
+				type: "assistant",
+				timestamp: at(2),
+				isApiErrorMessage: true,
+				error: "rate_limit",
+				message: { content: [{ type: "text", text: "You've hit your weekly limit" }] },
+			},
+			{ type: "user", timestamp: at(3), message: { content: "continue" } },
+			{
+				type: "assistant",
+				timestamp: at(4),
+				message: { content: [{ type: "text", text: "Shipped." }] },
+			},
+		]);
+		try {
+			const turns = await readClaudeTurns(path);
+			expect(turns.map((t) => [t.role, t.text, t.unfinished ?? false])).toEqual([
+				["user", "ship it", false],
+				["agent", "Running the tests first.", true],
+				["user", "continue", false],
+				["agent", "Shipped.", false],
 			]);
 		} finally {
 			await done();
