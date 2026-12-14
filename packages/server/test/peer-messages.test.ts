@@ -1548,6 +1548,46 @@ describe("The user's own words to a Claude conversation", () => {
 		expect((await held.result).kind).toBe("message");
 	});
 
+	it("do not pause when two concurrent queued leases are dropped together by one Esc", async () => {
+		const b = addTask("b", "claude");
+		addConversation(b, "tb", "running");
+		// Two messages sent while Claude is busy become two concurrent leases on the same terminal.
+		const p1 = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "first answer" });
+		const l1 = await p1.result;
+		if (l1.kind !== "message") throw new Error("expected first lease");
+		const p2 = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "second answer" });
+		const l2 = await p2.result;
+		if (l2.kind !== "message") throw new Error("expected second lease");
+		const drop = "the prompt was removed from the queue before it ran";
+		// Both acks arrive milliseconds apart before the next /wait connects.
+		expect(messenger.ackUser("tb", l1.deliveryId, false, drop)).toBe(true);
+		now += 5;
+		expect(messenger.ackUser("tb", l2.deliveryId, false, drop)).toBe(true);
+		// The next poll must immediately receive both messages rather than being paused.
+		const retry = messenger.waitUser("tb");
+		const retried = await retry.result;
+		if (retried.kind !== "message") throw new Error("expected immediate re-offer of both");
+		expect(retried.text).toContain("first answer");
+		expect(retried.text).toContain("second answer");
+		// Stop refusal on the retry restarts with both messages.
+		expect(
+			messenger.ackUser(
+				"tb",
+				retried.deliveryId,
+				false,
+				"the session was stopped and nobody has sent input since",
+			),
+		).toBe(true);
+		await flush();
+		await flush();
+		expect(stopped).toEqual(["tb"]);
+		expect(launched).toHaveLength(1);
+		expect(launched[0]?.prompt).toContain("first answer");
+		expect(launched[0]?.prompt).toContain("second answer");
+	});
+
 	it("are offered again once a lease runs out without an ack", async () => {
 		const b = addTask("b", "claude");
 		addConversation(b, "tb");

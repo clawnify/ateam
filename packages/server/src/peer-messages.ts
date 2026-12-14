@@ -510,6 +510,8 @@ interface Lease {
 	taskId: string;
 	ids: string[];
 	until: number;
+	/** Issued as a retry after a queue drop, so a second drop inside the cooldown pauses. */
+	afterQueueDrop?: boolean;
 }
 
 /** An agent started to take a batch, until it shows up or quits. */
@@ -1131,10 +1133,12 @@ export class PeerMessenger {
 		} else if (isQueueDrop(drop)) {
 			const now = this.now();
 			const prev = this.queueDropAt.get(terminalId);
-			if (prev != null && now - prev.at < QUEUE_DROP_COOLDOWN_MS) {
+			if (lease.afterQueueDrop && prev != null && now - prev.at < QUEUE_DROP_COOLDOWN_MS) {
 				this.paused.set(terminalId, lease.taskId);
 			} else {
-				this.queueDropAt.set(terminalId, { taskId: lease.taskId, at: now });
+				if (!prev || now - prev.at >= QUEUE_DROP_COOLDOWN_MS) {
+					this.queueDropAt.set(terminalId, { taskId: lease.taskId, at: now });
+				}
 				this.deliver(lease.taskId);
 			}
 		} else {
@@ -1279,11 +1283,15 @@ export class PeerMessenger {
 		});
 		if (plan === "listener" && waiter) {
 			const deliveryId = randomUUID();
+			const prevDrop = this.queueDropAt.get(terminalId);
 			this.leases.set(deliveryId, {
 				terminalId,
 				taskId: task.id,
 				ids: batch.map((m) => m.id),
 				until: now + MOD_LEASE_MS,
+				...(prevDrop != null && now - prevDrop.at < QUEUE_DROP_COOLDOWN_MS
+					? { afterQueueDrop: true }
+					: {}),
 			});
 			this.dropModWaiter(terminalId);
 			waiter.resolve({ kind: "message", deliveryId, text: this.render(batch) });
