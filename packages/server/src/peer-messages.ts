@@ -84,9 +84,12 @@
  * as typed input, and its own provenance counts it as a person. A batch is
  * leased to the mod until it acks that the prompt entered the session. After
  * an Esc, Claude refuses mod prompts until someone types: words refused that
- * way came after the Esc, so the session is restarted with them as its prompt
- * (unless someone is typing there); words the Esc took out of the queue are
- * offered again once a turn ends. A session with no
+ * way go in by restarting the session with them as its prompt (unless someone
+ * is typing there). Words already in the queue when the user pressed Esc are
+ * dropped as "removed from the queue before it ran" instead; those are offered
+ * to the mod once more so Claude either queues them behind a turn that took
+ * over (e.g. a native queued prompt) or replies with the stop refusal so they
+ * go in by a restart. Any other drop holds until a turn ends. A session with no
  * mod polling (launched before this, or mods turned off) is restarted with them
  * as its prompt, which Claude also reads as the user's. Messages from agents
  * and the Lead keep the hook door: through the mod they would fire Claude's
@@ -142,6 +145,9 @@ export const MOD_FRESH_MS = 60 * 1000;
 export const MOD_GRACE_MS = 60 * 1000;
 /** How long a batch handed to the mod waits for its ack before it is offered again. */
 export const MOD_LEASE_MS = 30 * 60 * 1000;
+/** Minimum gap between two immediate retries after a queue drop, so a Claude
+ *  that keeps dropping out of the queue cannot spin in a tight loop. */
+export const QUEUE_DROP_COOLDOWN_MS = 2000;
 /** How long an agent started for a batch is watched before it shows up. One
  *  that cannot resume or start quits within seconds; one that quits later was
  *  most likely used (a Codex whose hooks were turned down reports nothing until
@@ -241,8 +247,8 @@ export interface UserDeliveryFacts {
 	modWaiting: boolean;
 	/** Its mod polled lately, or the session (or this engine) only just started. */
 	modExpected: boolean;
-	/** The mod's last batch was dropped after it was queued (the user's Esc
-	 *  came after the words): hold until a turn ends. */
+	/** The mod's last batch was dropped and held until a turn ends (an
+	 *  unrecognized drop reason, or repeated queue drops inside the cooldown). */
 	paused: boolean;
 	/** When Claude refused the mod's last batch because the session was
 	 *  stopped (an Esc) and nobody has typed since (isStopRefusal), or null: it
@@ -284,6 +290,16 @@ export function planUserDelivery(f: UserDeliveryFacts): DeliveryPlan {
  */
 export function isStopRefusal(drop: string | undefined): boolean {
 	return drop != null && /\bsession was stopped\b/i.test(drop);
+}
+
+/**
+ * Whether Claude dropped a queued mod prompt before it ran (e.g. the user
+ * pressed Esc while the agent was still running a turn, to interrupt it so it
+ * would take the queued answer). Claude Code's mods API resolves the submit
+ * with `{ drop: 'the prompt was removed from the queue before it ran' }`.
+ */
+export function isQueueDrop(drop: string | undefined): boolean {
+	return drop != null && /\bremoved from the queue\b/i.test(drop);
 }
 
 /** The hop a new message from `from` to `to` would carry, given their recent
@@ -532,6 +548,8 @@ export class PeerMessenger {
 	private paused = new Map<string, string>();
 	/** Terminals whose Claude refused the user's words after an Esc (ackUser), by task. */
 	private refused = new Map<string, { taskId: string; at: number }>();
+	/** Terminals whose queued mod prompt was just dropped (isQueueDrop), for loop guard. */
+	private queueDropAt = new Map<string, { taskId: string; at: number }>();
 	private waking = new Set<string>();
 	/** Tasks with a `codex queue` call under way. */
 	private queuing = new Set<string>();
@@ -1086,10 +1104,13 @@ export class PeerMessenger {
 	/**
 	 * The mod says what became of a batch: `entered`, the prompt is in the
 	 * session (delivered). Otherwise Claude dropped it, and `drop` says why.
-	 * Refused because the session was stopped with nobody typing since: the
-	 * words came after the user's Esc, so they go in now by a restart. Dropped
-	 * any other way (the user's Esc took it out of the queue): offered again
-	 * once a turn ends there. False for a lease this terminal does not hold.
+	 * Refused because the session was stopped with nobody typing since: they go
+	 * in now by a restart. Removed from the queue before running (e.g. Esc
+	 * mid-turn): offered to the mod once more so Claude either queues them
+	 * behind a turn that took over or answers with the stop refusal (triggering
+	 * the restart), with a short cooldown to prevent a tight loop. Dropped any
+	 * other way: offered again once a turn ends there. False for a lease this
+	 * terminal does not hold.
 	 */
 	ackUser(terminalId: string, deliveryId: string, entered: boolean, drop?: string): boolean {
 		const lease = this.leases.get(deliveryId);
@@ -1101,10 +1122,21 @@ export class PeerMessenger {
 		}
 		this.leases.delete(deliveryId);
 		if (entered) {
+			this.queueDropAt.delete(terminalId);
 			repo.markPeerMessagesDelivered(this.deps.db, lease.ids, "mod", this.now());
 		} else if (isStopRefusal(drop)) {
+			this.queueDropAt.delete(terminalId);
 			this.refused.set(terminalId, { taskId: lease.taskId, at: this.now() });
 			this.deliver(lease.taskId);
+		} else if (isQueueDrop(drop)) {
+			const now = this.now();
+			const prev = this.queueDropAt.get(terminalId);
+			if (prev != null && now - prev.at < QUEUE_DROP_COOLDOWN_MS) {
+				this.paused.set(terminalId, lease.taskId);
+			} else {
+				this.queueDropAt.set(terminalId, { taskId: lease.taskId, at: now });
+				this.deliver(lease.taskId);
+			}
 		} else {
 			this.paused.set(terminalId, lease.taskId);
 		}
@@ -1117,6 +1149,8 @@ export class PeerMessenger {
 		for (const [terminalId, t] of this.paused) if (t === taskId) this.paused.delete(terminalId);
 		for (const [terminalId, r] of this.refused)
 			if (r.taskId === taskId) this.refused.delete(terminalId);
+		for (const [terminalId, q] of this.queueDropAt)
+			if (q.taskId === taskId) this.queueDropAt.delete(terminalId);
 		if (repo.listPendingPeerMessages(this.deps.db, taskId).length > 0) this.deliver(taskId);
 	}
 
@@ -1124,6 +1158,7 @@ export class PeerMessenger {
 	sweep(): void {
 		for (const id of this.rootGeneration.keys())
 			if (!this.isLive(id)) this.rootGeneration.delete(id);
+		for (const id of this.queueDropAt.keys()) if (!this.isLive(id)) this.queueDropAt.delete(id);
 		const now = this.now();
 		for (const [terminalId, s] of this.starting) {
 			if (now - s.at <= STARTING_WATCH_MS) continue;
