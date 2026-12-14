@@ -1,7 +1,8 @@
 import {
 	type AgentEffort,
-	type Effort,
 	EFFORT_LEVELS,
+	type Effort,
+	effortForModel,
 	effortLabel,
 	resolveEffort,
 } from "@ateam/protocol";
@@ -10,26 +11,29 @@ import { PickerHeading, PickerRow, pickerTrigger } from "./picker";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 
-export function EffortPicker({
+/**
+ * Fetch the active model, selectable models, and supported effort levels for
+ * an agent in one RPC call, shared by ModelPicker and EffortPicker.
+ */
+export function useAgentCapabilities({
 	projectId,
 	agentId,
 	loopId,
-	value,
-	onChange,
+	taskId,
+	enabled = true,
 }: {
 	projectId?: string;
 	agentId: string;
 	loopId?: string;
-	value: Effort | null;
-	onChange: (value: Effort | null) => void;
-}) {
-	const [open, setOpen] = useState(false);
-	const key = JSON.stringify([projectId, agentId, loopId]);
+	taskId?: string;
+	enabled?: boolean;
+}): AgentEffort | null {
+	const key = JSON.stringify([projectId, agentId, loopId, taskId]);
 	const [loaded, setLoaded] = useState<{ key: string; data: AgentEffort | null }>();
 	useEffect(() => {
-		if (!projectId) return;
+		if (!enabled || !projectId) return;
 		let current = true;
-		void window.ateam.agents.effort({ projectId, agentId, loopId }).then(
+		void window.ateam.agents.effort({ projectId, agentId, loopId, taskId }).then(
 			(data) => {
 				if (current) setLoaded({ key, data });
 			},
@@ -40,10 +44,41 @@ export function EffortPicker({
 		return () => {
 			current = false;
 		};
-	}, [key, projectId, agentId, loopId]);
+	}, [enabled, key, projectId, agentId, loopId, taskId]);
 
-	const data = loaded?.key === key ? loaded.data : null;
-	const levels = data?.levels ?? [];
+	return enabled && loaded?.key === key ? loaded.data : null;
+}
+
+export function EffortPicker({
+	projectId,
+	agentId,
+	loopId,
+	taskId,
+	capabilities,
+	selectedModel = null,
+	value,
+	onChange,
+}: {
+	projectId?: string;
+	agentId: string;
+	loopId?: string;
+	taskId?: string;
+	/** Pre-loaded capabilities from useAgentCapabilities; avoids a duplicate probe. */
+	capabilities?: AgentEffort | null;
+	selectedModel?: string | null;
+	value: Effort | null;
+	onChange: (value: Effort | null) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const fetched = useAgentCapabilities({
+		projectId,
+		agentId,
+		loopId,
+		taskId,
+		enabled: capabilities === undefined,
+	});
+	const data = capabilities !== undefined ? capabilities : fetched;
+	const { model, levels } = effortForModel(data, selectedModel);
 	if (!levels.length && !value) return null;
 	const applied = value ? resolveEffort(value, levels) : null;
 	const options = [
@@ -53,12 +88,12 @@ export function EffortPicker({
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger asChild>
-				<Button variant="ghost" size="sm" className={pickerTrigger} title={data?.model}>
+				<Button variant="ghost" size="sm" className={pickerTrigger} title={model || undefined}>
 					<span>Effort · {effortLabel(value)}</span>
 				</Button>
 			</PopoverTrigger>
 			<PopoverContent side="top" align="start" className="w-[220px] p-1.5">
-				<PickerHeading>{data ? `Effort · ${data.model}` : "Effort"}</PickerHeading>
+				<PickerHeading>{model ? `Effort · ${model}` : "Effort"}</PickerHeading>
 				{options.map((level) => (
 					<PickerRow
 						key={level ?? "default"}

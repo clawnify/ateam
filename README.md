@@ -310,7 +310,8 @@ fill the page so no slot sits empty, and refits as they come and go or the
 window resizes, so deleting a task closes its gap. On desktop, click the number
 beside Auto to cycle through 1 to 10 terminals per page for the current project.
 Click Auto again to restore automatic sizing. Each tile's +N -N opens its changes
-and diffs in place of its terminal),
+and diffs in place of its terminal, and a question its agent asks fills the tile
+until you answer it or fold it to one line above the terminal),
 task pinning from either desktop task menu (Auto layout also pins a task when you drag its tile, and
 unpinning releases its saved positions across project views), collapsible sidebar rail, image drag-drop & paste into
 agent terminals, skills on each agent terminal's toolbar (a menu of every skill
@@ -341,7 +342,7 @@ before it messages one of their tasks; files you attach or paste there can go to
 to a running one, copied to its box when it runs on one, up to 10 MB a file),
 questions agents ask you with the `ask_user`
 board tool (option cards with tradeoffs, or a checklist, answered from the
-board, the task panel or the Lead chat), Claude Code's permission prompts
+board, the task panel, a Mission Control tile or the Lead chat), Claude Code's permission prompts
 answered from Ateam (Allow, Always allow, Deny) as well as in the terminal
 (tasks start with bypass permissions turned off, and any other default mode you
 set still applies),

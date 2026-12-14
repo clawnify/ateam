@@ -7,6 +7,7 @@
 //
 // Pure + unit-tested (see sidebar-view.test.ts).
 import type { KanbanColumn, PrState, TaskDTO } from "./index";
+import { waitState } from "./triage-order";
 import { type Alias, aliasLabel } from "./unify";
 
 /** The list's order, inside each group when it is grouped. */
@@ -173,10 +174,19 @@ export function updatedBucket(at: number | null | undefined, now: number): Updat
 	return "older";
 }
 
+/** A wait that has come due leads the list. An archived task is off the board,
+ *  so it stays where the Archived filter lists it. */
+function isDueWait(t: TaskDTO, now: number): boolean {
+	return t.archivedAt == null && waitState(t, now) === "due";
+}
+
 /**
  * Split the list into groups, keeping each task's place in the list's order
  * (so the ordering applies inside every group). Empty groups are left out.
- * Visible pins form their own leading group, even when grouping is off.
+ * Visible pins form their own leading group, even when grouping is off. A wait
+ * that has come due goes above even the pins, in "To check": it is the reminder
+ * the user asked for, so no ordering, grouping or pin may bury it. It leaves
+ * when they reply in the task, mark it done or move its date.
  */
 export function groupTasks(
 	tasks: TaskDTO[],
@@ -191,6 +201,14 @@ export function groupTasks(
 	},
 	pinnedIds?: ReadonlySet<string>,
 ): TaskGroup[] {
+	const due = tasks.filter((t) => isDueWait(t, ctx.now));
+	if (due.length) {
+		const rest = tasks.filter((t) => !isDueWait(t, ctx.now));
+		return [
+			{ key: "due", label: "To check", tasks: due },
+			...(rest.length ? groupTasks(rest, grouping, ctx, pinnedIds) : []),
+		];
+	}
 	if (pinnedIds?.size) {
 		const pinned = tasks.filter((t) => pinnedIds.has(t.id));
 		if (pinned.length) {

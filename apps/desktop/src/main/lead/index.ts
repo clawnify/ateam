@@ -433,10 +433,14 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const now = Date.now();
 		for (const [k, exp] of mainCallHolders) if (exp <= now) mainCallHolders.delete(k);
 		for (const [k, exp] of releasedMainLeases) if (exp <= now) releasedMainLeases.delete(k);
+		const syncMainCall = () => {
+			const until = mainCallHolders.size > 0 ? Math.max(...mainCallHolders.values()) : 0;
+			main.setCall(until > now, until);
+		};
 		const isLease = holder.startsWith("call:");
 		if (on) {
 			if (isLease && releasedMainLeases.has(holder)) {
-				main.setCall(mainCallHolders.size > 0);
+				syncMainCall();
 				return;
 			}
 			mainCallHolders.set(holder, now + 90_000);
@@ -451,7 +455,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				}
 			}
 		}
-		main.setCall(mainCallHolders.size > 0);
+		syncMainCall();
 	};
 	/** The chat of the window that called. */
 	const lead = async (
@@ -632,6 +636,8 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const current = pair;
 		if (deps.projectOf(e.sender) || !current || current.id !== id)
 			throw new Error("The Lead pair changed. Reopen the chat.");
+		const op = (request as { op?: unknown } | null)?.op;
+		if (op !== "snapshot" && op !== "older") throw new Error("Main history is read-only.");
 		if (current.mac) return shared.handle(main, request);
 		const link = deps.boxes.boxLink(current.main);
 		if (link) {
@@ -644,7 +650,14 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const fallback = deps.boxes.boxLink(current.fallback);
 		if (!fallback || !current.shareHistory)
 			throw new Error("Reconnect the main to read its history.");
-		return withTimeout(fallback.rpc.call(LEAD_ROLE.mainChat, [id, request]), 15_000, current.main);
+		return withTimeout(
+			fallback.rpc.call(LEAD_ROLE.mainChat, [
+				id,
+				{ ...(request as Record<string, unknown>), live: false },
+			]),
+			15_000,
+			current.main,
+		);
 	});
 	ipcMain.handle(LEAD_ROLE.control, async (e, id: string, target: "main" | "fallback") => {
 		const current = pair;
@@ -693,8 +706,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		const alias = box ?? pair?.fallback;
 		if (!alias) return homeOf();
 		const link = deps.boxes.boxLink(alias);
-		if (link?.supportsLeadRole !== true)
-			throw new Error(`Connect and update ${alias} first.`);
+		if (link?.supportsLeadRole !== true) throw new Error(`Connect and update ${alias} first.`);
 		if (box && link.supportsMainChatControl !== true)
 			throw new Error(`Update ${alias} first to enable remote control.`);
 		const mainBox = readSettings().settings.client.leadBox ?? null;

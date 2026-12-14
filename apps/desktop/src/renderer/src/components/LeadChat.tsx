@@ -1338,7 +1338,7 @@ export function LeadChat({
 	useEffect(() => {
 		if (!pairId) return;
 		let live = true;
-		void window.ateamLead.mainHistory(pairId, { op: "snapshot", count: PAGE }).then(
+		void window.ateamLead.mainHistory(pairId, { op: "snapshot", count: PAGE, live: false }).then(
 			({ snapshot }) => {
 				if (live) {
 					setAttachNote(null);

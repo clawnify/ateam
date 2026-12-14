@@ -12,6 +12,7 @@ import * as effortDiscovery from "../src/agent-effort";
 import { peerToken } from "../src/agent-setup";
 import { FollowUps } from "../src/follow-ups";
 import { BOARD_INSTRUCTIONS } from "../src/hooks/board-mcp";
+import { ensureLoginEnv, resetLoginPathRefresh } from "../src/login-env";
 import type { Services } from "../src/services";
 import {
 	adoptReportedConversation,
@@ -50,9 +51,10 @@ beforeEach(() => {
 	services = {
 		db,
 		pty: {
-			// `args` is `["-l", "-c", "<agent cmd>; exec <shell> -l"]`.
+			// `args` is `["-c" | "-lc", "<agent cmd>; sh notify AgentExit; exec <shell> -l"]`.
 			spawn: (o: { args: string[]; cwd: string }) => {
-				spawned = { command: o.args[2] ?? "", cwd: o.cwd };
+				expect(["-c", "-lc"]).toContain(o.args[0]);
+				spawned = { command: o.args[1] ?? "", cwd: o.cwd };
 				launches.push(o);
 				return "pty";
 			},
@@ -152,10 +154,77 @@ describe("the launch line", () => {
 		}
 	});
 
+	it("validates model against the live list, resolves effort for that model, and falls back to default", async () => {
+		const read = spyOn(effortDiscovery, "readAgentEffort");
+		read
+			.mockResolvedValueOnce({
+				model: "gemini-4-neon",
+				levels: ["low", "medium", "high", "xhigh"],
+				models: [
+					{
+						id: "gemini-4-neon",
+						label: "Gemini 4 Neon",
+						levels: ["low", "medium", "high", "xhigh"],
+					},
+					{ id: "gemini-4-carbon", label: "Gemini 4 Carbon", levels: ["low", "medium", "high"] },
+				],
+			})
+			.mockResolvedValueOnce({
+				model: "claude-sonnet-5-5",
+				levels: ["low", "high"],
+				models: [{ id: "sonnet", label: "Sonnet", levels: ["low", "high"] }],
+			});
+		try {
+			const matched = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "antigravity",
+				model: "gemini-4-carbon",
+				effort: "xhigh",
+			});
+			const retired = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "claude",
+				model: "retired-model",
+				effort: "high",
+			});
+			expect(matched.model).toBe("gemini-4-carbon");
+			expect(matched.effort).toBe("high");
+			expect(launches[0]?.args.at(-1)).toContain("--model 'gemini-4-carbon' --effort 'high'");
+			expect(retired.model).toBeNull();
+			expect(retired.effort).toBe("high");
+			expect(launches[1]?.args.at(-1)).not.toContain("--model");
+			expect(launches[1]?.args.at(-1)).toContain("--effort 'high'");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it("reports the agent's exit before the pane falls back to a shell", async () => {
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
 		const notify = services.notifyScriptPath;
 		expect(spawned?.command).toMatch(new RegExp(`; sh '${notify}' AgentExit; exec \\S+ -l$`));
+	});
+
+	it("falls back to -lc before login-env resolves and switches to -c once resolved", async () => {
+		resetLoginPathRefresh();
+		try {
+			await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
+			expect(launches.at(-1)?.args[0]).toBe("-lc");
+
+			const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+			await ensureLoginEnv({
+				db,
+				log: () => {},
+				env,
+				platform: "linux",
+				retryDelaysMs: [],
+				probe: async () => ({ path: "/opt/bin:/usr/bin:/bin", lang: "en_US.UTF-8" }),
+			});
+			await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
+			expect(launches.at(-1)?.args[0]).toBe("-c");
+		} finally {
+			resetLoginPathRefresh();
+		}
 	});
 });
 
@@ -440,14 +509,14 @@ it("discovers the installed desktop service through the actual launch path", asy
 		const launch = launches.at(-1) as { args: string[]; env: Record<string, string> };
 		expect(launch.env.ATEAM_DESKTOP_AUTH).toBe(`Bearer ${token}`);
 		if (agentId === "claude") {
-			const config = launch.args[2]?.match(/--mcp-config '([^']+)'/)?.[1];
+			const config = launch.args[1]?.match(/--mcp-config '([^']+)'/)?.[1];
 			expect(config).toBeTruthy();
 			const servers = JSON.parse(readFileSync(config ?? "", "utf8")).mcpServers;
 			expect(servers.desktop.url).toBe("http://127.0.0.1:6080/mcp");
 		} else if (agentId === "codex") {
-			expect(launch.args[2]).toContain("mcp_servers.desktop.url");
-			expect(launch.args[2]).toContain('matcher="mcp__(taskwindow|desktop)__.*"');
-			expect(launch.args[2]).toContain("BrowserUse");
+			expect(launch.args[1]).toContain("mcp_servers.desktop.url");
+			expect(launch.args[1]).toContain('matcher="mcp__(taskwindow|desktop)__.*"');
+			expect(launch.args[1]).toContain("BrowserUse");
 		} else
 			expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT ?? "{}").mcp.desktop.url).toBe(
 				"http://127.0.0.1:6080/mcp",

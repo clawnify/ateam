@@ -45,10 +45,13 @@ export function isArchivable(
 	// A message from the Lead or the user that never reached the agent files the
 	// card in Needs You without a hook event, often on a task idle for a month
 	// (the age at which Claude Code drops a conversation): it counts as activity.
+	// So does a wait coming due: it puts the card at the top of the list, and a
+	// long wait on a quiet task would otherwise be archived within the hour.
 	const idleSince = Math.max(
 		task.lastEventAt ?? task.createdAt ?? 0,
 		task.restoredAt ?? 0,
 		task.undelivered?.at ?? 0,
+		task.waitingFiredAt ?? 0,
 	);
 	return now - idleSince >= afterDays * DAY_MS;
 }

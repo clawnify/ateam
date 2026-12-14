@@ -10,7 +10,9 @@ import {
 	type AgentStatus,
 	type Effort,
 	HANDOFF_MARK,
+	isAgentModel,
 	isEffort,
+	resolveAgentModel,
 	resolveEffort,
 	runsAgent,
 } from "@ateam/protocol";
@@ -31,7 +33,15 @@ import { ensureAntigravityPlugin, removeWorktreePlugin } from "./agent-setup/ant
 import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
 import { codexThreadIsConversation, latestCodexThreadInDir } from "./codex-threads";
 import { shell } from "./headless";
-import { refreshLoginPath } from "./login-env";
+import {
+	childShellEnv,
+	defaultShell,
+	hasResolvedLoginEnv,
+	lastLoginEnvRefreshAt,
+	REFRESH_MIN_INTERVAL_MS,
+	refreshLoginPath,
+	shellRcChangedSince,
+} from "./login-env";
 import { liveAgent } from "./pty/agent-quit";
 import type { Services } from "./services";
 import { labelTask } from "./task-labels";
@@ -45,6 +55,7 @@ export { shell };
 export interface SpawnAgentInput {
 	taskId: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo?: boolean;
 	resume?: boolean;
@@ -88,7 +99,7 @@ export function spawnShellInTask(
 	});
 	services.pty.spawn({
 		terminalId,
-		shell,
+		shell: defaultShell(),
 		args: ["-l"],
 		cwd: task.worktreePath,
 		env: { ...process.env },
@@ -345,7 +356,7 @@ export function spawnAgentInTask(
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
 	restoreRowId?: string,
-): Promise<{ terminalId: string; effort?: Effort | null }> {
+): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }> {
 	// Tracked, so deleting the task waits for a launch already under way instead
 	// of racing it (see worktree-guard.ts).
 	const launch = () =>
@@ -375,7 +386,7 @@ async function launchAgent(
 	notifyTaskUpdated: (taskId: string) => void,
 	input: SpawnAgentInput,
 	restoreRowId?: string,
-): Promise<{ terminalId: string; effort?: Effort | null }> {
+): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }> {
 	const task = repo.getTask(services.db, input.taskId);
 	if (!task) throw new Error(`Task not found: ${input.taskId}`);
 	const agent = getAgent(input.agentId);
@@ -397,8 +408,32 @@ async function launchAgent(
 	// Only a definite "absent" refuses. An unanswerable probe spawns anyway:
 	// blocking work on a shell that failed to reply would be a worse bug than
 	// the one this prevents.
-	const probe = services.probeAgent ?? ((bin: string) => probeAgentBinary(bin, shell));
-	const refresh = services.refreshPath ?? (() => refreshLoginPath({ db: services.db }));
+	const loginShell = defaultShell();
+	const refresh =
+		services.refreshPath ??
+		((opts?: { force?: boolean }) => refreshLoginPath({ db: services.db, ...opts }));
+	// If a shell rc file or nvm default alias was edited since the last probe,
+	// refresh synchronously so newly installed CLIs appear on the very next
+	// launch without waiting for the 60s interval. Otherwise keep launch latency
+	// at 0ms and refresh stale environments (e.g. sourced sub-files) in the
+	// background.
+	const lastRefresh = lastLoginEnvRefreshAt();
+	if (lastRefresh > 0 && shellRcChangedSince(lastRefresh)) {
+		await refresh({ force: true });
+	} else if (
+		!services.refreshPath &&
+		lastRefresh > 0 &&
+		Date.now() - lastRefresh >= REFRESH_MIN_INTERVAL_MS
+	) {
+		void refresh().catch(() => {});
+	}
+	const probe =
+		services.probeAgent ??
+		((bin: string) =>
+			probeAgentBinary(bin, loginShell, {
+				loginShell: !hasResolvedLoginEnv(),
+				env: childShellEnv(),
+			}));
 	let presence = await probe(agent.bin);
 	if (presence === "absent") {
 		// Before refusing, consider that this process's PATH is a snapshot taken
@@ -454,7 +489,10 @@ async function launchAgent(
 			? await services.latestSession(agent, task.worktreePath)
 			: agent.id === "codex"
 				? latestCodexThreadInDir(task.worktreePath)
-				: await latestSessionInDir(agent, task.worktreePath, shell);
+				: await latestSessionInDir(agent, task.worktreePath, loginShell, {
+						loginShell: !hasResolvedLoginEnv(),
+						env: childShellEnv(),
+					});
 		if (scan.ok) {
 			resumeSessionId = scan.id ?? undefined;
 			resumeNewest = false;
@@ -489,18 +527,28 @@ async function launchAgent(
 		throw new Error("That session is not restorable");
 	}
 
-	const requestedEffort =
-		!input.agentMode &&
-		!input.resume &&
-		!input.resumeSessionId &&
-		!input.standIn &&
-		isEffort(input.effort)
-			? input.effort
-			: undefined;
-	const capabilities = requestedEffort ? await readAgentEffort(agent.id, task.worktreePath) : null;
-	const effort = requestedEffort
-		? resolveEffort(requestedEffort, capabilities?.levels ?? [])
-		: undefined;
+	const freshOverride =
+		!input.agentMode && !input.resume && !input.resumeSessionId && !input.standIn;
+	const requestedModel =
+		freshOverride && isAgentModel(input.model) ? input.model.trim() : undefined;
+	const requestedEffort = freshOverride && isEffort(input.effort) ? input.effort : undefined;
+	const capabilities =
+		requestedModel || requestedEffort
+			? await readAgentEffort(agent.id, task.worktreePath)
+			: null;
+	// Validate any requested model against the CLI's live allowlist so retired loop
+	// models or cross-box mismatches degrade safely to the CLI's default instead
+	// of crashing launch or passing unvalidated strings to the shell.
+	const matchedModel = requestedModel
+		? resolveAgentModel(requestedModel, capabilities?.models)
+		: null;
+	const model = requestedModel ? (matchedModel?.id ?? null) : undefined;
+	const availableLevels = capabilities?.effortLocked
+		? []
+		: matchedModel
+			? matchedModel.levels
+			: (capabilities?.levels ?? []);
+	const effort = requestedEffort ? resolveEffort(requestedEffort, availableLevels) : undefined;
 
 	// A delete may have begun during the probes above; it is waiting on this
 	// launch, so stop before writing anything rather than start an agent it
@@ -610,6 +658,7 @@ async function launchAgent(
 		agentMode: input.agentMode,
 		cwd: task.worktreePath,
 		prompt,
+		model,
 		effort,
 		sessionId: agentSessionId ?? undefined,
 		resumeSessionId,
@@ -653,7 +702,7 @@ async function launchAgent(
 	// One more call to the same notify script says it quit (pty/agent-quit.ts,
 	// AgentExit). Quoted: on macOS the script lives under "Application Support".
 	const notify = `'${services.notifyScriptPath.replace(/'/g, `'\\''`)}'`;
-	const command = `${agentCmd}; sh ${notify} AgentExit; exec ${shell} -l`;
+	const command = `${agentCmd}; sh ${notify} AgentExit; exec ${loginShell} -l`;
 	repo.createSession(services.db, {
 		taskId: task.id,
 		agentId: agent.id,
@@ -670,10 +719,16 @@ async function launchAgent(
 	if (!(agent.id === "claude" && input.agentMode)) {
 		services.boardConnections?.launched(terminalId, task.id, agent.id);
 	}
+	// Once login-env has resolved the interactive login shell into `env`, spawn
+	// with `-c` (not `-lc`) so macOS `path_helper`, Debian `/etc/profile`, or
+	// Ubuntu `~/.profile` cannot reorder/wipe PATH or shadow Ateam's `gh`
+	// merge-queue shim. If startup resolution has not succeeded yet, fall back
+	// to `-lc` to match `probeAgentBinary`'s login-shell probe. Once the agent
+	// exits, `exec <shell> -l` drops into a full interactive shell.
 	services.pty.spawn({
 		terminalId,
-		shell,
-		args: ["-l", "-c", command],
+		shell: loginShell,
+		args: [hasResolvedLoginEnv() ? "-c" : "-lc", command],
 		cwd: task.worktreePath,
 		env,
 	});
@@ -714,5 +769,9 @@ async function launchAgent(
 		task.id,
 		{ files: input.files, resume: isResume },
 	);
-	return { terminalId, ...(requestedEffort ? { effort } : {}) };
+	return {
+		terminalId,
+		...(requestedEffort ? { effort } : {}),
+		...(requestedModel ? { model } : {}),
+	};
 }

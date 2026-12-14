@@ -418,11 +418,11 @@ export interface AteamLead {
 	setFallback(box: string | null): Promise<LeadHome>;
 	mainHistory(
 		pairId: string,
-		request: { op: "snapshot"; count: number },
+		request: { op: "snapshot"; count: number; live?: boolean },
 	): Promise<{ snapshot: LeadSnapshot }>;
 	mainHistory(
 		pairId: string,
-		request: { op: "older"; before: string; count: number },
+		request: { op: "older"; before: string; count: number; live?: boolean },
 	): Promise<{ items: LeadItem[]; more: boolean }>;
 	control(pairId: string, target: "main" | "fallback"): Promise<void>;
 	onHome(cb: (home: LeadHome) => void): () => void;
