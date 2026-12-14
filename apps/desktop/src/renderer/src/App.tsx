@@ -1803,6 +1803,26 @@ export function App() {
 				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
 		}
 		openFromSidebar(task);
+		revealInSidebar(task.id);
+	};
+	// A task opened from the topbar search: bring its sidebar row (or rail tile)
+	// into view, the way a click there would have found it. "nearest" scrolls the
+	// least that shows the whole row, so one below the fold comes up to the
+	// bottom edge, one above it down to the top edge, and one already in view
+	// stays put. After the frame, so the open's own re-render has landed. A row
+	// that isn't listed (filtered out, its group folded) is left alone.
+	const sidebarRef = useRef<HTMLElement>(null);
+	const revealInSidebar = (taskId: string) => {
+		requestAnimationFrame(() => {
+			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			sidebarRef.current
+				?.querySelector(`[data-task-id="${CSS.escape(taskId)}"]`)
+				?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+		});
+	};
+	const openFromSearch = (t: TaskDTO) => {
+		openFromSidebar(t);
+		revealInSidebar(t.id);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -2214,7 +2234,7 @@ export function App() {
 			className={`app ${rail ? "rail" : ""} ${leadShown ? "lead-open" : ""}`}
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
-			<aside className={`sidebar ${rail ? "rail" : ""}`}>
+			<aside className={`sidebar ${rail ? "rail" : ""}`} ref={sidebarRef}>
 				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
@@ -2339,6 +2359,7 @@ export function App() {
 									label={t.name}
 									active={t.id === sidebarSelectedId}
 									className={t.id === pulseId ? "just-started" : undefined}
+									data-task-id={t.id}
 									onClick={() => openRow(t)}
 								>
 									{glyph ? (
@@ -2373,6 +2394,7 @@ export function App() {
 									hint={l.enabled ? undefined : "Paused"}
 									active={task != null && task.id === sidebarSelectedId}
 									className={l.enabled ? undefined : "loop-paused"}
+									data-task-id={task?.id}
 									onClick={() => (task ? openFromSidebar(task) : goToView("loops"))}
 								>
 									<Repeat size={16} strokeWidth={1.75} />
@@ -2696,7 +2718,7 @@ export function App() {
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openFromSidebar}
+						onOpenTask={openFromSearch}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
@@ -3642,7 +3664,7 @@ function TaskRow({
 	onDelete: () => void;
 }) {
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={t.id}>
 			<TaskPeek
 				task={t}
 				machine={machine}
@@ -3735,7 +3757,7 @@ function LoopRow({
 		void onRunNow().finally(() => setStarting(false));
 	};
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={task?.id}>
 			<button
 				type="button"
 				className={`tasknode ${selected ? "selected" : ""} ${loop.enabled ? "" : "loop-paused"}`}
