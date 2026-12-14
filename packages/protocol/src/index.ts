@@ -1371,6 +1371,24 @@ export interface PairingGrantDTO {
 	device: PairedDeviceDTO;
 }
 
+/** Why a link fails before the other box answers, as the box that dials it found
+ *  out from its own name lookup and Tailscale (links.ts). The desktop's map shows
+ *  it on the machine that can fix it: the one dialling for `lookup`, the other one
+ *  for the rest. Engines before it give only `reason`. */
+export type BoxLinkCause =
+	/** This box can't look up the other's name. */
+	| { kind: "lookup"; host: string }
+	/** Tailscale here lists no machine at that address: another tailnet, or the
+	 *  tailnet rules hide it from this box. */
+	| { kind: "unlisted" }
+	/** Tailscale says it's off the tailnet. `lastSeen`: ISO time, when known. */
+	| { kind: "offline"; lastSeen?: string }
+	/** Online on the tailnet, but its port never answers: the tailnet rules, most
+	 *  likely. Both machines' tags, so a missing one can be named. */
+	| { kind: "blocked"; port: number; tagsHere: string[]; tagsThere: string[] }
+	/** Online on the tailnet, and its port turns the connection away. */
+	| { kind: "closed"; port: number };
+
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
 	/** Default browser host for new tasks on this worker. */
@@ -1386,6 +1404,8 @@ export interface BoxLinkDTO {
 	state: "connected" | "connecting" | "unreachable" | "refused";
 	/** Why it isn't connected, in a sentence. */
 	reason?: string;
+	/** Why it isn't connected, as a kind, when the box could tell. */
+	cause?: BoxLinkCause;
 	/** This link's device on the other box, when it is paired there. */
 	device: string | null;
 }

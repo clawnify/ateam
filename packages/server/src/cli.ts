@@ -42,6 +42,7 @@ import { createEngine } from "./engine";
 import { engineLead } from "./lead/engine-lead";
 import { chatPreferences } from "./lead/settings";
 import { sharedMainChat } from "./lead/shared-chat";
+import { linkDiagnosis } from "./link-diagnosis";
 import { BoxLinks, offerExtension } from "./links";
 import { Pairings } from "./pairing";
 import { BoxProxy } from "./proxy";
@@ -195,6 +196,7 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		pairedMac: (id) =>
 			pairing.store.status(null).devices.some((d) => d.id === id && d.kind === "desktop"),
 		log: (line) => console.log(line),
+		diagnose: linkDiagnosis(),
 	});
 	boxLinks = links;
 	const engine = await createEngine({
