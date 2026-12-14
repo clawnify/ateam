@@ -4678,7 +4678,11 @@ export function TaskPanel({
 		const tabs = (sessions ?? []).filter((s) => runsAgent(s));
 		const from = tabs.find((s) => s.terminalId === terminalId) ?? tabs[0];
 		const label = agents.find((a) => a.id === from?.agentId)?.label ?? null;
-		const to = agents.find((a) => a.available && a.id !== from?.agentId)?.id ?? fallbackAgentId;
+		const envAvailable = envAgents[alias ?? "local"];
+		const to =
+			agents.find(
+				(a) => (envAvailable ? envAvailable.includes(a.id) : a.available) && a.id !== from?.agentId,
+			)?.id ?? fallbackAgentId;
 		setHandoff({ prompt: handoffPrompt({ from: label }), agentId: to });
 		setSessionComposerOpen(true);
 	};
