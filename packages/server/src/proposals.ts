@@ -52,30 +52,13 @@ export const MAX_PENDING = 5;
 export const MAX_OUTCOMES = 20;
 /** The longest loop interval: a month. */
 export const MAX_EVERY_MINUTES = 30 * 24 * 60;
-/** Disallow control bytes (C0 incl. LF/CR/ESC/NUL, DEL, C1 incl. 8-bit CSI),
- *  Unicode line separators, and BiDi / zero-width spoofing characters so
- *  untrusted input cannot smuggle hidden keystrokes or visually disguise what
- *  the user reviews before clicking Run. */
-function hasUnsafeChar(s: string): boolean {
-	for (let i = 0; i < s.length; i++) {
-		const c = s.charCodeAt(i);
-		if (
-			(c < 0x20 && c !== 0x09) ||
-			c === 0x7f ||
-			(c >= 0x80 && c <= 0x9f) ||
-			c === 0x061c ||
-			(c >= 0x200b && c <= 0x200f) ||
-			c === 0x2028 ||
-			c === 0x2029 ||
-			(c >= 0x202a && c <= 0x202e) ||
-			(c >= 0x2066 && c <= 0x2069) ||
-			c === 0xfeff
-		) {
-			return true;
-		}
-	}
-	return false;
-}
+/** Disallow control characters (C0 incl. TAB/LF/CR/ESC/NUL, DEL, C1 incl. CSI),
+ *  format/BiDi/zero-width/tag characters (Cf), Unicode line/paragraph separators,
+ *  and invisible Hangul fillers / variation selectors so untrusted input cannot
+ *  trigger shell completion (TAB), inject hidden keystrokes, or visually spoil
+ *  what the user reviews before clicking Run. */
+const UNSAFE_CHAR = /\p{Cc}|\p{Cf}|\p{Zl}|\p{Zp}|\p{Variation_Selector}|\u115F|\u1160|\u3164/u;
+const hasUnsafeChar = (s: string): boolean => UNSAFE_CHAR.test(s);
 
 /** Cap terminal outcomes separately from task/loop outcomes so a busy shell
  *  workflow never evicts created task/loop records needed for dedup. */
@@ -509,12 +492,16 @@ export function validateTerminalProposal(
 			ok: false,
 			reason: `the name is ${name.length} characters; keep it under ${MAX_NAME}`,
 		};
+	if (hasUnsafeChar(name))
+		return { ok: false, reason: "the name contains disallowed control or invisible characters" };
 	const reason = text(req.reason);
 	if (reason.length > MAX_REASON)
 		return {
 			ok: false,
 			reason: `the reason is over ${MAX_REASON} characters; say it in a line or two`,
 		};
+	if (hasUnsafeChar(reason.replace(/\n/g, " ")))
+		return { ok: false, reason: "the reason contains disallowed control or invisible characters" };
 	const terminalId = text(req.terminalId);
 	return {
 		ok: true,

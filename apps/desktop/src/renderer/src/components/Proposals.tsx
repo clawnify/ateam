@@ -249,6 +249,7 @@ function TerminalProposalRow({
 				aria-label="Command to run"
 				onChange={(e) => setCommand(e.target.value)}
 				onKeyDown={(e) => {
+					if (e.nativeEvent.isComposing) return;
 					if (e.key === "Enter") {
 						e.preventDefault();
 						if ((e.metaKey || e.ctrlKey) && !e.repeat) void submit();

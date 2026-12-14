@@ -327,6 +327,13 @@ describe("terminal proposals", () => {
 		expect(validateTerminalProposal({ command: "echo\x00hi" }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "echo \u202esafe" }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "echo \u200bhi" }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "rm -rf ./bu\tfoo" }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "echo hi", name: "Dev \u202eserver" }).ok).toBe(
+			false,
+		);
+		expect(validateTerminalProposal({ command: "echo hi", reason: "Check \u202eauth" }).ok).toBe(
+			false,
+		);
 		expect(
 			validateTerminalProposal({
 				command: "export FOO=1 && echo $FOO",
