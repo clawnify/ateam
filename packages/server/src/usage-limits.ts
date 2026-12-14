@@ -107,6 +107,7 @@ function pendingFor(
  */
 export class UsageLimits {
 	private readonly asked = new Set<string>();
+	private readonly answering = new Set<string>();
 
 	constructor(private readonly deps: LimitDeps) {}
 
@@ -120,8 +121,17 @@ export class UsageLimits {
 			return;
 		}
 		this.asked.add(session.terminalId);
+		let installed: { id: string; label: string }[];
+		try {
+			installed = await this.deps.agents();
+		} catch (err) {
+			this.asked.delete(session.terminalId);
+			throw err;
+		}
+		// The user may have typed in the tab (or closed it) while agents() ran.
+		if (!this.asked.has(session.terminalId) || pendingFor(db, session)) return;
 		const from = label(session.agentId);
-		const others = (await this.deps.agents()).filter((a) => a.id !== session.agentId).slice(0, 3);
+		const others = installed.filter((a) => a.id !== session.agentId).slice(0, 3);
 		const said = message?.trim() || "It hit its usage limit.";
 		const options = [...others.map((a) => `${CONTINUE}${a.label}`), WAIT];
 		repo.enqueueTaskQuestion(db, session.taskId, {
@@ -182,25 +192,33 @@ export class UsageLimits {
 		const q = repo.getTask(db, req.taskId)?.question;
 		if (!q || q.id !== req.questionId || q.kind !== "handoff")
 			throw new Error("That question was already answered or replaced.");
+		if (this.answering.has(q.id))
+			throw new Error("That question was already answered or replaced.");
 		const picked = (Array.isArray(req.answer) ? req.answer[0] : req.answer)?.trim() ?? null;
 		if (picked == null || picked === WAIT) {
 			repo.removeTaskQuestion(db, req.taskId, q.id, { column: "review", isUnread: false });
 			this.deps.notify(req.taskId);
 			return;
 		}
-		const agents = await this.deps.agents();
-		const to = agents.find((a) => picked === `${CONTINUE}${a.label}`);
-		if (!to) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
-		await this.deps.spawn(
-			req.taskId,
-			to.id,
-			handoffPrompt({
-				from: q.handoff ? label(q.handoff.agentId) : null,
-				why: q.handoff?.message,
-			}),
-		);
-		repo.removeTaskQuestion(db, req.taskId, q.id, { column: "running", isUnread: false });
-		this.deps.notify(req.taskId);
+		if (!q.options.includes(picked)) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
+		this.answering.add(q.id);
+		try {
+			const agents = await this.deps.agents();
+			const to = agents.find((a) => picked === `${CONTINUE}${a.label}`);
+			if (!to) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
+			await this.deps.spawn(
+				req.taskId,
+				to.id,
+				handoffPrompt({
+					from: q.handoff ? label(q.handoff.agentId) : null,
+					why: q.handoff?.message,
+				}),
+			);
+			repo.removeTaskQuestion(db, req.taskId, q.id, { column: "running", isUnread: false });
+			this.deps.notify(req.taskId);
+		} finally {
+			this.answering.delete(q.id);
+		}
 	}
 }
 

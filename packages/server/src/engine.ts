@@ -38,7 +38,12 @@ import { FollowUps } from "./follow-ups";
 import { buildHandoff } from "./handoff";
 import { askAgent } from "./headless";
 import { type HookEvent, HookServer, type MergeRequestEvent } from "./hooks/hook-server";
-import { ensureLoginEnv } from "./login-env";
+import {
+	childShellEnv,
+	ensureLoginEnv,
+	hasResolvedLoginEnv,
+	refreshLoginPath,
+} from "./login-env";
 import { applySetStatus, buildBoardView } from "./loops/board-signals";
 import { LoopRunner } from "./loops/runner";
 import { MergeQueue } from "./merge-queue";
@@ -568,7 +573,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	const limits = new UsageLimits({
 		db,
 		notify: sendTaskUpdated,
-		agents: async () => (await listAgents()).filter((a) => a.available),
+		agents: async () => {
+			await (services.refreshPath?.() ?? refreshLoginPath({ db }));
+			return (
+				await listAgents({ loginShell: !hasResolvedLoginEnv(), env: childShellEnv() })
+			).filter((a) => a.available);
+		},
 		spawn: (taskId, agentId, prompt) =>
 			spawnAgentInTask(services, sendTaskUpdated, { taskId, agentId, prompt }),
 	});

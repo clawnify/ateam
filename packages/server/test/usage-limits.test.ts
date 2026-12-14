@@ -244,4 +244,93 @@ describe("UsageLimits", () => {
 		).rejects.toThrow("not installed");
 		expect(question()?.id).toBe(q.id);
 	});
+
+	it("ignores a second concurrent answer while the first spawn is still in flight", async () => {
+		let releaseSpawn!: () => void;
+		const spawnStarted = new Promise<void>((r) => {
+			limits = new UsageLimits({
+				db,
+				notify: () => {},
+				agents: async () => [
+					{ id: "claude", label: "Claude Code" },
+					{ id: "codex", label: "Codex" },
+				],
+				spawn: async (taskId, agentId, prompt) => {
+					spawned.push({ taskId, agentId, prompt });
+					r();
+					await new Promise<void>((done) => {
+						releaseSpawn = done;
+					});
+				},
+			});
+		});
+		await limits.hit(codex, MESSAGE);
+		const q = question();
+		if (!q) throw new Error("no question");
+		const first = limits.answer({
+			taskId: task.id,
+			questionId: q.id,
+			answer: "Continue with Claude Code",
+		});
+		await spawnStarted;
+		await expect(
+			limits.answer({
+				taskId: task.id,
+				questionId: q.id,
+				answer: "Continue with Claude Code",
+			}),
+		).rejects.toThrow("already answered");
+		releaseSpawn();
+		await first;
+		expect(spawned).toHaveLength(1);
+		expect(question()).toBeNull();
+	});
+
+	it("refuses picking the limited agent itself even when it is installed", async () => {
+		await limits.hit(codex, MESSAGE);
+		const q = question();
+		if (!q) throw new Error("no question");
+		await expect(
+			limits.answer({ taskId: task.id, questionId: q.id, answer: "Continue with Codex" }),
+		).rejects.toThrow("Pick one of");
+		expect(spawned).toEqual([]);
+	});
+
+	it("does not file the question if the user resumed while agents() was running", async () => {
+		let releaseAgents!: (list: { id: string; label: string }[]) => void;
+		limits = new UsageLimits({
+			db,
+			notify: () => {},
+			agents: () =>
+				new Promise((resolve) => {
+					releaseAgents = resolve;
+				}),
+			spawn: async () => {},
+		});
+		const hitting = limits.hit(codex, MESSAGE);
+		limits.resumed(codex, true);
+		releaseAgents([{ id: "claude", label: "Claude Code" }]);
+		await hitting;
+		expect(question()).toBeNull();
+	});
+
+	it("releases the tab guard when agents() throws so a later limit still files", async () => {
+		let fail = true;
+		limits = new UsageLimits({
+			db,
+			notify: () => {},
+			agents: async () => {
+				if (fail) {
+					fail = false;
+					throw new Error("probe failed");
+				}
+				return [{ id: "claude", label: "Claude Code" }];
+			},
+			spawn: async () => {},
+		});
+		await expect(limits.hit(codex, MESSAGE)).rejects.toThrow("probe failed");
+		expect(question()).toBeNull();
+		await limits.hit(codex, MESSAGE);
+		expect(question()?.kind).toBe("handoff");
+	});
 });

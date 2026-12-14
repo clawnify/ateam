@@ -164,7 +164,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
 		});
 	}
 	const oldest = window[start];
-	const earlier = start > 0 && oldest ? new Date(oldest.at).toISOString() : null;
+	const earlier = start > 0 && oldest && oldest.at > 0 ? new Date(oldest.at).toISOString() : null;
 
 	if (input.git.commits == null)
 		notes.push(
