@@ -4101,17 +4101,29 @@ input {
 	z-index: 1000;
 	pointer-events: none;
 }
-.mmap-badge {
-	flex: none;
+.mmap-pop {
+	font-size: 12px;
+	line-height: 1.45;
+}
+.mmap-pop-title {
+	margin-bottom: 6px;
+	font-weight: 600;
+	color: var(--text);
+}
+.mmap-pop ul {
 	display: grid;
-	place-items: center;
-	width: 17px;
-	height: 17px;
-	border-radius: 4px;
-	background: color-mix(in srgb, var(--red) 18%, transparent);
-	color: var(--red);
-	font-size: 11px;
-	font-weight: 700;
+	gap: 6px;
+	margin: 0;
+	padding-left: 16px;
+	color: var(--text-dim);
+	list-style: disc;
+	user-select: text;
+}
+.mmap-pop-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 10px;
 }
 .mmap-more {
 	flex: none;

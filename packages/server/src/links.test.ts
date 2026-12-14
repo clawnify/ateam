@@ -371,6 +371,91 @@ describe("links to other boxes", () => {
 		links.dispose();
 	});
 
+	it("says why a link failed when the box can tell, until it connects", async () => {
+		const boxes: Record<string, ReturnType<typeof fakeBox> | "down"> = { [BETA]: "down" };
+		const failures: string[] = [];
+		const links = new BoxLinks({
+			dataDir: dir(),
+			connect: (url) => {
+				const box = boxes[url];
+				if (!box || box === "down") throw new Error("connection refused");
+				return pipe(box);
+			},
+			retryMs: [60],
+			callTimeoutMs: 500,
+			diagnose: async (url, failure) => {
+				failures.push(failure);
+				return url === BETA
+					? { reason: "it's off your tailnet", cause: { kind: "offline" } }
+					: null;
+			},
+		});
+		try {
+			await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+			await new Promise((r) => setTimeout(r, 10));
+			expect(failures[0]).toBe("connection refused");
+			expect(links.status()[0]).toMatchObject({
+				state: "unreachable",
+				reason: "it's off your tailnet",
+				cause: { kind: "offline" },
+			});
+			// A repeat failure with the same raw error keeps the prior diagnosis until the new one resolves,
+			// and reverts to the raw error if the new diagnosis returns null.
+			let releaseDiag = () => {};
+			const secondDiag = new Promise<void>((r) => {
+				releaseDiag = r;
+			});
+			let diagCalls = 0;
+			const retryLinks = new BoxLinks({
+				dataDir: dir(),
+				connect: () => {
+					throw new Error("connection refused");
+				},
+				retryMs: [30, 500],
+				callTimeoutMs: 500,
+				diagnose: async () => {
+					const n = ++diagCalls;
+					if (n === 1) return { reason: "it's off your tailnet", cause: { kind: "offline" } };
+					if (n === 2) {
+						await secondDiag;
+						return null;
+					}
+					return null;
+				},
+			});
+			try {
+				await retryLinks.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+				await new Promise((r) => setTimeout(r, 10));
+				expect(diagCalls).toBe(1);
+				expect(retryLinks.status()[0]?.cause).toEqual({ kind: "offline" });
+				// Wait for the second attempt (at 30ms) to fail while its diagnosis is still pending.
+				await new Promise((r) => setTimeout(r, 40));
+				expect(diagCalls).toBe(2);
+				expect(retryLinks.status()[0]).toMatchObject({
+					state: "unreachable",
+					reason: "it's off your tailnet",
+					cause: { kind: "offline" },
+				});
+				// Releasing the second diagnosis (which returns null) reverts to the raw error.
+				releaseDiag();
+				await new Promise((r) => setTimeout(r, 10));
+				expect(retryLinks.status()[0]?.reason).toBe("connection refused");
+				expect(retryLinks.status()[0]?.cause).toBeUndefined();
+			} finally {
+				releaseDiag();
+				retryLinks.dispose();
+			}
+			boxes[BETA] = fakeBox([]);
+			await new Promise((r) => setTimeout(r, 150));
+			const [now] = links.status();
+			expect(now?.state).toBe("connected");
+			expect(now?.reason).toBeUndefined();
+			expect(now?.cause).toBeUndefined();
+		} finally {
+			links.dispose();
+		}
+	});
+
 	it("reports a box it can't reach, while the others still answer", async () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const links = linksTo({ [BETA]: beta, [GAMMA]: "down" });
