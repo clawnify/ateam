@@ -72,9 +72,15 @@ import type { RpcClient } from "./rpc";
  * `info.protocolVersion` against `PROTOCOL_VERSION` to gate a version-skewed
  * remote. It's a low-level connect primitive, deliberately not on AteamApi.
  */
-export function serverHandshake(rpc: RpcClient, token?: string): Promise<SystemInfo> {
-	// The device token for a locked box (v29); an open box ignores it.
-	return rpc.call(CH.systemHello, token ? [{ token }] : []) as Promise<SystemInfo>;
+export function serverHandshake(
+	rpc: RpcClient,
+	token?: string,
+	timeZone?: string,
+): Promise<SystemInfo> {
+	// The device token for a locked box (v29); an open box ignores it. The user's
+	// time zone (v44), from their own app only: the engine reads reminders in it.
+	const hello = { ...(token && { token }), ...(timeZone && { timeZone }) };
+	return rpc.call(CH.systemHello, token || timeZone ? [hello] : []) as Promise<SystemInfo>;
 }
 
 /** A box's lock (v29), for a client on its own wire. */

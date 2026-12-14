@@ -202,7 +202,16 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // answers the read "Unknown method", stores the key without writing it and
 // ignores the option, so a move to or from one leaves the notes behind and, from
 // one, its task in the sidebar; the dialog says so (FEATURE_MIN_VERSION.loopMoves).
-export const PROTOCOL_VERSION = 43;
+// v44: system:hello takes an optional `timeZone` (IANA) from the user's own app,
+// which the engine keeps, so a reminder an agent sets on a box for "tomorrow" or
+// "15:00" is the user's morning or afternoon, not UTC's. An older engine ignores
+// it and reads such times by its own clock, as before; an older app sends none.
+// No gate.
+// v45: per-launch agent model discovery (`AgentEffort.models`) and model override
+// on tasks and loops (Claude, Codex, Antigravity, OpenCode), plus Antigravity effort.
+// Older engines ignore `model` on spawn/loop config and omit `models` from agents:effort,
+// so clients gate model selection on FEATURE_MIN_VERSION.agentModel.
+export const PROTOCOL_VERSION = 45;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -474,6 +483,9 @@ export const FEATURE_MIN_VERSION = {
 	 *  a Mac task that reached it would get no answer back. */
 	macLink: 40,
 	agentEffort: 41,
+	/** v45 added `AgentEffort.models` and per-launch `model` overrides on tasks and loops.
+	 *  An older box ignores `model` and returns no model list, so hide the picker there. */
+	agentModel: 45,
 	/** v43 added loops:state, `config.movedNotes` and loops:delete's `archiveTask`.
 	 *  Moving a loop to or from an older box leaves its notes behind (and, from
 	 *  one, its task unarchived), so the loop dialog says so first. */
@@ -1109,6 +1121,8 @@ export interface LoopDTO {
 	prompt: string | null;
 	/** Which coding agent each run launches (agent-session loops). */
 	agentId: string | null;
+	/** The requested model id, validated against the agent's live list on each run. */
+	model?: string | null;
 	/** The requested effort, resolved against the current model on each run. */
 	effort?: Effort | null;
 	/** Optional second turn, sent once after the agent's first reply. */
@@ -1733,6 +1747,7 @@ export interface AteamApi {
 			projectId: string;
 			agentId: string;
 			loopId?: string;
+			taskId?: string;
 		}): Promise<AgentEffort | null>;
 		/**
 		 * Run this agent's official installer on the machine the engine is on, and
@@ -1827,6 +1842,7 @@ export interface AteamApi {
 		spawnAgent(input: {
 			taskId: string;
 			agentId: string;
+			model?: string;
 			effort?: Effort;
 			yolo?: boolean;
 			resume?: boolean;
@@ -1842,7 +1858,7 @@ export interface AteamApi {
 			keepFiles?: string[];
 			/** Resume this exact conversation instead of starting a new one. */
 			resumeSessionId?: string;
-		}): Promise<{ terminalId: string; effort?: Effort | null }>;
+		}): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }>;
 		spawnShell(input: { taskId: string }): Promise<{ terminalId: string }>;
 		/** The box's own shell, in its home folder and outside every project: the one
 		 *  already running, else a new one. One per box; it runs until it exits. */
@@ -2118,4 +2134,14 @@ export * from "./mc-order";
 export * from "./session-tabs";
 
 export * from "./sidebar-view";
-export { byWhatsNext, nextRank, taskWaitingLabel, waitState } from "./triage-order";
+export {
+	byWhatsNext,
+	MAX_WAIT_MS,
+	nextRank,
+	nextWaitDue,
+	taskWaitingLabel,
+	taskWaitingTitle,
+	waitDateText,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";

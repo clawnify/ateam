@@ -627,6 +627,14 @@ input {
 	margin-left: 7px;
 	color: var(--text-dim);
 }
+/* A wait on the row: grey while it waits (the row's dim icons), amber once it
+   is due, the colour of the Needs You pill it is filed under. */
+.row-wait {
+	display: inline-flex;
+}
+.row-wait.due {
+	color: var(--amber);
+}
 .row-commits {
 	color: var(--green);
 }
@@ -2158,6 +2166,25 @@ input {
 	min-height: 0;
 	border-right: none;
 }
+/* A question the agent asked (QuestionCard): open, the card fills the tile
+   below the bar, its amber edge running the tile's height so a waiting tile is
+   found at a glance, and it scrolls inside itself on a short tile. Folded, it
+   is its head row above the terminal. */
+.mc-question {
+	flex: none;
+	padding: 6px 6px 0;
+}
+.mc-question.open {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding-bottom: 6px;
+}
+.mc-question.open > .question {
+	flex: 1;
+	min-height: 0;
+}
 
 /* A tile's sessions as read-only tabs: switching only. Creating and closing
    sessions belongs to the task panel, where the + and the x live, so a tile
@@ -2309,8 +2336,16 @@ input {
 }
 .comp-foot {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
+	row-gap: 8px;
+}
+.comp-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
 }
 .comp-yolo.active {
 	color: var(--amber);
@@ -5237,22 +5272,17 @@ input {
 	gap: 8px;
 	min-width: 0;
 }
-/* The question's first line (lib/question-text.ts). It wraps; the controls
-   beside it stay on its first line. */
-.question-head:has(.question-title) {
-	align-items: flex-start;
-}
+/* The question's first line (lib/question-text.ts), on its own row under the
+   head, which then leads with the time instead of a label. */
 .question-title {
-	flex: 1;
-	min-width: 0;
-	margin: 0;
+	margin: -4px 0 0;
 	font-size: 14px;
 	font-weight: 600;
-	line-height: 22px;
+	line-height: 20px;
 	overflow-wrap: anywhere;
 }
-.question-title ~ .question-when {
-	line-height: 22px;
+.question-head:not(:has(.question-who, .question-summary)) > .question-when {
+	margin: 0 auto 0 0;
 }
 .question-who {
 	font-size: 12px;
@@ -5534,7 +5564,7 @@ input {
    option cards with tradeoffs run ~310px, so the old 40% left the question
    none. 60% of the Lead, and on a short window up to 460px as long as the
    thread keeps ~3 lines (the 200px is the Lead's header, composer and those
-   lines). One question shows at a time, picked by the task tabs beside the
+   lines). One question shows at a time, picked by the task tabs under the
    title; its card is at most the room left and scrolls inside itself. */
 .lead-asking {
 	display: flex;
@@ -5558,8 +5588,8 @@ input {
 }
 .lead-asking-bar {
 	display: flex;
-	align-items: center;
-	gap: 10px;
+	flex-direction: column;
+	gap: 6px;
 	min-width: 0;
 }
 /* Scrolls sideways when the tasks outnumber the room; no bar for one row. */

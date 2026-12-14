@@ -1,0 +1,7 @@
+{
+  "name": "expo-touch-guard",
+  "version": "1.0.0",
+  "description": "Frees the board from a popup React Native closed but left on screen (Ateam mobile)",
+  "main": "src/index.ts",
+  "private": true
+}

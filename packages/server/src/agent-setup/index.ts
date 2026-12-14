@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import JSON5 from "json5";
 import type { DesktopMcpConfig, TaskWindowMcpConfig } from "../browser";
 import { BOARD_INSTRUCTIONS } from "../hooks/board-mcp";
+import { childShellEnv } from "../login-env";
 import { writeAntigravityHelpers } from "./antigravity";
 
 /**
@@ -936,8 +937,7 @@ export function buildAgentEnv(opts: {
 	/** The terminal's peer token (see peerToken). */
 	token?: string;
 }): NodeJS.ProcessEnv {
-	return {
-		...process.env,
+	return childShellEnv(process.env, {
 		ATEAM_TERMINAL_ID: opts.terminalId,
 		...(opts.desktop ? { ATEAM_DESKTOP_AUTH: `Bearer ${opts.desktop.token}` } : {}),
 		...(opts.taskwindow ? { ATEAM_TASKWINDOW_AUTH: `Bearer ${opts.taskwindow.token}` } : {}),
@@ -967,5 +967,5 @@ export function buildAgentEnv(opts: {
 		// The gh shim reads this to strip itself from PATH and find the real gh.
 		ATEAM_HOOKS_DIR: opts.hooksDir,
 		PATH: `${opts.hooksDir}:${process.env.PATH ?? ""}`,
-	};
+	});
 }

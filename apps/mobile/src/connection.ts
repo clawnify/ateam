@@ -218,7 +218,9 @@ export async function connect(
 	try {
 		// A bad host / firewalled port leaves the socket hanging with no error, so
 		// cap the handshake — the UI must not wait forever on connect.
-		info = await withTimeout(serverHandshake(raw, opts.token), CONNECT_TIMEOUT_MS);
+		// With the phone's time zone (v44), for the reminders agents set there.
+		const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		info = await withTimeout(serverHandshake(raw, opts.token, timeZone), CONNECT_TIMEOUT_MS);
 		// A locked box gives an unpaired phone nothing but a way to pair: say so
 		// rather than hold a connection that can't be used.
 		if (info.pairing?.state === "needed") throw new Error(NEEDS_PAIRING);

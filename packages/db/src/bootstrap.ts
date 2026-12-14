@@ -277,6 +277,8 @@ export function bootstrap(db: SqliteExecutor): void {
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
+		// Null until an app reports the user's zone in system:hello.
+		"ALTER TABLE settings ADD COLUMN user_time_zone TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_remote TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_tab_label TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN to_terminal_id TEXT",
