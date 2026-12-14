@@ -4,8 +4,8 @@
 // agent's pick (shown as cards), a list of things to act on is a checklist
 // with the safe rows pre-ticked, and the question itself is markdown whose
 // ```mermaid blocks are drawn as diagrams. The answer reaches the agent as a
-// message from the user (see questions.ts in the server). Shown in the Lead chat
-// and on the task panel.
+// message from the user (see questions.ts in the server). Shown in the Lead chat,
+// on the task panel and filling the task's Mission Control tile.
 import type { QuestionChoiceDTO, TaskDTO } from "@ateam/protocol";
 import { ArrowUp, ArrowUpRight, ChevronDown, ChevronUp, X } from "lucide-react";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";

@@ -57,6 +57,9 @@ const api: AteamApi = {
 		setWaiting: (id, wait) => ipcRenderer.invoke(CH.tasksSetWaiting, id, wait),
 		answerQuestion: (input) => ipcRenderer.invoke(CH.tasksAnswerQuestion, input),
 		clearProposal: (input) => ipcRenderer.invoke(CH.tasksClearProposal, input),
+		runTerminalProposal: (input) => ipcRenderer.invoke(CH.tasksRunTerminalProposal, input),
+		dismissTerminalProposal: (input) =>
+			ipcRenderer.invoke(CH.tasksDismissTerminalProposal, input),
 		cleanupPreview: (projectId) => ipcRenderer.invoke(CH.tasksCleanupPreview, projectId),
 		cleanup: (projectId) => ipcRenderer.invoke(CH.tasksCleanup, projectId),
 		cleanupCandidates: (projectId) => ipcRenderer.invoke(CH.tasksCleanupCandidates, projectId),

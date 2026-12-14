@@ -30,9 +30,12 @@ import {
 	byLatestActivity,
 	describeMergeResult,
 	effortLabel,
+	modelLabel,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
+	handoffPrompt,
 	PROTOCOL_VERSION,
+	runsAgent,
 	TASK_REMOVING_ERROR,
 	undeliveredText,
 	unifyProjects,
@@ -46,12 +49,14 @@ import {
 	ChevronRight,
 	ChevronUp,
 	CircleAlert,
+	Clock,
 	Columns2,
 	Copy,
 	Diff,
 	EllipsisVertical,
 	ExternalLink,
 	FileText,
+	Forward,
 	FolderPlus,
 	GitBranch,
 	GitCommitVertical,
@@ -101,6 +106,13 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	type ActiveProjectSelection,
+	readActiveProject,
+	resolveActiveProject,
+	type SavedActiveProject,
+	saveActiveProject,
+} from "./active-project";
 import { BoxNameContext, boxName, useBoxName } from "./box-name";
 import { SessionGlyphs, SessionIcon } from "./components/AgentIcon";
 import { ChangesPane } from "./components/ChangeSteps";
@@ -119,7 +131,12 @@ import { PageFrame } from "./components/PageFrame";
 import { PanelRightFilled } from "./components/PanelRightFilled";
 import { ProjectPicker, ProjectSwitcher, ProjectTitle } from "./components/ProjectSwitcher";
 import { PromptComposer } from "./components/PromptComposer";
-import { ProposalNote, ProposalStrip, proposalLabel } from "./components/Proposals";
+import {
+	ProposalNote,
+	ProposalStrip,
+	proposalLabel,
+	TerminalProposalStrip,
+} from "./components/Proposals";
 import { QuestionCard } from "./components/QuestionCard";
 import { RailTile } from "./components/RailTile";
 import { type SectionId, type SettingsJump, SettingsPanel } from "./components/SettingsPanel";
@@ -132,6 +149,7 @@ import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { usePrompt } from "./components/usePrompt";
 import { VscodeLogo } from "./components/VscodeLogo";
+import { WaitDialog } from "./components/WaitDialog";
 import {
 	type GetStartedState,
 	nextGetStarted,
@@ -189,7 +207,15 @@ import {
 } from "./sidebar-view";
 import { draggedTaskId, TASK_DRAG_MIME } from "./task-drag";
 import { matchesTagQuery, taskIcon } from "./task-tags";
-import { byWhatsNext, relativeAge, waitingLabel, waitState } from "./triage-order";
+import {
+	byWhatsNext,
+	nextWaitDue,
+	relativeAge,
+	waitingLabel,
+	waitingTitle,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";
 import { useBoxesNeedingYou } from "./useBoxesNeedingYou";
 import { useGithubIssues } from "./useGithubIssues";
 import { useLeadHome } from "./useLeadHome";
@@ -321,6 +347,7 @@ interface ComposeInput {
 	nameAuto: boolean;
 	prompt: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo: boolean;
 	files: string[];
@@ -367,7 +394,17 @@ export function App() {
 	// The active repo's `origin` remote URL (null = local-only). A task can go remote
 	// only if there's a remote to clone the project from onto the box.
 	const [activeRepoRemote, setActiveRepoRemote] = useState<string | null>(null);
-	const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+	const [activeSelection, setActiveSelection] = useState<ActiveProjectSelection>(() => ({
+		id: null,
+		pending: boundProjectId ? null : readActiveProject(),
+	}));
+	const activeProjectId = activeSelection.id;
+	// Explicit selections clear any pending recovery target so a box reconnecting
+	// later never pulls the user back away from a project they chose.
+	const setActiveProjectId = useCallback(
+		(id: string | null) => setActiveSelection({ id, pending: null }),
+		[],
+	);
 	// Every project at once: the sidebar, the board, Mission Control and the
 	// Loops tab list all of them. activeProjectId stays the project new work
 	// goes to (the dialogs' Project pill), following the task last opened. A
@@ -389,6 +426,15 @@ export function App() {
 		return map;
 	}, [unifiedProjects]);
 	const activeCard = activeProjectId ? (cardByProject.get(activeProjectId) ?? null) : null;
+	// Kept as a ref paired with its projectId so loadProjects only matches a
+	// dropped box project's repo card when the ref corresponds to `cur`, without
+	// re-subscribing IPC listeners on every project switch.
+	const activeCardRef = useRef<SavedActiveProject | null>(null);
+	activeCardRef.current =
+		activeProjectId && activeCard
+			? { projectId: activeProjectId, cardKey: activeCard.key }
+			: null;
+	const loadProjectsSeq = useRef(0);
 	const viewKey = allProjects ? "all" : (activeCard?.key ?? "none");
 	// Window-local navigation belongs to the switcher entry, including all copies of its repo.
 	const [views, setViews] = useState<Record<string, ProjectView>>({});
@@ -706,6 +752,8 @@ export function App() {
 	const [composerOpen, setComposerOpen] = useState(false);
 	// A composer reopened with a task that didn't start, filled in as it was asked.
 	const [composerSeed, setComposerSeed] = useState<ComposeInput | null>(null);
+	// The task whose wait is being set or moved, while its dialog is open.
+	const [waitDialog, setWaitDialog] = useState<TaskDTO | null>(null);
 	// A Run on a box that stopped because the box's GitHub access can't see the repo:
 	// which box and repo, and the task as asked, so Try again loses nothing typed.
 	const [githubFix, setGithubFix] = useState<{
@@ -814,19 +862,28 @@ export function App() {
 	}, []);
 
 	const loadProjects = useCallback(async () => {
+		const seq = ++loadProjectsSeq.current;
 		// projects.list() merges every connected engine's projects (main/aggregate.ts);
 		// origins() then reports which engine owns each, learned during that same read.
 		const list = await window.ateam.projects.list();
 		const scoped = boundProjectId ? list.filter((p) => p.id === boundProjectId) : list;
 		const nextOrigins = await window.ateamHost.origins();
+		// Discard stale reloads (e.g. an earlier read that hung 10s on a dying box)
+		// so they never overwrite a newer snapshot-backed list and drop activeProjectId.
+		if (seq !== loadProjectsSeq.current) return;
 		setProjects(scoped);
 		setOrigins(nextOrigins);
-		setActiveProjectId((cur) => {
-			if (boundProjectId) return boundProjectId;
-			// Keep the current project only if it still exists (a box may have dropped).
-			if (cur && scoped.some((p) => p.id === cur)) return cur;
-			return scoped[0]?.id ?? null;
-		});
+		setActiveSelection((cur) =>
+			resolveActiveProject({
+				boundProjectId,
+				current: cur,
+				currentCardKey:
+					activeCardRef.current?.projectId === cur.id ? activeCardRef.current.cardKey : null,
+				projects: scoped,
+				origins: nextOrigins,
+				projectOrder: projectOrderRef.current,
+			}),
+		);
 		// With the active project, in one render: loaded and no active project
 		// then means no project at all.
 		setProjectsLoaded(true);
@@ -974,6 +1031,13 @@ export function App() {
 	// `switchedTo` holds a switch until its card is on the board: a project just
 	// added arrives a render after it is selected.
 	const [projectOrder, setProjectOrder] = useState(readProjectOrder);
+	const projectOrderRef = useRef(projectOrder);
+	projectOrderRef.current = projectOrder;
+	useEffect(() => {
+		if (!projectsLoaded || boundProjectId || activeSelection.pending) return;
+		if (!activeProjectId) saveActiveProject(null);
+		else if (activeCard) saveActiveProject({ projectId: activeProjectId, cardKey: activeCard.key });
+	}, [projectsLoaded, boundProjectId, activeSelection.pending, activeProjectId, activeCard]);
 	const [switchedTo, setSwitchedTo] = useState<string | null>(null);
 	const switcherCards = useMemo(
 		() => orderProjects(unifiedProjects, projectOrder),
@@ -1497,6 +1561,24 @@ export function App() {
 	);
 	// The view the list is drawn with: All keeps a grouping of its own.
 	const listView = useMemo(() => scopedView(sideView, allProjects), [sideView, allProjects]);
+	// A wait comes due by the clock even when its engine cannot say so (a box
+	// asleep), so look again at the next due moment: the row turns amber and
+	// rises into To check on time. Each tick arms the next, and coming back to
+	// the window looks again, since a timer set before the Mac slept runs late.
+	const [waitTick, setWaitTick] = useState(Date.now);
+	const nextDue = useMemo(() => nextWaitDue(sidebarTasks, waitTick), [sidebarTasks, waitTick]);
+	useEffect(() => {
+		if (nextDue == null) return;
+		const look = () => setWaitTick(Date.now());
+		// Focus only redraws once the wait is due: switching windows is constant.
+		const lookIfDue = () => Date.now() >= nextDue && look();
+		const timer = window.setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
+		window.addEventListener("focus", lookIfDue);
+		return () => {
+			window.clearTimeout(timer);
+			window.removeEventListener("focus", lookIfDue);
+		};
+	}, [nextDue, waitTick]);
 	const sidebarGroups = useMemo(
 		() =>
 			groupTasks(
@@ -1507,11 +1589,11 @@ export function App() {
 					machineLabel: boxNameOf,
 					projectOf,
 					statusLabel: (c) => COLUMNS.find((col) => col.key === c)?.label ?? c,
-					now: Date.now(),
+					now: Math.max(Date.now(), waitTick),
 				},
 				pinnedIds,
 			),
-		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds],
+		[orderedSidebarTasks, listView, machineOf, boxNameOf, projectOf, pinnedIds, waitTick],
 	);
 	const sidebarOrderIds = useMemo(
 		() => sidebarTileOrder(sidebarGroups, orderedSidebarTasks),
@@ -1637,7 +1719,7 @@ export function App() {
 		});
 	};
 	const selectProject = (id: string, tab?: View, key = cardByProject.get(id)?.key) => {
-		if (id === activeProjectId && !allProjects) return;
+		if (id === activeProjectId && !allProjects && !activeSelection.pending) return;
 		if (key) visit(key, tab);
 		setAllProjects(false);
 		setActiveProjectId(id);
@@ -1819,6 +1901,26 @@ export function App() {
 				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
 		}
 		openFromSidebar(task);
+		revealInSidebar(task.id);
+	};
+	// A task opened from the topbar search: bring its sidebar row (or rail tile)
+	// into view, the way a click there would have found it. "nearest" scrolls the
+	// least that shows the whole row, so one below the fold comes up to the
+	// bottom edge, one above it down to the top edge, and one already in view
+	// stays put. After the frame, so the open's own re-render has landed. A row
+	// that isn't listed (filtered out, its group folded) is left alone.
+	const sidebarRef = useRef<HTMLElement>(null);
+	const revealInSidebar = (taskId: string) => {
+		requestAnimationFrame(() => {
+			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			sidebarRef.current
+				?.querySelector(`[data-task-id="${CSS.escape(taskId)}"]`)
+				?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+		});
+	};
+	const openFromSearch = (t: TaskDTO) => {
+		openFromSidebar(t);
+		revealInSidebar(t.id);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -1940,31 +2042,46 @@ export function App() {
 				return next;
 			});
 			setLoops((prev) => prev.filter((loop) => loop.projectId !== member.projectId));
+			if (!card || card.members.length <= 1) {
+				setActiveSelection((cur) => ({
+					id: cur.id === member.projectId ? null : cur.id,
+					pending: cur.pending?.projectId === member.projectId ? null : cur.pending,
+				}));
+			}
 			await loadProjects();
 		});
 
-	// Park a task on an outside party from the open task's ··· menu, or end the
-	// wait. The agent's own path is the `set_waiting` board tool; both meet in
-	// the engine.
-	const toggleWaiting = (t: TaskDTO) =>
+	// A task's wait, from its sidebar row's menu or the open task's ··· menu: park
+	// it, move the date, or end it. The agent's own path is the `set_waiting`
+	// board tool; both meet in the engine. A wait that came due is done in one
+	// click: the reminder did its job, and there is nothing to lose.
+	const endWait = (t: TaskDTO) =>
 		run(async () => {
-			if (t.waitingUntil != null) {
-				const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
-				if (!ok) return;
-				await window.ateam.tasks.setWaiting(t.id, null);
-				return;
-			}
-			const reason = await ask("Waiting for what?");
-			if (!reason) return;
-			const daysText = await ask("Check back in how many days?", "5");
-			if (daysText == null) return;
-			const days = Number(daysText);
-			if (!Number.isFinite(days) || days <= 0) throw new Error("Enter a number of days.");
-			await window.ateam.tasks.setWaiting(t.id, {
-				reason,
-				until: Date.now() + days * 86_400_000,
-			});
+			await window.ateam.tasks.setWaiting(t.id, null);
 		});
+	const waitActions = (t: TaskDTO): MenuItem[] => {
+		const state = waitState(t, Date.now());
+		const edit = () => setWaitDialog(t);
+		if (state === "none") return [{ label: "Wait on someone…", icon: Hourglass, onClick: edit }];
+		if (state === "due") {
+			return [
+				{ label: "Done", icon: Check, onClick: () => void endWait(t) },
+				{ label: "Remind me later…", icon: Clock, onClick: edit },
+			];
+		}
+		return [
+			{ label: "Change date…", icon: Clock, onClick: edit },
+			{
+				label: "Stop waiting",
+				icon: Hourglass,
+				onClick: () =>
+					void run(async () => {
+						const ok = await confirm("Stop waiting?", `"${t.name}" goes back to its normal place.`);
+						if (ok) await window.ateam.tasks.setWaiting(t.id, null);
+					}),
+			},
+		];
+	};
 	// Delete a task and its worktree, from the sidebar row's menu or the open
 	// task's (both take a second click to confirm). The task leaves the board and
 	// its panel closes right away: the engine's removal (kill the sessions, `git
@@ -2179,9 +2296,10 @@ export function App() {
 				if (!input.open) announceStarted(task.id, `${task.name} already has a task`);
 				return;
 			}
-			const { terminalId, effort } = await window.ateam.pty.spawnAgent({
+			const { terminalId, effort, model } = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
 				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
@@ -2190,8 +2308,15 @@ export function App() {
 			});
 			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
 			// Only once the agent is really up: a failed launch shows its error instead.
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
 			if (input.effort && effort !== input.effort) {
-				announceStarted(task.id, `Started ${task.name} · Effort: ${effortLabel(effort ?? null)}`);
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				announceStarted(task.id, `Started ${task.name} · ${notes.join(" · ")}`);
 			} else if (!input.open) announceStarted(task.id, `Started ${task.name}`);
 		});
 
@@ -2230,7 +2355,7 @@ export function App() {
 			className={`app ${rail ? "rail" : ""} ${leadShown ? "lead-open" : ""}`}
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
-			<aside className={`sidebar ${rail ? "rail" : ""}`}>
+			<aside className={`sidebar ${rail ? "rail" : ""}`} ref={sidebarRef}>
 				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
@@ -2355,6 +2480,7 @@ export function App() {
 									label={t.name}
 									active={t.id === sidebarSelectedId}
 									className={t.id === pulseId ? "just-started" : undefined}
+									data-task-id={t.id}
 									onClick={() => openRow(t)}
 								>
 									{glyph ? (
@@ -2389,6 +2515,7 @@ export function App() {
 									hint={l.enabled ? undefined : "Paused"}
 									active={task != null && task.id === sidebarSelectedId}
 									className={l.enabled ? undefined : "loop-paused"}
+									data-task-id={task?.id}
 									onClick={() => (task ? openFromSidebar(task) : goToView("loops"))}
 								>
 									<Repeat size={16} strokeWidth={1.75} />
@@ -2469,6 +2596,7 @@ export function App() {
 														onClick={() => openRow(t)}
 														pinned={pinnedIds.has(t.id)}
 														pinAction={pinAction(t.id)}
+														waitActions={waitActions(t)}
 														onDelete={() => deleteTask(t)}
 													/>
 												);
@@ -2712,7 +2840,7 @@ export function App() {
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openFromSidebar}
+						onOpenTask={openFromSearch}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
@@ -2860,9 +2988,13 @@ export function App() {
 							agents={agents}
 							envAgents={envAgents}
 							alias={originOf(selectedTask.projectId)}
+							engineProtocol={(() => {
+								const a = originOf(selectedTask.projectId);
+								return a ? envProtocol[a] : undefined;
+							})()}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-							onWait={() => toggleWaiting(selectedTask)}
+							waitActions={waitActions(selectedTask)}
 							mode={panelMode}
 							onSetMode={(m) => (m === "side" ? collapseFocus() : setPanelMode(m))}
 							collapseLabel={FOCUS_COLLAPSE_LABEL[view]}
@@ -2873,6 +3005,7 @@ export function App() {
 							confirm={confirm}
 							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
+							onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 							onClose={closeTask}
 						/>
 					) : (view === "board" || view === "lead") && showGetStarted ? (
@@ -2989,9 +3122,13 @@ export function App() {
 									agents={agents}
 									envAgents={envAgents}
 									alias={originOf(selectedTask.projectId)}
+									engineProtocol={(() => {
+										const a = originOf(selectedTask.projectId);
+										return a ? envProtocol[a] : undefined;
+									})()}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
-									onWait={() => toggleWaiting(selectedTask)}
+									waitActions={waitActions(selectedTask)}
 									mode={panelMode}
 									onSetMode={setPanelMode}
 									terminalId={termByTask[selectedTask.id] ?? null}
@@ -3001,6 +3138,7 @@ export function App() {
 									confirm={confirm}
 									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
+									onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 									onClose={closeTask}
 								/>
 							) : null}
@@ -3147,6 +3285,7 @@ export function App() {
 					initialFiles={composerSeed?.files ?? composerFiles}
 					defaultAgentId={composerSeed?.agentId}
 					initialYolo={composerSeed?.yolo}
+					initialModel={composerSeed?.model}
 					initialEffort={composerSeed?.effort}
 					effortMembers={activeMembers}
 					initialAlias={composerSeed?.alias}
@@ -3218,6 +3357,21 @@ export function App() {
 						</div>
 					</DialogContent>
 				</Dialog>
+			)}
+			{waitDialog && (
+				<WaitDialog
+					taskName={waitDialog.name}
+					reason={waitDialog.waitingReason ?? undefined}
+					until={waitDialog.waitingUntil ?? undefined}
+					onClose={() => setWaitDialog(null)}
+					onSave={(reason, until) => {
+						const t = waitDialog;
+						setWaitDialog(null);
+						void run(async () => {
+							await window.ateam.tasks.setWaiting(t.id, { reason, until });
+						});
+					}}
+				/>
 			)}
 			{loopDialog && activeCard && (loopDialog.editId === null || editingLoop) && (
 				<LoopForm
@@ -3662,6 +3816,7 @@ function TaskRow({
 	pulse,
 	pinned,
 	pinAction,
+	waitActions,
 	onClick,
 	onDelete,
 }: {
@@ -3678,11 +3833,14 @@ function TaskRow({
 	pulse: boolean;
 	pinned: boolean;
 	pinAction: MenuItem;
+	waitActions: MenuItem[];
 	onClick: () => void;
 	onDelete: () => void;
 }) {
+	// Grey while it waits, amber (the Needs You pill's colour) once it is due.
+	const wait = waitState(t, Date.now());
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={t.id}>
 			<TaskPeek
 				task={t}
 				machine={machine}
@@ -3697,6 +3855,16 @@ function TaskRow({
 					<TaskMark task={t} />
 					<TaskSubtitle task={t} project={project} now={now} />
 					<span className="row-icons">
+						{wait !== "none" && (
+							<span className={`row-wait ${wait}`} title={waitingTitle(t, Date.now()) ?? undefined}>
+								<Clock
+									size={12}
+									strokeWidth={1.75}
+									role="img"
+									aria-label={wait === "due" ? "Wait came due" : "Waiting"}
+								/>
+							</span>
+						)}
 						{pinned && <Pin size={12} strokeWidth={1.75} role="img" aria-label="Pinned" />}
 						<TaskRowGitIcons task={t} />
 						{/* Work not on base yet: commits on the branch, or changes only in the worktree. */}
@@ -3728,6 +3896,7 @@ function TaskRow({
 					icon={EllipsisVertical}
 					className="h-full w-5 [&_svg:not([class*='size-'])]:size-3.5"
 					items={[
+						...waitActions,
 						pinAction,
 						{
 							label: "Delete task",
@@ -3775,7 +3944,7 @@ function LoopRow({
 		void onRunNow().finally(() => setStarting(false));
 	};
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={task?.id}>
 			<button
 				type="button"
 				className={`tasknode ${selected ? "selected" : ""} ${loop.enabled ? "" : "loop-paused"}`}
@@ -3941,7 +4110,7 @@ function Board({
 								    says so first. */}
 											<div
 												className={`triage wait-${waitState(t, Date.now())}`}
-												title={proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
+												title={proposalLabel(t) ?? waitingTitle(t, Date.now()) ?? t.triage.reason}
 											>
 												{proposalLabel(t) ?? waitingLabel(t, Date.now()) ?? t.triage.reason}
 											</div>
@@ -4144,9 +4313,10 @@ export function TaskPanel({
 	agents,
 	envAgents,
 	alias,
+	engineProtocol,
 	onInstallAgent,
 	onOpenProposal,
-	onWait,
+	waitActions,
 	mode,
 	onSetMode,
 	collapseLabel = "Show beside the board",
@@ -4157,6 +4327,7 @@ export function TaskPanel({
 	confirm,
 	pinAction,
 	onDelete,
+	onAnnounce,
 	onClose,
 }: {
 	task: TaskDTO;
@@ -4166,12 +4337,14 @@ export function TaskPanel({
 	envAgents: Record<string, string[]>;
 	/** The engine this task runs on; null = this Mac. */
 	alias: Alias;
+	/** Protocol version of the box this task runs on; undefined for this Mac. */
+	engineProtocol?: number;
 	/** Install a coding agent's CLI on this task's environment (the picker's flow). */
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
 	onOpenProposal: (proposalId: string) => void;
-	/** Park this task on an outside party, or end the wait. */
-	onWait: () => void;
+	/** Park this task on an outside party, move the date, or end the wait. */
+	waitActions: MenuItem[];
 	mode: "side" | "full";
 	onSetMode: (m: "side" | "full") => void;
 	/** Tooltip for the minimize button — where collapsing takes you. */
@@ -4184,6 +4357,8 @@ export function TaskPanel({
 	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
+	/** Show a launch fallback notice (e.g. unavailable model or stepped-down effort). */
+	onAnnounce?: (text: string) => void;
 	onClose: () => void;
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
@@ -4216,6 +4391,9 @@ export function TaskPanel({
 			if (ok) await window.ateam.skills.link({ path });
 		});
 	const [sessionComposerOpen, setSessionComposerOpen] = useState(false);
+	// "+ → Continue with another agent…": the session composer, filled in with
+	// the handoff prompt and an agent other than the one the work comes from.
+	const [handoff, setHandoff] = useState<{ prompt: string; agentId: string } | null>(null);
 	const [diff, setDiff] = useState<DiffResultDTO | null>(null);
 	const [changesOpen, setChangesOpen] = useState(false);
 	// The in-app editor (VS Code on the task's machine). Once loaded, the iframe
@@ -4540,26 +4718,59 @@ export function TaskPanel({
 		refreshSessions,
 	]);
 
+	// The agent the work comes from: the selected tab's, else the newest agent tab's.
+	const continueWithAnother = () => {
+		const tabs = (sessions ?? []).filter((s) => runsAgent(s));
+		const from = tabs.find((s) => s.terminalId === terminalId) ?? tabs[0];
+		const label = agents.find((a) => a.id === from?.agentId)?.label ?? null;
+		const envAvailable = envAgents[alias ?? "local"];
+		const to =
+			agents.find(
+				(a) => (envAvailable ? envAvailable.includes(a.id) : a.available) && a.id !== from?.agentId,
+			)?.id ?? fallbackAgentId;
+		setHandoff({ prompt: handoffPrompt({ from: label }), agentId: to });
+		setSessionComposerOpen(true);
+	};
+
 	// "+ → New agent session…": the task-creation composer minus name/branch/machine.
 	// Launches into THIS task's worktree, so the prompt, attachments, agent and YOLO
 	// all mean the same as they do on a new task — only the branch isn't new.
 	const composeSession = (input: {
 		prompt: string;
 		agentId: string;
+		model?: string;
+		effort?: Effort;
 		yolo: boolean;
 		files: string[];
 	}) =>
 		run(async () => {
 			setSessionComposerOpen(false);
-			const { terminalId: tid } = await window.ateam.pty.spawnAgent({
+			setHandoff(null);
+			const {
+				terminalId: tid,
+				model,
+				effort,
+			} = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
+				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
 				files: input.files.length ? input.files : undefined,
 			});
 			await refreshSessions();
 			showTerminal(tid);
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
+			if (input.effort && effort !== input.effort) {
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				onAnnounce?.(`Started session · ${notes.join(" · ")}`);
+			}
 		});
 
 	const shell = () =>
@@ -4848,6 +5059,11 @@ export function TaskPanel({
 							icon: Play,
 							onClick: () => setSessionComposerOpen(true),
 						},
+						{
+							label: "Continue with another agent…",
+							icon: Forward,
+							onClick: continueWithAnother,
+						},
 						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
 						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
 						...pages
@@ -5049,11 +5265,7 @@ export function TaskPanel({
 				/>
 				<Menu
 					items={[
-						{
-							label: task.waitingUntil != null ? "Stop waiting" : "Wait on someone…",
-							icon: Hourglass,
-							onClick: onWait,
-						},
+						...waitActions,
 						...(pinAction ? [pinAction] : []),
 						{
 							label: "Remove task & worktree",
@@ -5110,6 +5322,34 @@ export function TaskPanel({
 					}
 				/>
 			)}
+			{!!task.terminalProposals?.length && (
+				<TerminalProposalStrip
+					proposals={task.terminalProposals}
+					shellTabs={tabs
+						.filter((t) => t.live && t.session.agentId === "shell")
+						.map((t) => ({ terminalId: t.session.terminalId, label: t.label }))}
+					onRun={(proposalId, command, targetTerminalId) =>
+						run(async () => {
+							const { terminalId: tid } = await window.ateam.tasks.runTerminalProposal({
+								taskId: task.id,
+								proposalId,
+								command,
+								terminalId: targetTerminalId,
+							});
+							await refreshSessions();
+							showCompanionTerminal(tid);
+						})
+					}
+					onDismiss={(proposalId) =>
+						void run(async () => {
+							await window.ateam.tasks.dismissTerminalProposal({
+								taskId: task.id,
+								proposalId,
+							});
+						})
+					}
+				/>
+			)}
 			<div className={`panel-body${termDocked ? " docked-term" : ""}`} ref={bodyRef}>
 				{/* Keep the terminal mounted (xterm state survives) while the
 				    changes view is open — just hide it, or dock it beside the
@@ -5150,10 +5390,17 @@ export function TaskPanel({
 						agents={agents}
 						variant="session"
 						sessionAlias={alias}
-						defaultAgentId={fallbackAgentId}
+						sessionProjectId={task.projectId}
+						sessionTaskId={task.id}
+						sessionSkew={engineProtocol}
+						defaultAgentId={handoff?.agentId ?? fallbackAgentId}
+						initialPrompt={handoff?.prompt}
 						envAgents={envAgents}
 						onInstallAgent={onInstallAgent}
-						onClose={() => setSessionComposerOpen(false)}
+						onClose={() => {
+							setSessionComposerOpen(false);
+							setHandoff(null);
+						}}
 						onCreate={composeSession}
 					/>
 				)}
@@ -5662,6 +5909,16 @@ export function MissionControl({
 		fetchDiff(taskId); // opening is asking for the current state
 		setChangesOf((m) => ({ ...m, [taskId]: null }));
 	};
+	// The questions folded to their head row, to read the terminal behind them.
+	// Held by question id, as on the task panel, so the agent's next question
+	// takes the tile again.
+	const [foldedQuestions, setFoldedQuestions] = useState<ReadonlySet<string>>(() => new Set());
+	const toggleQuestion = (questionId: string) =>
+		setFoldedQuestions((s) => {
+			const next = new Set(s);
+			if (!next.delete(questionId)) next.add(questionId);
+			return next;
+		});
 
 	// A sidebar click lands here: flip to the page holding that task's tile and
 	// focus its terminal once the tile is on screen. Only jumps sent while
@@ -5691,7 +5948,10 @@ export function MissionControl({
 		const el = id ? tileEls.current.get(id) : undefined;
 		if (!el) return;
 		pendingFocusRef.current = null;
-		el.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")?.focus();
+		// A question over the terminal hides it, so its answer box takes the focus.
+		el.querySelector<HTMLTextAreaElement>(
+			".mc-question.open textarea, .xterm-helper-textarea",
+		)?.focus();
 	});
 
 	// Drag a tile by its bar onto another tile and the two trade places;
@@ -5903,6 +6163,8 @@ export function MissionControl({
 					const diff = diffs[task.id];
 					const changesOpen = task.id in changesOf;
 					const openFile = changesOf[task.id] ?? null;
+					const question = task.question;
+					const questionOpen = !!question && !foldedQuestions.has(question.id);
 					return (
 						<motion.div
 							key={task.id}
@@ -5998,8 +6260,15 @@ export function MissionControl({
 									{diff && (
 										<DiffStat
 											diff={diff}
-											open={changesOpen}
-											onToggle={() => toggleChanges(task.id)}
+											open={changesOpen && !questionOpen}
+											onToggle={() => {
+												// The changes are behind the question: fold it away.
+												if (question && questionOpen) {
+													toggleQuestion(question.id);
+													if (changesOpen) return;
+												}
+												toggleChanges(task.id);
+											}}
 										/>
 									)}
 									{task.agentStatus && <span className={`tstatus ${task.agentStatus}`} />}
@@ -6030,6 +6299,7 @@ export function MissionControl({
 												// A tab means "show me that terminal", as in the task panel.
 												pendingFocusRef.current = task.id;
 												if (changesOpen) toggleChanges(task.id);
+												if (question && questionOpen) toggleQuestion(question.id);
 											}}
 										>
 											{label}
@@ -6037,9 +6307,26 @@ export function MissionControl({
 									))}
 								</div>
 							)}
-							{/* Hidden, not unmounted, under the changes view, so the xterm
-							    survives (the task panel does the same). */}
-							<div className="term-wrap" style={{ display: changesOpen ? "none" : "flex" }}>
+							{/* A question the agent asked fills the tile: the terminal can't
+							    show it, and a strip above a tile's terminal would leave neither
+							    readable. Folded, it is one line above the terminal, as on the
+							    task panel. */}
+							{question && (
+								<div className={`mc-question${questionOpen ? " open" : ""}`}>
+									<QuestionCard
+										key={question.id}
+										task={task}
+										folded={!questionOpen}
+										onFold={() => toggleQuestion(question.id)}
+									/>
+								</div>
+							)}
+							{/* Hidden, not unmounted, under the changes view or a question, so
+							    the xterm survives (the task panel does the same). */}
+							<div
+								className="term-wrap"
+								style={{ display: changesOpen || questionOpen ? "none" : "flex" }}
+							>
 								{/* An agent's tile gets the task panel's grammar and skills, but
 								    only the skills already sent there get a button: every pin
 								    would crowd a tile. Adding a skill stays in the panel. */}
@@ -6053,7 +6340,7 @@ export function MissionControl({
 							</div>
 							{/* A tile is too narrow for the panel's list-beside-diff, so the
 							    list fills it and a file's diff opens in its place. */}
-							{changesOpen && (
+							{changesOpen && !questionOpen && (
 								<div className="mc-changes">
 									{openFile ? (
 										<FileDiffView

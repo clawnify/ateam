@@ -3,6 +3,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { LeadItem, LeadPermissionAnswer } from "@ateam/protocol";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "../login-env";
 
 export type ProcessSpawner = (
 	bin: string,
@@ -51,11 +52,11 @@ export class JsonProcess {
 		this.proc = spawnProcess
 			? spawnProcess(bin, args, cwd, env)
 			: spawn(
-					process.env.SHELL || "/bin/zsh",
-					["-lc", `exec ${bin} ${args.map(shellQuote).join(" ")}`],
+					defaultShell(),
+					[hasResolvedLoginEnv() ? "-c" : "-lc", `exec ${bin} ${args.map(shellQuote).join(" ")}`],
 					{
 						cwd,
-						env: { ...process.env, ATEAM_ORIGIN: "lead", ...env },
+						env: childShellEnv(process.env, { ATEAM_ORIGIN: "lead", ...env }),
 						stdio: ["pipe", "pipe", "pipe"],
 					},
 				);

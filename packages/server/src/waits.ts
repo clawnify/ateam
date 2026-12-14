@@ -30,9 +30,9 @@
 
 import type { AteamDb, Task } from "@ateam/db";
 import { repo } from "@ateam/db";
+import { MAX_WAIT_MS } from "@ateam/protocol";
 
-/** Longest a single wait may be. A year is "someday", not a date to chase. */
-export const MAX_WAIT_MS = 365 * 24 * 3600_000;
+export { MAX_WAIT_MS };
 /** Longest delay Node's setTimeout takes without overflowing (2^31 - 1). */
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_REASON_CHARS = 200;

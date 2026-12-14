@@ -633,6 +633,14 @@ input {
 	margin-left: 7px;
 	color: var(--text-dim);
 }
+/* A wait on the row: grey while it waits (the row's dim icons), amber once it
+   is due, the colour of the Needs You pill it is filed under. */
+.row-wait {
+	display: inline-flex;
+}
+.row-wait.due {
+	color: var(--amber);
+}
 .row-commits {
 	color: var(--green);
 }
@@ -2164,6 +2172,25 @@ input {
 	min-height: 0;
 	border-right: none;
 }
+/* A question the agent asked (QuestionCard): open, the card fills the tile
+   below the bar, its amber edge running the tile's height so a waiting tile is
+   found at a glance, and it scrolls inside itself on a short tile. Folded, it
+   is its head row above the terminal. */
+.mc-question {
+	flex: none;
+	padding: 6px 6px 0;
+}
+.mc-question.open {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding-bottom: 6px;
+}
+.mc-question.open > .question {
+	flex: 1;
+	min-height: 0;
+}
 
 /* A tile's sessions as read-only tabs: switching only. Creating and closing
    sessions belongs to the task panel, where the + and the x live, so a tile
@@ -2315,8 +2342,16 @@ input {
 }
 .comp-foot {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
+	row-gap: 8px;
+}
+.comp-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
 }
 .comp-yolo.active {
 	color: var(--amber);
@@ -4077,17 +4112,29 @@ input {
 	z-index: 1000;
 	pointer-events: none;
 }
-.mmap-badge {
-	flex: none;
+.mmap-pop {
+	font-size: 12px;
+	line-height: 1.45;
+}
+.mmap-pop-title {
+	margin-bottom: 6px;
+	font-weight: 600;
+	color: var(--text);
+}
+.mmap-pop ul {
 	display: grid;
-	place-items: center;
-	width: 17px;
-	height: 17px;
-	border-radius: 4px;
-	background: color-mix(in srgb, var(--red) 18%, transparent);
-	color: var(--red);
-	font-size: 11px;
-	font-weight: 700;
+	gap: 6px;
+	margin: 0;
+	padding-left: 16px;
+	color: var(--text-dim);
+	list-style: disc;
+	user-select: text;
+}
+.mmap-pop-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 10px;
 }
 .mmap-more {
 	flex: none;
@@ -5649,6 +5696,65 @@ input {
 	white-space: nowrap;
 	font-size: 12px;
 	color: var(--text-dim);
+}
+.proposal-terminal {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	padding: 6px 8px 8px 12px;
+}
+.proposal-terminal-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.proposal-target {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.proposal-switch {
+	padding: 1px 6px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	cursor: pointer;
+}
+.proposal-switch:hover {
+	border-color: var(--border-hover);
+	color: var(--text);
+}
+.proposal-run-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.proposal-terminal-reason {
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.proposal-terminal-cmd {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg);
+	color: var(--text);
+	font-family: ui-monospace, Menlo, monospace;
+	font-size: 12px;
+	line-height: 1.45;
+	resize: vertical;
+}
+.proposal-terminal-cmd:focus {
+	outline: none;
+	border-color: var(--border-focus);
 }
 .proposal-note {
 	display: flex;

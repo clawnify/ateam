@@ -65,7 +65,7 @@ export function sessionTabs(
 	const label = (session: SessionDTO): string => {
 		const base =
 			session.agentId === "shell"
-				? "Shell"
+				? session.label?.trim() || "Shell"
 				: (agents.find((a) => a.id === session.agentId)?.label ?? session.agentId);
 		const n = (seen.get(base) ?? 0) + 1;
 		seen.set(base, n);

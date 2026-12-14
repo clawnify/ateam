@@ -9,8 +9,9 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from
 import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { listAgents } from "@ateam/agents";
 import { createDb, repo, type SessionExitReason } from "@ateam/db";
-import { diff, patches } from "@ateam/git-core";
+import { branchState, diff, patches } from "@ateam/git-core";
 import {
 	type AgentStatus,
 	type KanbanColumn,
@@ -34,9 +35,15 @@ import {
 	STEPS_TIMEOUT_MS,
 } from "./change-steps";
 import { FollowUps } from "./follow-ups";
+import { buildHandoff } from "./handoff";
 import { askAgent } from "./headless";
 import { type HookEvent, HookServer, type MergeRequestEvent } from "./hooks/hook-server";
-import { ensureLoginEnv } from "./login-env";
+import {
+	childShellEnv,
+	ensureLoginEnv,
+	hasResolvedLoginEnv,
+	refreshLoginPath,
+} from "./login-env";
 import { applySetStatus, buildBoardView } from "./loops/board-signals";
 import { LoopRunner } from "./loops/runner";
 import { MergeQueue } from "./merge-queue";
@@ -64,20 +71,27 @@ import {
 	isCodexSideThreadEvent,
 	ResumeInFlightError,
 	spawnAgentInTask,
+	spawnShellInTask,
+	writeWhenShellReady,
 } from "./sessions";
 import { PermissionBridge } from "./permissions";
 import { applyShowPage } from "./pages";
 import {
 	applyPropose,
+	applyProposeTerminal,
 	type ClearProposalRequest,
 	clearProposal,
+	dismissTerminalProposal,
 	proposalsOfTask,
+	type RunTerminalProposalRequest,
+	runTerminalProposal,
 	takeProposalNote,
 } from "./proposals";
 import { answerQuestion, applyAskUser } from "./questions";
 import { readSettings } from "./settings-file";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
+import { LIMIT_EVENT, UsageLimits } from "./usage-limits";
 import { labelFromReply } from "./task-labels";
 import { askConfiguredTextModel, currentTextModel } from "./text-model";
 import { turnsFor, userPromptsFor } from "./session-search";
@@ -190,9 +204,13 @@ export interface Engine {
 		questionId: string;
 		answer: string | string[] | null;
 		via?: "lead";
-	}): void;
+	}): void | Promise<void>;
 	/** Drop a task or loop the task's agent proposed, once created or dismissed (proposals.ts). */
 	clearProposal(req: ClearProposalRequest): void;
+	/** Atomically run a terminal proposal in a new or existing live shell tab (proposals.ts). */
+	runTerminalProposal(req: RunTerminalProposalRequest): { terminalId: string };
+	/** Dismiss a pending terminal proposal without running it (proposals.ts). */
+	dismissTerminalProposal(req: { taskId: string; proposalId: string }): void;
 	/** Keeps every task's git + PR facts fresh, not just the open one. The
 	 *  `CH.gitStatus` handler shares its throttle (see worktree-sweep.ts). */
 	readonly worktreeSweep: WorktreeSweep;
@@ -275,6 +293,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	// `ateam daemon` both start here, before anything below opens a connection.
 	setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_MS);
 	const emitter = new EventEmitter();
+	const pendingShellWrites = new Set<() => void>();
 	// Captured before any session of this run can exist, so the reconcile below
 	// can tell "stranded by a previous run" from "spawning right now".
 	const engineStartedAt = Date.now();
@@ -424,8 +443,28 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			await ptyReady;
 			return peers.listSessions(callerTerminalId);
 		},
+		getHandoff: async (callerTerminalId, before) => {
+			const caller = repo.getSessionByTerminal(db, callerTerminalId);
+			const task = caller ? repo.getTask(db, caller.taskId) : undefined;
+			if (!caller || !task) throw new Error("only an agent working in a task can read its handoff");
+			await ptyReady;
+			const [turns, git] = await Promise.all([
+				turnsFor(task.worktreePath, null),
+				branchState(task.worktreePath, task.baseBranch),
+			]);
+			return buildHandoff({
+				task,
+				caller,
+				sessions: repo.listSessionsByTask(db, task.id),
+				isLive: (id) => pty.has(id),
+				turns,
+				git,
+				before,
+			});
+		},
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
 		setWaiting: async (req) => applySetWaiting(db, req, waits, sendTaskUpdated),
+		userTimeZone: () => repo.getSettings(db).userTimeZone ?? undefined,
 		listPeers: async (callerTerminalId, search) => {
 			// Unsearched, the head of this machine's board: a busy one is more than an
 			// agent can read in one answer, and search finds the rest.
@@ -482,6 +521,18 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			if (!session) return { ok: false, reason: "only an agent working in a task can propose" };
 			return applyPropose(db, { taskId: session.taskId, ...req }, sendTaskUpdated);
 		},
+		proposeTerminal: async (req) => {
+			await ptyReady;
+			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
+			if (!session)
+				return { ok: false, reason: "only an agent working in a task can propose a command" };
+			return applyProposeTerminal(
+				db,
+				{ taskId: session.taskId, ...req },
+				(id) => pty.has(id),
+				sendTaskUpdated,
+			);
+		},
 	});
 
 	// A finished turn with a follow-up armed continues instead of stopping. The
@@ -515,6 +566,22 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	};
 	// A request on the board's /mcp with the terminal's own token: its agent has the tools.
 	hooks.on("boardRequest", (terminalId: string) => boardConnections.seen(terminalId));
+
+	// An agent that hits its usage limit: the user is asked whether another
+	// agent should carry on (usage-limits.ts). Both Claude Code (StopFailure)
+	// and Codex (PostModelRequest) arrive as the Limit event below.
+	const limits = new UsageLimits({
+		db,
+		notify: sendTaskUpdated,
+		agents: async () => {
+			await (services.refreshPath?.() ?? refreshLoginPath({ db }));
+			return (
+				await listAgents({ loginShell: !hasResolvedLoginEnv(), env: childShellEnv() })
+			).filter((a) => a.available);
+		},
+		spawn: (taskId, agentId, prompt) =>
+			spawnAgentInTask(services, sendTaskUpdated, { taskId, agentId, prompt }),
+	});
 
 	// Agent-to-agent messages (peer-messages.ts). Its two engine-side moves are
 	// the reaper's kill and the restore path's resume, with the message as the
@@ -680,6 +747,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// (pty.has), not this status.
 		// The pane is gone, so a follow-up armed for it can never be delivered.
 		followUps.discard(e.terminalId);
+		limits.forget(e.terminalId);
 		// An agent started to take a message whose pane died before it showed up.
 		peers.agentQuit(e.terminalId);
 		boardConnections.gone(e.terminalId);
@@ -805,6 +873,22 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			peers.kick(session.taskId);
 			return;
 		}
+		// The agent hit its usage limit and sits at its prompt (usage-limits.ts).
+		if (e.eventType === LIMIT_EVENT) {
+			repo.recordEvent(db, {
+				sessionId: session.id,
+				terminalId: session.terminalId,
+				eventType: LIMIT_EVENT,
+				rawAgentSessionId: e.sessionId ?? null,
+			});
+			limits.hit(session, e.lastAssistantMessage).catch((err) => {
+				(opts.log ?? console.log)(`usage limit question failed: ${String(err)}`);
+			});
+			return;
+		}
+		// Back at work, or the user typed in the tab: a later limit there is news.
+		if (e.eventType === "UserReply" || e.eventType === "Working")
+			limits.resumed(session, e.eventType === "UserReply");
 		const status = sessionStatusAfter(e.eventType, session.status);
 		repo.updateSession(db, session.id, {
 			status,
@@ -1002,6 +1086,9 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		messageFromBox: (req, viaBox) => peers.receive(req, viaBox),
 		answerQuestion: (req) => {
+			// Ateam's own question when an agent hit its usage limit: an answer
+			// opens the chosen agent rather than messaging the stopped one.
+			if (limits.handles(req.taskId, req.questionId)) return limits.answer(req);
 			// A permission prompt is answered by resolving the hook that holds it,
 			// not by a message: the agent is mid-turn, waiting on exactly this.
 			if (permissions.holds(req.questionId)) {
@@ -1012,6 +1099,26 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			return answerQuestion(db, (sender, r) => peers.sendFrom(sender, r), req, sendTaskUpdated);
 		},
 		clearProposal: (req) => clearProposal(db, req, sendTaskUpdated),
+		runTerminalProposal: (req) =>
+			runTerminalProposal(
+				{
+					db,
+					isLive: (id) => pty.has(id),
+					spawnShell: (task, label) =>
+						spawnShellInTask(services, sendTaskUpdated, task, { label }),
+					writeExisting: (tid, cmd) => pty.write(tid, `${cmd}\r`),
+					writeNew: (tid, cmd) => {
+						let cancel: () => void = () => {};
+						cancel = writeWhenShellReady(pty, tid, cmd, {
+							onDone: () => pendingShellWrites.delete(cancel),
+						});
+						pendingShellWrites.add(cancel);
+					},
+					notify: sendTaskUpdated,
+				},
+				req,
+			),
+		dismissTerminalProposal: (req) => dismissTerminalProposal(db, req, sendTaskUpdated),
 		async connectPty() {
 			try {
 				await pty.connect();
@@ -1044,6 +1151,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		lastInputAt: () => pty.lastInput(),
 		stop() {
+			for (const cancel of pendingShellWrites) cancel();
+			pendingShellWrites.clear();
 			pty.disconnect();
 			hooks.stop();
 			loopRunner.stop();

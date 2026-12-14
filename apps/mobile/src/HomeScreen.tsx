@@ -7,6 +7,7 @@ import {
 	groupTasks,
 	type KanbanColumn,
 	type LoopDTO,
+	nextWaitDue,
 	parseView,
 	passesFilters,
 	relativeAge,
@@ -16,7 +17,10 @@ import {
 	type TaskSortMode,
 	type TaskTriage,
 	taskGlyphs,
+	taskWaitingTitle,
 	toggled,
+	waitRecheckDelay,
+	waitState,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -24,6 +28,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	Alert,
+	AppState,
 	Pressable,
 	ScrollView,
 	StyleSheet,
@@ -239,6 +244,8 @@ function TaskRow({
 	const hasDiff =
 		Boolean(task.gitStatus?.hasBranchCommits && task.gitStatus.dirty > 0) ||
 		(task.gitStatus?.uncommitted ?? 0) > 0;
+	// Grey while it waits, amber (the Needs You colour) once it is due, as on the Mac.
+	const wait = waitState(task, Date.now());
 
 	if (rail) {
 		return (
@@ -307,6 +314,14 @@ function TaskRow({
 					</View>
 				)}
 				<View style={styles.rowIcons}>
+					{wait !== "none" && (
+						<Feather
+							name="clock"
+							size={11}
+							color={wait === "due" ? C.amber : C.faint}
+							accessibilityLabel={taskWaitingTitle(task, Date.now()) ?? undefined}
+						/>
+					)}
 					<TaskGitIcons task={task} />
 					{hasDiff && <DiffIcon size={12} color={C.green} />}
 					<Feather name="server" size={11} color={C.faint} />
@@ -506,6 +521,24 @@ export function useSidebarTasks(
 			);
 		return sortTasks(all, sort, prefs.order);
 	}, [tasks, archived, showArchives, members, loopTaskIds, sort, prefs.order, readAt]);
+	// A wait comes due by the clock even when its box cannot say so (asleep), so
+	// look again at the next due moment and the row rises into To check on time,
+	// as on the Mac. Each tick arms the next, and coming back to the app looks
+	// again: timers do not run while it is in the background.
+	const [waitTick, setWaitTick] = useState(Date.now);
+	const nextDue = useMemo(() => nextWaitDue(ordered, waitTick), [ordered, waitTick]);
+	useEffect(() => {
+		if (nextDue == null) return;
+		const look = () => setWaitTick(Date.now());
+		const timer = setTimeout(look, waitRecheckDelay(nextDue, waitTick, Date.now()));
+		const foreground = AppState.addEventListener("change", (state) => {
+			if (state === "active" && Date.now() >= nextDue) look();
+		});
+		return () => {
+			clearTimeout(timer);
+			foreground.remove();
+		};
+	}, [nextDue, waitTick]);
 	const { machines, filtered, groups } = useMemo(() => {
 		const byProject = new Map(members.map((member) => [member.id, member.machine]));
 		const labels = new Map(members.map((m) => [m.machine, m.label]));
@@ -518,7 +551,7 @@ export function useSidebarTasks(
 				machineOf,
 				machineLabel: (id) => labels.get(id) ?? "Home box",
 				statusLabel: (key) => SIDEBAR_STATUSES.find((s) => s.value === key)?.label ?? key,
-				now: Date.now(),
+				now: Math.max(Date.now(), waitTick),
 				...(allProjects
 					? {
 							projectOf: (t: TaskDTO) =>
@@ -527,7 +560,7 @@ export function useSidebarTasks(
 					: {}),
 			}),
 		};
-	}, [ordered, view, members, allProjects, projectById]);
+	}, [ordered, view, members, allProjects, projectById, waitTick]);
 	return {
 		loopTaskIds,
 		view,

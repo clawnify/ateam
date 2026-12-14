@@ -44,6 +44,7 @@ import {
 	type LeadSnapshot,
 	TASK_LINK_SCHEME,
 } from "@ateam/protocol";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "../login-env";
 import { describeAsk, ruleText } from "../permissions";
 import { ChatRuntime } from "./runtime";
 import type { ChatPreferences } from "./settings";
@@ -140,12 +141,15 @@ type ControlResult = { ok: true; response: unknown } | { ok: false; error: strin
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 function spawnThroughLoginShell(args: string[], cwd: string): ChildProcess {
-	const shell = process.env.SHELL || "/bin/zsh";
-	return spawn(shell, ["-lc", `exec claude ${args.map(q).join(" ")}`], {
-		cwd,
-		env: { ...process.env, ATEAM_ORIGIN: "lead" },
-		stdio: ["pipe", "pipe", "pipe"],
-	});
+	return spawn(
+		defaultShell(),
+		[hasResolvedLoginEnv() ? "-c" : "-lc", `exec claude ${args.map(q).join(" ")}`],
+		{
+			cwd,
+			env: childShellEnv(process.env, { ATEAM_ORIGIN: "lead" }),
+			stdio: ["pipe", "pipe", "pipe"],
+		},
+	);
 }
 
 /** A tool result's content as text (a string, or text blocks). */

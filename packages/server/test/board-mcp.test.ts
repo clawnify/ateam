@@ -16,7 +16,9 @@ function fakeBoard() {
 		askUser: unknown[];
 		showPage: unknown[];
 		propose: unknown[];
+		proposeTerminal: unknown[];
 		listPeers: unknown[];
+		getHandoff: unknown[];
 	} = {
 		setStatus: [],
 		createSession: [],
@@ -25,11 +27,17 @@ function fakeBoard() {
 		askUser: [],
 		showPage: [],
 		propose: [],
+		proposeTerminal: [],
 		listPeers: [],
+		getHandoff: [],
 	};
 	const board: BoardHandlers = {
 		get: async () => ({ tasks: [{ taskId: "t1" }] }),
 		listSessions: async (caller) => [{ terminalId: caller, you: true }],
+		getHandoff: async (caller, before) => {
+			calls.getHandoff.push({ caller, before });
+			return { turns: [], earlier: null };
+		},
 		createSession: async (req) => {
 			calls.createSession.push(req);
 			return { taskId: "t1", terminalId: "new-terminal", agent: req.agent };
@@ -61,6 +69,10 @@ function fakeBoard() {
 		propose: async (req) => {
 			calls.propose.push(req);
 			return { ok: true, reason: "proposed" };
+		},
+		proposeTerminal: async (req) => {
+			calls.proposeTerminal.push(req);
+			return { ok: true, reason: "proposed terminal" };
 		},
 	};
 	return { board, calls };
@@ -103,6 +115,7 @@ describe("dispatchMcp", () => {
 			expect(names).toEqual([
 				"get_board",
 				"list_sessions",
+				"get_handoff",
 				"create_session",
 				"set_status",
 				"set_waiting",
@@ -112,6 +125,7 @@ describe("dispatchMcp", () => {
 				"show_page",
 				"propose_task",
 				"propose_loop",
+				"propose_terminal",
 			]);
 		}
 	});
@@ -192,6 +206,34 @@ describe("dispatchMcp", () => {
 		if (r.kind === "json") {
 			expect((r.body as { error: { code: number } }).error.code).toBe(-32602);
 		}
+	});
+});
+
+describe("get_handoff", () => {
+	const call = (args: unknown) => rpc("tools/call", { name: "get_handoff", arguments: args });
+	const verified = { callerTerminalId: "term-1", callerVerified: true };
+	const result = (r: Awaited<ReturnType<typeof dispatchMcp>>) => {
+		if (r.kind !== "json") throw new Error("expected JSON");
+		return (r.body as { result: { content: { text: string }[]; isError: boolean } }).result;
+	};
+
+	it("reads the caller's own task, paging back with before", async () => {
+		const { board, calls } = fakeBoard();
+		expect(result(await dispatchMcp(call({}), board, verified)).isError).toBe(false);
+		const before = "2026-12-08T09:00:00.000Z";
+		expect(result(await dispatchMcp(call({ before }), board, verified)).isError).toBe(false);
+		expect(calls.getHandoff).toEqual([
+			{ caller: "term-1", before: undefined },
+			{ caller: "term-1", before: Date.parse(before) },
+		]);
+	});
+
+	it("refuses another task, a bad cursor and an unverified caller", async () => {
+		const { board, calls } = fakeBoard();
+		for (const args of [{ taskId: "other" }, { before: "yesterday-ish" }, { before: 5 }])
+			expect(result(await dispatchMcp(call(args), board, verified)).isError).toBe(true);
+		expect(result(await dispatchMcp(call({}), board, { callerTerminalId: "term-1" })).isError).toBe(true);
+		expect(calls.getHandoff).toHaveLength(0);
 	});
 });
 
@@ -286,6 +328,21 @@ describe("set_waiting", () => {
 		]);
 	});
 
+	it("reads a bare date in the zone the user's apps reported to the board", async () => {
+		const { board, calls } = fakeBoard();
+		board.userTimeZone = () => "America/New_York";
+		await dispatchMcp(
+			rpc("tools/call", {
+				name: "set_waiting",
+				arguments: { reason: "CI rerun", until: "2030-01-02" },
+			}),
+			board,
+			{ callerTerminalId: "term-1" },
+		);
+		// 09:00 in New York in winter (UTC-5).
+		expect(calls.setWaiting).toMatchObject([{ until: Date.UTC(2030, 0, 2, 14) }]);
+	});
+
 	it("refuses a date it cannot read without touching the board", async () => {
 		const { board, calls } = fakeBoard();
 		const r = await dispatchMcp(
@@ -312,6 +369,41 @@ describe("parseUntil", () => {
 		expect(parseUntil("2030-03-04T10:30:00Z")).toBe(Date.parse("2030-03-04T10:30:00Z"));
 		expect(parseUntil("soon")).toBeNull();
 		expect(parseUntil("")).toBeNull();
+	});
+	it("reads a time without an offset by the engine's clock when it has no zone", () => {
+		expect(parseUntil("2030-03-04T15:00")).toBe(new Date(2030, 2, 4, 15, 0).getTime());
+	});
+	it("reads a bare date and a time without an offset in the user's zone", () => {
+		// 09:00 in Amsterdam in winter (UTC+1) is 08:00 UTC, whatever zone the box keeps.
+		expect(parseUntil("2030-03-04", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 4, 8));
+		// Los Angeles before its clocks change on the 10th (UTC-8).
+		expect(parseUntil("2030-03-04T15:00", "America/Los_Angeles")).toBe(Date.UTC(2030, 2, 4, 23));
+		expect(parseUntil("2030-03-04 15:00:30", "America/Los_Angeles")).toBe(
+			Date.UTC(2030, 2, 4, 23, 0, 30),
+		);
+		// A half-hour zone, ahead of UTC across midnight.
+		expect(parseUntil("2030-07-01T02:00", "Asia/Kolkata")).toBe(Date.UTC(2030, 5, 30, 20, 30));
+		// The day the clocks go forward takes that day's offset (UTC+2 by 09:00).
+		expect(parseUntil("2030-03-31", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 31, 7));
+		// And the hour before the change, the old one (UTC+1 until 02:00).
+		expect(parseUntil("2030-03-31T01:30", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 31, 0, 30));
+	});
+	it("keeps an explicit offset over the user's zone, and rejects an impossible time", () => {
+		const zone = "Europe/Amsterdam";
+		expect(parseUntil("2030-03-04T21:00:00Z", zone)).toBe(Date.UTC(2030, 2, 4, 21));
+		expect(parseUntil("2030-03-04T21:00:00-05:00", zone)).toBe(Date.UTC(2030, 2, 5, 2));
+		expect(parseUntil("2030-13-04", zone)).toBeNull();
+		expect(parseUntil("2030-03-04T25:00", zone)).toBeNull();
+		expect(parseUntil("2030-03-04T15:60", zone)).toBeNull();
+		// A day the month doesn't have is refused rather than rolled into the next.
+		expect(parseUntil("2030-02-29", zone)).toBeNull();
+		expect(parseUntil("2030-04-31T10:00", zone)).toBeNull();
+		expect(parseUntil("2028-02-29", zone)).toBe(Date.UTC(2028, 1, 29, 8));
+	});
+	it("reads 24:00 as the end of that day, as ISO 8601 has it", () => {
+		expect(parseUntil("2030-03-04T24:00", "Europe/Amsterdam")).toBe(Date.UTC(2030, 2, 4, 23));
+		expect(parseUntil("2030-03-04T24:00")).toBe(new Date(2030, 2, 5, 0, 0).getTime());
+		expect(parseUntil("2030-03-04T24:01", "Europe/Amsterdam")).toBeNull();
 	});
 });
 
@@ -485,5 +577,45 @@ describe("propose_task and propose_loop", () => {
 			true,
 		);
 		expect(calls.propose).toHaveLength(0);
+	});
+
+	it("propose_terminal forwards command, name, reason and terminalId for verified callers only", async () => {
+		const { board, calls } = fakeBoard();
+		const ok = await dispatchMcp(
+			propose("propose_terminal", {
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			}),
+			board,
+			verified,
+		);
+		expect(ok.kind === "json" && (ok.body as { result: { isError: boolean } }).result.isError).toBe(
+			false,
+		);
+		expect(calls.proposeTerminal).toEqual([
+			{
+				callerTerminalId: "term-1",
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			},
+		]);
+		const unverified = await dispatchMcp(
+			propose("propose_terminal", { command: "ls" }),
+			board,
+			{ callerTerminalId: "term-1" },
+		);
+		expect(
+			unverified.kind === "json" &&
+				(unverified.body as { result: { isError: boolean } }).result.isError,
+		).toBe(true);
+		expect(calls.proposeTerminal).toHaveLength(1);
+	});
+
+	it("BOARD_INSTRUCTIONS stays free of quotes and backslashes for Codex TOML quoting", () => {
+		expect(BOARD_INSTRUCTIONS).not.toMatch(/['"\\]/);
 	});
 });

@@ -202,7 +202,22 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // answers the read "Unknown method", stores the key without writing it and
 // ignores the option, so a move to or from one leaves the notes behind and, from
 // one, its task in the sidebar; the dialog says so (FEATURE_MIN_VERSION.loopMoves).
-export const PROTOCOL_VERSION = 43;
+// v44: system:hello takes an optional `timeZone` (IANA) from the user's own app,
+// which the engine keeps, so a reminder an agent sets on a box for "tomorrow" or
+// "15:00" is the user's morning or afternoon, not UTC's. An older engine ignores
+// it and reads such times by its own clock, as before; an older app sends none.
+// No gate.
+// v45: per-launch agent model discovery (`AgentEffort.models`) and model override
+// on tasks and loops (Claude, Codex, Antigravity, OpenCode), plus Antigravity effort.
+// Older engines ignore `model` on spawn/loop config and omit `models` from agents:effort,
+// so clients gate model selection on FEATURE_MIN_VERSION.agentModel.
+// v46: terminal command proposals (propose_terminal). Separate additive
+// TaskDTO.terminalProposals field + tasks:runTerminalProposal /
+// tasks:dismissTerminalProposal so older desktops do not open a broken
+// LoopForm modal (older clients and the phone still see the card in Needs You
+// until resolved on a v46+ desktop, same as proposals on the phone today).
+// Optional SessionDTO.label names shell tabs.
+export const PROTOCOL_VERSION = 46;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -256,8 +271,11 @@ export interface TaskQuestionDTO {
 	 *  that comes first.
 	 *  "askUserQuestion": Claude Code's own question tool, held the same way and
 	 *  shown as the question it is, one card per question of the call; a
-	 *  client with no special handling draws it like an ask_user question. */
-	kind?: "permission" | "askUserQuestion";
+	 *  client with no special handling draws it like an ask_user question.
+	 *  "handoff": filed by Ateam when a task's agent hits its usage limit
+	 *  (usage-limits.ts in the server); answering with a "Continue with" option
+	 *  opens that agent in a new tab of the task, told to call get_handoff. */
+	kind?: "permission" | "askUserQuestion" | "handoff";
 	/** The task's page (TaskDTO.page) drawn with this question: the agent laid
 	 *  the decision out in HTML, and the page's own buttons can answer. Only
 	 *  independently of TaskDTO.page, which names only the latest artifact. */
@@ -293,6 +311,29 @@ export interface TaskProposalDTO {
 	dailyAt?: string;
 	/** A loop's follow-up, sent once after each run's first reply. */
 	followUp?: string;
+	proposedAt: number;
+}
+
+/**
+ * A terminal command an agent proposed for the user to run in a separate shell
+ * tab of this task (the propose_terminal board tool), for interactive or
+ * long-running commands the agent cannot run itself. Nothing runs until the
+ * user confirms via tasks:runTerminalProposal; dismissing uses
+ * tasks:dismissTerminalProposal. Separate from TaskDTO.proposals so older
+ * clients ignore it rather than opening a LoopForm modal.
+ */
+export interface TerminalProposalDTO {
+	/** Names the proposal to run or dismiss, so a click cannot hit a newer one. */
+	id: string;
+	/** The shell command to run (validated free of control bytes). */
+	command: string;
+	/** Optional short label for a new shell tab (e.g. "Dev server"). */
+	name?: string;
+	/** Why the agent proposes running it, in a line or two. */
+	reason?: string;
+	/** Existing live shell tab in this task to run the command in, when targeting
+	 *  a tab already open (follow-up command). Absent means open a new shell tab. */
+	terminalId?: string;
 	proposedAt: number;
 }
 
@@ -474,6 +515,9 @@ export const FEATURE_MIN_VERSION = {
 	 *  a Mac task that reached it would get no answer back. */
 	macLink: 40,
 	agentEffort: 41,
+	/** v45 added `AgentEffort.models` and per-launch `model` overrides on tasks and loops.
+	 *  An older box ignores `model` and returns no model list, so hide the picker there. */
+	agentModel: 45,
 	/** v43 added loops:state, `config.movedNotes` and loops:delete's `archiveTask`.
 	 *  Moving a loop to or from an older box leaves its notes behind (and, from
 	 *  one, its task unarchived), so the loop dialog says so first. */
@@ -721,6 +765,10 @@ export interface TaskDTO {
 	 *  created or dismissed, oldest first; null or empty when none. Absent on an
 	 *  engine older than v22. */
 	proposals?: TaskProposalDTO[] | null;
+	/** Terminal commands the task's agent proposed to run in a separate shell tab
+	 *  (propose_terminal), oldest first; null or empty when none. Absent on an
+	 *  engine older than v46. */
+	terminalProposals?: TerminalProposalDTO[] | null;
 	/** A sentence or two on what the task is about and where it stands, written
 	 *  a few minutes after its agent goes quiet; null until the first one, and
 	 *  absent on an engine older than v23. */
@@ -759,6 +807,9 @@ export interface SessionDTO {
 	taskId: string;
 	agentId: string;
 	terminalId: string;
+	/** Optional custom label for a shell tab (e.g. "Dev server"). Absent on older
+	 *  engines or unnamed shells, which fall back to "Shell". */
+	label?: string | null;
 	/**
 	 * The agent harness's own conversation id, when it is known — the handle
 	 * `pty.restoreSession` resumes by. Null for a shell, and for a conversation
@@ -1109,6 +1160,8 @@ export interface LoopDTO {
 	prompt: string | null;
 	/** Which coding agent each run launches (agent-session loops). */
 	agentId: string | null;
+	/** The requested model id, validated against the agent's live list on each run. */
+	model?: string | null;
 	/** The requested effort, resolved against the current model on each run. */
 	effort?: Effort | null;
 	/** Optional second turn, sent once after the agent's first reply. */
@@ -1318,6 +1371,24 @@ export interface PairingGrantDTO {
 	device: PairedDeviceDTO;
 }
 
+/** Why a link fails before the other box answers, as the box that dials it found
+ *  out from its own name lookup and Tailscale (links.ts). The desktop's map shows
+ *  it on the machine that can fix it: the one dialling for `lookup`, the other one
+ *  for the rest. Engines before it give only `reason`. */
+export type BoxLinkCause =
+	/** This box can't look up the other's name. */
+	| { kind: "lookup"; host: string }
+	/** Tailscale here lists no machine at that address: another tailnet, or the
+	 *  tailnet rules hide it from this box. */
+	| { kind: "unlisted" }
+	/** Tailscale says it's off the tailnet. `lastSeen`: ISO time, when known. */
+	| { kind: "offline"; lastSeen?: string }
+	/** Online on the tailnet, but its port never answers: the tailnet rules, most
+	 *  likely. Both machines' tags, so a missing one can be named. */
+	| { kind: "blocked"; port: number; tagsHere: string[]; tagsThere: string[] }
+	/** Online on the tailnet, and its port turns the connection away. */
+	| { kind: "closed"; port: number };
+
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
 	/** Default browser host for new tasks on this worker. */
@@ -1333,6 +1404,8 @@ export interface BoxLinkDTO {
 	state: "connected" | "connecting" | "unreachable" | "refused";
 	/** Why it isn't connected, in a sentence. */
 	reason?: string;
+	/** Why it isn't connected, as a kind, when the box could tell. */
+	cause?: BoxLinkCause;
 	/** This link's device on the other box, when it is paired there. */
 	device: string | null;
 }
@@ -1495,6 +1568,7 @@ export interface SessionHitDTO {
 export { CH } from "./channels";
 export * from "./dotfiles";
 export * from "./effort";
+export * from "./handoff";
 export * from "./proxy";
 
 // ---- event payloads ----
@@ -1678,6 +1752,19 @@ export interface AteamApi {
 			 *  created, when there is one. */
 			created?: { id?: string; name: string };
 		}): Promise<TaskDTO>;
+		/** Run a terminal command proposal on the task's engine: removes the
+		 *  proposal atomically, spawns a new shell tab or writes into the target
+		 *  live shell tab, and returns the updated task and shell terminalId. */
+		runTerminalProposal(input: {
+			taskId: string;
+			proposalId: string;
+			/** Edited command to run (defaults to the proposed command). */
+			command?: string;
+			/** Explicit target shell tab to run in, or null to force a new tab. */
+			terminalId?: string | null;
+		}): Promise<{ task: TaskDTO; terminalId: string }>;
+		/** Dismiss a pending terminal proposal without running it. */
+		dismissTerminalProposal(input: { taskId: string; proposalId: string }): Promise<TaskDTO>;
 		/** Preview which tasks a cleanup would remove vs keep (and why). */
 		cleanupPreview(projectId: string): Promise<CleanupReport>;
 		/** Worktrees advised for cleanup (idle/finished), with their terminals. */
@@ -1713,6 +1800,7 @@ export interface AteamApi {
 			projectId: string;
 			agentId: string;
 			loopId?: string;
+			taskId?: string;
 		}): Promise<AgentEffort | null>;
 		/**
 		 * Run this agent's official installer on the machine the engine is on, and
@@ -1807,6 +1895,7 @@ export interface AteamApi {
 		spawnAgent(input: {
 			taskId: string;
 			agentId: string;
+			model?: string;
 			effort?: Effort;
 			yolo?: boolean;
 			resume?: boolean;
@@ -1822,7 +1911,7 @@ export interface AteamApi {
 			keepFiles?: string[];
 			/** Resume this exact conversation instead of starting a new one. */
 			resumeSessionId?: string;
-		}): Promise<{ terminalId: string; effort?: Effort | null }>;
+		}): Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }>;
 		spawnShell(input: { taskId: string }): Promise<{ terminalId: string }>;
 		/** The box's own shell, in its home folder and outside every project: the one
 		 *  already running, else a new one. One per box; it runs until it exits. */
@@ -2098,4 +2187,14 @@ export * from "./mc-order";
 export * from "./session-tabs";
 
 export * from "./sidebar-view";
-export { byWhatsNext, nextRank, taskWaitingLabel, waitState } from "./triage-order";
+export {
+	byWhatsNext,
+	MAX_WAIT_MS,
+	nextRank,
+	nextWaitDue,
+	taskWaitingLabel,
+	taskWaitingTitle,
+	waitDateText,
+	waitRecheckDelay,
+	waitState,
+} from "./triage-order";

@@ -17,7 +17,8 @@ import {
 	View,
 } from "react-native";
 import { AgentIcon } from "./AgentIcon";
-import { EffortPicker } from "./EffortPicker";
+import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
+import { ModelPicker } from "./ModelPicker";
 import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { C, CONTENT_MAX } from "./theme";
 
@@ -28,6 +29,7 @@ export interface ProposalStart {
 	name: string;
 	prompt: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo: boolean;
 	/** Files attached in the Lead's chat: already on this box, in its folder. */
@@ -38,6 +40,7 @@ export function ProposalSheet({
 	item,
 	api,
 	agents,
+	modelSupported = true,
 	preferences,
 	onClose,
 	onStart,
@@ -45,6 +48,7 @@ export function ProposalSheet({
 	item: ProposalItem;
 	api: AteamApi;
 	agents: AgentDTO[];
+	modelSupported?: boolean;
 	preferences: TaskPreferences;
 	onClose: () => void;
 	/** Rejects with words for the user when the task can't be started. */
@@ -60,7 +64,9 @@ export function ProposalSheet({
 	);
 	const agentId = current.id;
 	const [yolo, setYolo] = useState(false);
+	const [model, setModel] = useState<string | null>(null);
 	const [effort, setEffort] = useState<Effort | null>(null);
+	const capabilities = useAgentCapabilities(api, item.projectId, agentId);
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const files = item.files ?? [];
@@ -76,6 +82,7 @@ export function ProposalSheet({
 				name: name.trim() || p.name,
 				prompt: prompt.trim(),
 				agentId,
+				model: modelSupported && model ? model : undefined,
 				effort: effort ?? undefined,
 				yolo,
 				files,
@@ -126,6 +133,7 @@ export function ProposalSheet({
 										key={a.id}
 										style={[styles.agent, on && styles.agentOn, !a.available && styles.off]}
 										onPress={() => {
+											if (a.id !== agentId) setModel(null);
 											setPickedAgent(a.id);
 											preferences.pickAgent(a.id);
 										}}
@@ -139,13 +147,23 @@ export function ProposalSheet({
 								);
 							})}
 						</View>
-						<EffortPicker
-							api={api}
-							projectId={item.projectId}
-							agentId={agentId}
-							value={effort}
-							onChange={setEffort}
-						/>
+						<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+							<ModelPicker
+								capabilities={capabilities}
+								supported={modelSupported}
+								value={model}
+								onChange={setModel}
+							/>
+							<EffortPicker
+								api={api}
+								projectId={item.projectId}
+								agentId={agentId}
+								capabilities={capabilities}
+								selectedModel={model}
+								value={effort}
+								onChange={setEffort}
+							/>
+						</View>
 						<Text style={styles.label}>MODE</Text>
 						<Pressable
 							style={[styles.agent, styles.mode, yolo && styles.auto]}

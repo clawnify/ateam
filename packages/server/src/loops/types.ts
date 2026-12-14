@@ -23,13 +23,14 @@ export interface LoopSessionOps {
 	spawnAgent: (input: {
 		taskId: string;
 		agentId: string;
+		model?: string;
 		effort?: Effort;
 		prompt: string;
 		/** Optional second turn, taken right after the first response. */
 		followUp?: string;
 		/** Launch permission-free — the composer's Auto mode (YOLO). */
 		yolo?: boolean;
-	}) => Promise<{ terminalId: string; effort?: Effort | null }>;
+	}) => Promise<{ terminalId: string; effort?: Effort | null; model?: string | null }>;
 	/** Kill a task's live PTYs (the previous run's idle pane). */
 	stopTaskSessions: (taskId: string) => void;
 	/**

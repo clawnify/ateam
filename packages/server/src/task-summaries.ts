@@ -68,6 +68,10 @@ export function taskFacts(task: Task): string[] {
 	if (task.question?.text) facts.push(`The agent asked the user: ${task.question.text}`);
 	for (const p of task.proposals ?? [])
 		facts.push(`The agent proposed a new ${p.kind}: ${p.name}.`);
+	for (const p of task.terminalProposals ?? [])
+		facts.push(
+			`The agent proposed running a terminal command${p.name ? ` (${p.name})` : ""}.`,
+		);
 	return facts;
 }
 

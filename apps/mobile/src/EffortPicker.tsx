@@ -3,6 +3,7 @@ import {
 	type AteamApi,
 	EFFORT_LEVELS,
 	type Effort,
+	effortForModel,
 	effortLabel,
 	resolveEffort,
 } from "@ateam/protocol";
@@ -10,17 +11,17 @@ import { useEffect, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { C } from "./theme";
 
-export function useAgentEffort(
+export function useAgentCapabilities(
 	api: AteamApi,
 	projectId: string | null | undefined,
 	agentId: string,
-	loopId: string | undefined,
-	value: Effort | null,
-) {
+	loopId?: string,
+	enabled = true,
+): AgentEffort | null {
 	const key = JSON.stringify([projectId, agentId, loopId]);
 	const [loaded, setLoaded] = useState<{ key: string; data: AgentEffort | null }>();
 	useEffect(() => {
-		if (!projectId) return;
+		if (!enabled || !projectId) return;
 		let current = true;
 		void api.agents.effort({ projectId, agentId, loopId }).then(
 			(data) => {
@@ -33,17 +34,31 @@ export function useAgentEffort(
 		return () => {
 			current = false;
 		};
-	}, [api, key, projectId, agentId, loopId]);
+	}, [api, enabled, key, projectId, agentId, loopId]);
 
-	const data = loaded?.key === key ? loaded.data : null;
-	const levels = data?.levels ?? [];
+	return enabled && loaded?.key === key ? loaded.data : null;
+}
+
+export function useAgentEffort(
+	api: AteamApi,
+	projectId: string | null | undefined,
+	agentId: string,
+	loopId: string | undefined,
+	value: Effort | null,
+	selectedModel: string | null = null,
+	capabilities?: AgentEffort | null,
+) {
+	const fetched = useAgentCapabilities(api, projectId, agentId, loopId, capabilities === undefined);
+	const data = capabilities !== undefined ? capabilities : fetched;
+	const resolved = effortForModel(data, selectedModel);
+	const levels = resolved.levels;
 	const available = levels.length > 0 || value !== null;
 	const applied = value ? resolveEffort(value, levels) : null;
 	const options: (Effort | null)[] = [
 		null,
 		...EFFORT_LEVELS.filter((level) => level === value || levels.includes(level)),
 	];
-	return { data, levels, applied, options, available };
+	return { data, activeModel: resolved.model, levels, applied, options, available };
 }
 
 export function EffortPicker({
@@ -51,6 +66,8 @@ export function EffortPicker({
 	projectId,
 	agentId,
 	loopId,
+	capabilities,
+	selectedModel = null,
 	value,
 	onChange,
 	compact = false,
@@ -59,17 +76,21 @@ export function EffortPicker({
 	projectId?: string | null;
 	agentId: string;
 	loopId?: string;
+	capabilities?: AgentEffort | null;
+	selectedModel?: string | null;
 	value: Effort | null;
 	onChange: (value: Effort | null) => void;
 	compact?: boolean;
 }) {
 	const [open, setOpen] = useState(false);
-	const { data, applied, options, available } = useAgentEffort(
+	const { data, activeModel, applied, options, available } = useAgentEffort(
 		api,
 		projectId,
 		agentId,
 		loopId,
 		value,
+		selectedModel,
+		capabilities,
 	);
 	if (!available) return null;
 	const close = () => setOpen(false);
@@ -94,7 +115,7 @@ export function EffortPicker({
 						accessibilityLabel="Close effort picker"
 					/>
 					<View style={styles.menu}>
-						<Text style={styles.heading}>{data ? `Effort · ${data.model}` : "Effort"}</Text>
+						<Text style={styles.heading}>{activeModel ? `Effort · ${activeModel}` : "Effort"}</Text>
 						{options.map((level) => (
 							<Pressable
 								key={level ?? "default"}

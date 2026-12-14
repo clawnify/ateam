@@ -10,8 +10,9 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { HostStatus } from "../../../shared/host";
 import { titleFromPrompt } from "../titleFromPrompt";
 import { AgentPicker } from "./AgentPicker";
-import { EffortPicker } from "./EffortPicker";
+import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
 import { EnvironmentPicker, type EnvOption } from "./EnvironmentPicker";
+import { ModelPicker } from "./ModelPicker";
 
 /** localStorage keys of the coding agent and Auto mode last picked for a new task. */
 const AGENT_KEY = "ateam.agent";
@@ -53,8 +54,12 @@ export function PromptComposer({
 	agents,
 	variant = "task",
 	sessionAlias,
+	sessionProjectId,
+	sessionTaskId,
+	sessionSkew,
 	defaultAgentId,
 	initialYolo,
+	initialModel,
 	initialEffort,
 	initialName = "",
 	initialPrompt = "",
@@ -77,11 +82,17 @@ export function PromptComposer({
 	variant?: "task" | "session";
 	/** Session variant: the engine the task already runs on — not a choice here. */
 	sessionAlias?: string | null;
+	/** Session variant: project id and task id on the owning engine, for model/effort probing. */
+	sessionProjectId?: string;
+	sessionTaskId?: string;
+	/** Session variant: protocol version of the owning box (undefined for this Mac). */
+	sessionSkew?: number;
 	/** Preselect this agent (a task's existing agent) instead of the first available. */
 	defaultAgentId?: string;
 	/** Start Auto mode on or off instead of as last picked, e.g. off for an
 	 *  agent's proposal, which may only suggest it. */
 	initialYolo?: boolean;
+	initialModel?: string;
 	initialEffort?: Effort;
 	effortMembers?: EngineMember[];
 	initialName?: string;
@@ -119,6 +130,7 @@ export function PromptComposer({
 		nameAuto: boolean;
 		prompt: string;
 		agentId: string;
+		model?: string;
 		effort?: Effort;
 		yolo: boolean;
 		files: string[];
@@ -234,12 +246,29 @@ export function PromptComposer({
 		availOnEnv && !availOnEnv.includes(pickedAgent)
 			? (agents.find((a) => availOnEnv.includes(a.id))?.id ?? pickedAgent)
 			: pickedAgent;
+	const [model, setModel] = useState<string | null>(initialModel ?? null);
 	const [effort, setEffort] = useState<Effort | null>(initialEffort ?? null);
-	const engineSkew = environments.find((environment) => environment.alias === alias)?.skew;
-	const effortProjectId =
-		engineSkew !== undefined && !boxSupports("agentEffort", engineSkew)
-			? undefined
+	const prevAgentRef = useRef(agentId);
+	useEffect(() => {
+		if (prevAgentRef.current === agentId) return;
+		prevAgentRef.current = agentId;
+		setModel(null);
+	}, [agentId]);
+	const engineSkew = session
+		? sessionSkew
+		: environments.find((environment) => environment.alias === alias)?.skew;
+	const effortSupported = engineSkew === undefined || boxSupports("agentEffort", engineSkew);
+	const modelSupported = engineSkew === undefined || boxSupports("agentModel", engineSkew);
+	const capProjectId = !effortSupported
+		? undefined
+		: session
+			? sessionProjectId
 			: effortMembers?.find((member) => member.alias === alias)?.projectId;
+	const capabilities = useAgentCapabilities({
+		projectId: isAvail(agentId) ? capProjectId : undefined,
+		agentId,
+		taskId: session ? sessionTaskId : undefined,
+	});
 
 	// A session has no name to fall back on — it needs something to say.
 	// A file still being saved isn't in `files` yet: a quick ⌘⏎ would start the agent without it.
@@ -327,7 +356,8 @@ export function PromptComposer({
 			nameAuto: !name.trim(),
 			prompt: prompt.trim(),
 			agentId,
-			...(!session && effort ? { effort } : {}),
+			...(modelSupported && model ? { model } : {}),
+			...(effortSupported && effort ? { effort } : {}),
 			yolo,
 			files,
 			alias,
@@ -409,14 +439,19 @@ export function PromptComposer({
 						alias={alias}
 						onInstallAgent={onInstallAgent}
 					/>
-					{!session && (
-						<EffortPicker
-							projectId={isAvail(agentId) ? effortProjectId : undefined}
-							agentId={agentId}
-							value={effort}
-							onChange={setEffort}
-						/>
-					)}
+					<ModelPicker
+						capabilities={capabilities}
+						supported={modelSupported}
+						value={model}
+						onChange={setModel}
+					/>
+					<EffortPicker
+						agentId={agentId}
+						capabilities={capabilities}
+						selectedModel={model}
+						value={effort}
+						onChange={setEffort}
+					/>
 					{!session && (
 						<EnvironmentPicker
 							environments={environments}
@@ -436,38 +471,39 @@ export function PromptComposer({
 					>
 						<Zap size={16} strokeWidth={1.75} />
 					</button>
-					<span className="spacer" />
-					<span className="muted" style={{ fontSize: 11 }}>
-						{session ? "⌘⏎" : "⌘⏎ stay · ⇧⌘⏎ open"}
+					<span className="comp-actions">
+						<span className="muted" style={{ fontSize: 11 }}>
+							{session ? "⌘⏎" : "⌘⏎ stay · ⇧⌘⏎ open"}
+						</span>
+						<button
+							type="button"
+							className="comp-go"
+							disabled={!canSubmit}
+							title={
+								session
+									? "Launch another agent session in this task (⌘⏎)"
+									: staying
+										? "Create task in the background and stay here (⌘⏎). Hold ⇧ to open it."
+										: "Create task and open it (⇧⌘⏎)"
+							}
+							aria-label={
+								session
+									? "Launch session"
+									: staying
+										? "Create task and stay here"
+										: "Create task and open it"
+							}
+							onMouseEnter={() => setOverGo(true)}
+							onMouseLeave={() => setOverGo(false)}
+							onClick={(e) => submit(e.shiftKey)}
+						>
+							{staying ? (
+								<Plus size={15} strokeWidth={2.25} />
+							) : (
+								<ArrowUp size={15} strokeWidth={2.25} />
+							)}
+						</button>
 					</span>
-					<button
-						type="button"
-						className="comp-go"
-						disabled={!canSubmit}
-						title={
-							session
-								? "Launch another agent session in this task (⌘⏎)"
-								: staying
-									? "Create task in the background and stay here (⌘⏎). Hold ⇧ to open it."
-									: "Create task and open it (⇧⌘⏎)"
-						}
-						aria-label={
-							session
-								? "Launch session"
-								: staying
-									? "Create task and stay here"
-									: "Create task and open it"
-						}
-						onMouseEnter={() => setOverGo(true)}
-						onMouseLeave={() => setOverGo(false)}
-						onClick={(e) => submit(e.shiftKey)}
-					>
-						{staying ? (
-							<Plus size={15} strokeWidth={2.25} />
-						) : (
-							<ArrowUp size={15} strokeWidth={2.25} />
-						)}
-					</button>
 				</div>
 			</div>
 		</div>

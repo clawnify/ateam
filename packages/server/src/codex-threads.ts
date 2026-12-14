@@ -89,6 +89,16 @@ export function latestCodexThreadInDir(
 const SOURCE_OF = "select source from threads where id = ?";
 
 /**
+ * A thread source a person typed into: `cli` (the TUI) and `vscode` (the
+ * extension). Everything else Codex runs beside them: its Guardian reviewer and
+ * spawned subagents (JSON sources) and `exec` runs (a code review, a script).
+ * The index and each rollout's `session_meta` carry the same value.
+ */
+export function isConversationSource(source: unknown): boolean {
+	return source === "cli" || source === "vscode";
+}
+
+/**
  * Whether a thread Codex reported is a conversation a person has: `true` for
  * one indexed as `cli` or `vscode`, `false` for anything else. Codex runs side
  * threads beside a conversation, and its `notify` reports their turns like the
@@ -113,7 +123,7 @@ export function codexThreadIsConversation(
 	}
 	try {
 		const row = db.prepare(SOURCE_OF).get(id) as { source?: unknown } | undefined;
-		return row?.source === "cli" || row?.source === "vscode";
+		return isConversationSource(row?.source);
 	} catch {
 		return null;
 	} finally {

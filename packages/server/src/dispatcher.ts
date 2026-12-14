@@ -70,10 +70,10 @@ import type { Engine } from "./engine";
 import { checkRepoAccess, connectGithubToken, githubAccessStatus } from "./github-access";
 import { GithubIssues } from "./github-issues";
 import { createIssueTask } from "./issue-tasks";
-import { refreshLoginPath } from "./login-env";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv, refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
 import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
-import type { ClearProposalRequest } from "./proposals";
+import type { ClearProposalRequest, RunTerminalProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
 import {
@@ -90,13 +90,13 @@ import {
 	liveTabOn,
 	resumesSettled,
 	type SpawnAgentInput,
-	shell,
 	spawnAgentInTask,
 	spawnShellInTask,
 } from "./sessions";
 import { readSettings, settingsPath, updateSettings } from "./settings-file";
 import { linkSkill, listSkills } from "./skills";
 import { applySetWaiting, clearWaiting } from "./waits";
+import { isTimeZone } from "./wall-time";
 
 /**
  * The schedule fields of a loops:create/update, when given: an interval of at
@@ -265,7 +265,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		const terminalId = randomUUID();
 		services.pty.spawn({
 			terminalId,
-			shell,
+			shell: defaultShell(),
 			args: ["-l"],
 			cwd: homedir(),
 			env: { ...process.env },
@@ -507,7 +507,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			answer: string | string[] | null;
 			via?: "lead";
 		}) => {
-			engine.answerQuestion(req);
+			await engine.answerQuestion(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
@@ -518,6 +518,28 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// The user created a proposed task or loop, or dismissed it (proposals.ts).
 		[CH.tasksClearProposal]: async (req: ClearProposalRequest) => {
 			engine.clearProposal(req);
+			return toTaskDTO(
+				repo.getTask(db, req.taskId)!,
+				false,
+				taskSessionAgents(db, services.pty, req.taskId),
+				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+			);
+		},
+		// The user confirmed a terminal command proposal: runs atomically on this engine.
+		[CH.tasksRunTerminalProposal]: async (req: RunTerminalProposalRequest) => {
+			const { terminalId } = engine.runTerminalProposal(req);
+			return {
+				task: toTaskDTO(
+					repo.getTask(db, req.taskId)!,
+					false,
+					taskSessionAgents(db, services.pty, req.taskId),
+					boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+				),
+				terminalId,
+			};
+		},
+		[CH.tasksDismissTerminalProposal]: async (req: { taskId: string; proposalId: string }) => {
+			engine.dismissTerminalProposal(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
@@ -703,13 +725,19 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 
 		// ---- agents ----
-		[CH.agentsEffort]: (input: { projectId: string; agentId: string; loopId?: string }) => {
+		[CH.agentsEffort]: (input: {
+			projectId: string;
+			agentId: string;
+			loopId?: string;
+			taskId?: string;
+		}) => {
 			const project = requireProjectFor(services, input.projectId);
 			const loop = input.loopId && repo.getLoop(db, input.loopId);
 			const taskId =
-				loop && loop.projectId === project.id
+				input.taskId ??
+				(loop && loop.projectId === project.id
 					? (loop.config?.taskId ?? loop.config?.lastTaskId)
-					: undefined;
+					: undefined);
 			const task = typeof taskId === "string" ? repo.getTask(db, taskId) : undefined;
 			return readAgentEffort(
 				input.agentId,
@@ -723,7 +751,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// stays greyed out — and greyed out means unselectable, so no launch can
 			// ever be attempted to discover otherwise. Rate-limited inside.
 			await refreshPath();
-			const agents = await listAgents();
+			const agents = await listAgents({
+				loginShell: !hasResolvedLoginEnv(),
+				env: childShellEnv(),
+			});
 			return agents.map((a) => ({
 				id: a.id,
 				label: a.label,
@@ -744,7 +775,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			requireProjectFor(services, input.projectId);
 			const agent = getAgent(input.agentId);
 			if (!agent) throw new Error(`Unknown agent: ${input.agentId}`);
-			await installAgentCli(agent);
+			await installAgentCli(agent, undefined, { env: childShellEnv() });
 			// The installer very likely edited a shell profile, so this process's
 			// PATH is now stale in the one way that matters. Force past the rate
 			// limit: something definitely changed, and the answer below is the
@@ -752,7 +783,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			await refreshPath({ force: true });
 			return {
 				agentId: agent.id,
-				available: await isAgentAvailable(agent.bin),
+				available: await isAgentAvailable(agent.bin, undefined, {
+					loginShell: !hasResolvedLoginEnv(),
+					env: childShellEnv(),
+				}),
 				...(agent.loginCommand ? { loginCommand: agent.loginCommand } : {}),
 			};
 		},
@@ -787,9 +821,18 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// ---- system: connect-time handshake ----
 		// The client calls this first over a fresh transport and checks
 		// protocolVersion before trusting the rest of the surface (see serverHandshake).
-		[CH.systemHello]: async () => {
+		// An app passes the user's time zone (rpc.ts lets it through only from one
+		// admitted here, never from another box), kept for the reminders agents set.
+		[CH.systemHello]: async (hello?: { timeZone?: unknown }) => {
+			const timeZone = hello?.timeZone;
+			if (isTimeZone(timeZone) && timeZone !== repo.getSettings(db).userTimeZone) {
+				repo.updateSettings(db, { userTimeZone: timeZone });
+			}
 			await refreshPath();
-			const agents = await listAgents();
+			const agents = await listAgents({
+				loginShell: !hasResolvedLoginEnv(),
+				env: childShellEnv(),
+			});
 			return {
 				protocolVersion: PROTOCOL_VERSION,
 				installationId: repo.getSettings(db).installationId,
@@ -1092,7 +1135,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// shell where it stood, which is all it ever was.
 			if (dead.agentId === "shell") {
 				repo.updateSession(db, dead.id, { exitReason: "restored" });
-				return spawnShellInTask(services, engine.sendTaskUpdated, task);
+				return spawnShellInTask(services, engine.sendTaskUpdated, task, { label: dead.label });
 			}
 			// With a known conversation, resume THAT one. Without (a harness that
 			// mints its own ids, or a tab that started life as a `--continue`),

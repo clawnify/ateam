@@ -98,6 +98,31 @@ describe("agentCommand", () => {
 			`claude --resume 'it'\\''s' ${G}`,
 		);
 	});
+
+	it("passes model and effort flags only on fresh launches", () => {
+		const agy = getAgent("antigravity");
+		if (!agy) throw new Error("registry lost antigravity");
+		const safe = `--settings '{"agentMode":""}'`;
+		expect(agentCommand(claude, { model: "haiku", effort: "high", prompt: "go" })).toBe(
+			`claude ${G} --model 'haiku' --effort 'high' 'go'`,
+		);
+		expect(agentCommand(codex, { model: "gpt-6-luna", effort: "xhigh", prompt: "go" })).toBe(
+			`codex --model 'gpt-6-luna' -c model_reasoning_effort='"xhigh"' 'go'`,
+		);
+		expect(agentCommand(opencode, { model: "openrouter/z-ai/glm-5.3", prompt: "go" })).toBe(
+			"opencode --model 'openrouter/z-ai/glm-5.3' --prompt 'go'",
+		);
+		expect(agentCommand(agy, { model: "gemini-4-neon", effort: "low", prompt: "go" })).toBe(
+			`agy --new-project ${safe} --model 'gemini-4-neon' --effort 'low' -i 'go'`,
+		);
+		// Resumes keep the conversation's own model and effort.
+		expect(agentCommand(claude, { resume: true, model: "haiku", effort: "high" })).toBe(
+			`claude --continue ${G}`,
+		);
+		expect(
+			agentCommand(agy, { resumeSessionId: "s1", model: "gemini-4-neon", effort: "low" }),
+		).toBe(`agy --conversation 's1' ${safe}`);
+	});
 });
 
 // Fly's Sprite image defaults Claude to bypassPermissions, which made a task with

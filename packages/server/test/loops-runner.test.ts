@@ -37,7 +37,14 @@ let db: AteamDb;
 /** Everything the fake session layer records, for assertions. */
 interface SessionLog {
 	created: { projectId: string; name: string }[];
-	spawned: { taskId: string; agentId: string; prompt: string; yolo?: boolean; effort?: Effort }[];
+	spawned: {
+		taskId: string;
+		agentId: string;
+		prompt: string;
+		yolo?: boolean;
+		model?: string;
+		effort?: Effort;
+	}[];
 	stopped: string[];
 	/** Task names that make the fake createTask throw (branch-collision sim). */
 	failNames: Set<string>;
@@ -397,6 +404,39 @@ describe("LoopRunner", () => {
 			await runner.runNow(id);
 			expect(log.spawned[2]?.effort).toBeUndefined();
 			expect(runner.describe().find((item) => item.id === id)?.effort).toBeNull();
+		} finally {
+			runner.stop();
+		}
+	});
+
+	it("keeps the requested model across runs, reports fallback, and clears when reset to Default", async () => {
+		const projectId = seedProject();
+		const log = makeLog();
+		const runner = makeRunner(log);
+		runner.start();
+		try {
+			const loop = runner
+				.createUserLoop({
+					templateId: "agent-session",
+					name: "Model Loop",
+					projectId,
+					config: { prompt: "check tests", agentId: "claude", model: "haiku" },
+					intervalMs: 3_600_000,
+				})
+				.find((item) => item.kind === "user");
+			if (!loop) throw new Error("Loop was not created");
+			expect(loop.model).toBe("haiku");
+			const { id } = loop;
+			await runner.runNow(id);
+			await runner.runNow(id);
+			expect(log.spawned.map((entry) => entry.model)).toEqual(["haiku", "haiku"]);
+			expect(runner.describe().find((item) => item.id === id)?.lastSummary).toContain(
+				"Model: Default",
+			);
+			runner.updateUserLoop({ id, config: { model: null } });
+			await runner.runNow(id);
+			expect(log.spawned[2]?.model).toBeUndefined();
+			expect(runner.describe().find((item) => item.id === id)?.model).toBeNull();
 		} finally {
 			runner.stop();
 		}

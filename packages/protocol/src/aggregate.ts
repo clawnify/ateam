@@ -24,9 +24,6 @@ export interface AggregateBackend<C = unknown> {
 	handle(method: string, args: unknown[], ctx?: C): unknown;
 }
 
-/** Collection reads with no entity key — merge the results across every backend. */
-const MERGE = new Set<string>([CH.projectsList, CH.agentsList, CH.loopsList]);
-
 /** Pushes that name a task or a loop no read has returned yet (the phone, an agent,
  *  a loop or the Lead started it). Both clients learn their ids, so opening one
  *  reaches the engine that sent it rather than the fallback. */
@@ -41,70 +38,148 @@ export const LEARN_FROM: ReadonlySet<string> = new Set(["taskUpdated", "loopsUpd
 // wait as long as their work takes (a clone, a merge, an installer).
 const MERGE_TIMEOUT_MS = 10_000;
 
-/** Entity-scoped calls — route to the backend that owns the id in the args. */
-const ENTITY = new Set<string>([
-	CH.tasksList, // projectId
-	CH.tasksCreateFromIssue,
-	CH.tasksCreate, // {projectId}
-	CH.tasksRemove,
-	CH.tasksMarkRead, // task id — marking a box task read must reach that box
+type RpcChannel = Exclude<(typeof CH)[keyof typeof CH], `evt:${string}`>;
+type Route = "merge" | "entity" | "fallback";
 
-	CH.tasksSetColumn,
-	CH.tasksCleanup,
-	CH.tasksCleanupPreview,
-	CH.tasksCleanupCandidates,
-	CH.tasksListArchived, // projectId
-	CH.tasksSetArchived, // task id
-	CH.tasksLastReply, // taskId — the Lead chat reads it from the task's engine
-	CH.tasksGet, // taskId — the Lead looks a task up where it lives
-	CH.tasksMessage, // {taskId} — the user's reply goes to the task's engine
-	CH.peersSendFromLead, // {taskId} — delivered by the engine that owns the task
-	CH.tasksAnswerQuestion, // {taskId} — the question lives on the task's engine
-	CH.tasksClearProposal, // {taskId} — so do the proposals
-	CH.tasksPages, // taskId — saved artifact metadata
-	CH.tasksPage, // taskId — main serves the page from the engine that owns the task
-	CH.tasksChangeSteps, // taskId — written where the task's worktree and transcripts are
-	CH.projectsRemove,
-	CH.projectsRemoteUrl, // projectId — a box's project has a box's remote
-	CH.gitCommit,
-	CH.gitPush,
-	CH.gitUpdate,
-	CH.gitMerge,
-	CH.gitDiff,
-	CH.gitFileDiff,
-	CH.gitStatus,
-	CH.editorOpen, // taskId — the editor lives on the task's engine
-	CH.editorInstall, // taskId — installs on that same engine
-	CH.browserSessionSelect, // taskId, terminalId, destination
-	CH.browserView, // taskId — the browser lives on the task's box
-	CH.browserInstall, // taskId — installs on that same box
-	CH.agentsInstall, // {projectId} — installs the agent CLI on that engine's machine
-	CH.agentsEffort, // {projectId} — read the model on the machine that will launch it
-	CH.ptySpawnAgent, // {taskId}
-	CH.ptySpawnShell, // {taskId}
+/**
+ * How the aggregate routes every RPC channel in CH:
+ * - "merge":    collection read with no entity key — union across every backend
+ * - "entity":   scoped to a project, task, terminal or loop id in args — route to its owner
+ * - "fallback": local-only, box-addressed (called on a box's own wire), handleFor, or client-native
+ *
+ * Keyed by every non-event value in CH so adding a channel fails typecheck here
+ * until its routing is chosen. A hand-kept Set twice left entity methods off
+ * (`projectsRemoteUrl`, `tasksSetWaiting`), silently routing box calls to the Mac.
+ */
+const ROUTES: Record<RpcChannel, Route> = {
+	// ---- collection reads (merge across every backend) ----
+	[CH.projectsList]: "merge",
+	[CH.agentsList]: "merge",
+	[CH.loopsList]: "merge",
+
+	// ---- entity-scoped calls (route to the backend that owns the id in args) ----
+	[CH.tasksList]: "entity", // projectId
+	[CH.tasksCreateFromIssue]: "entity",
+	[CH.tasksCreate]: "entity", // {projectId}
+	[CH.tasksRemove]: "entity",
+	[CH.tasksMarkRead]: "entity", // task id — marking a box task read must reach that box
+	[CH.tasksSetWaiting]: "entity", // task id — parking or clearing a wait must reach that box
+	[CH.tasksSetColumn]: "entity",
+	[CH.tasksCleanup]: "entity",
+	[CH.tasksCleanupPreview]: "entity",
+	[CH.tasksCleanupCandidates]: "entity",
+	[CH.tasksListArchived]: "entity", // projectId
+	[CH.tasksSetArchived]: "entity", // task id
+	[CH.tasksLastReply]: "entity", // taskId — the Lead chat reads it from the task's engine
+	[CH.tasksGet]: "entity", // taskId — the Lead looks a task up where it lives
+	[CH.tasksMessage]: "entity", // {taskId} — the user's reply goes to the task's engine
+	[CH.peersSendFromLead]: "entity", // {taskId} — delivered by the engine that owns the task
+	[CH.tasksAnswerQuestion]: "entity", // {taskId} — the question lives on the task's engine
+	[CH.tasksClearProposal]: "entity", // {taskId} — so do the proposals
+	[CH.tasksRunTerminalProposal]: "entity", // {taskId} — runs on the task's engine, returns {task, terminalId}
+	[CH.tasksDismissTerminalProposal]: "entity", // {taskId}
+	[CH.tasksPages]: "entity", // taskId — saved artifact metadata
+	[CH.tasksPage]: "entity", // taskId — main serves the page from the engine that owns the task
+	[CH.tasksChangeSteps]: "entity", // taskId — written where the task's worktree and transcripts are
+	[CH.projectsRemove]: "entity",
+	[CH.projectsRemoteUrl]: "entity", // projectId — a box's project has a box's remote
+	[CH.gitCommit]: "entity",
+	[CH.gitPush]: "entity",
+	[CH.gitUpdate]: "entity",
+	[CH.gitMerge]: "entity",
+	[CH.gitDiff]: "entity",
+	[CH.gitFileDiff]: "entity",
+	[CH.gitStatus]: "entity",
+	[CH.editorOpen]: "entity", // taskId — the editor lives on the task's engine
+	[CH.editorInstall]: "entity", // taskId — installs on that same engine
+	[CH.browserSessionSelect]: "entity", // taskId, terminalId, destination
+	[CH.browserView]: "entity", // taskId — the browser lives on the task's box
+	[CH.browserInstall]: "entity", // taskId — installs on that same box
+	[CH.agentsInstall]: "entity", // {projectId} — installs the agent CLI on that engine's machine
+	[CH.agentsEffort]: "entity", // {projectId} — read the model on the machine that will launch it
+	[CH.ptySpawnAgent]: "entity", // {taskId}
+	[CH.ptySpawnShell]: "entity", // {taskId}
 	// Loops live on the engine that runs them — that's what makes a loop local
 	// or remote. Create routes by the target project's engine; the rest by the
 	// loop id learned from the merged loopsList.
-	CH.loopsCreate, // {projectId}
-	CH.loopsSetEnabled, // loop id
-	CH.loopsRunNow, // loop id
-	CH.loopsUpdate, // {id}
-	CH.loopsDelete, // loop id
-	CH.loopsState, // loop id — its notes are on the engine that runs it
-	CH.searchSessions, // {projectId} — a box searches the history on its own disk
-	CH.ptyListForTask, // taskId
-	CH.ptyListRestorable, // taskId
+	[CH.loopsCreate]: "entity", // {projectId}
+	[CH.loopsSetEnabled]: "entity", // loop id
+	[CH.loopsRunNow]: "entity", // loop id
+	[CH.loopsUpdate]: "entity", // {id}
+	[CH.loopsDelete]: "entity", // loop id
+	[CH.loopsState]: "entity", // loop id — its notes are on the engine that runs it
+	[CH.searchSessions]: "entity", // {projectId} — a box searches the history on its own disk
+	[CH.ptyListForTask]: "entity", // taskId
+	[CH.ptyListRestorable]: "entity", // taskId
 	// {taskId, terminalId}: routed by TASK, not terminal. The terminal being
 	// restored is dead — it belongs to a previous run of the app, so it was
 	// never learned by `learn()` and would fall back to the local engine,
 	// looking for a box's session in the wrong db.
-	CH.ptyRestoreSession,
-	CH.skillsList, // terminalId — the skills the terminal's agent sees on its own machine
-	CH.ptyWrite, // terminalId
-	CH.ptyResize,
-	CH.ptyKill,
-	CH.ptySnapshot,
-]);
+	[CH.ptyRestoreSession]: "entity",
+	[CH.skillsList]: "entity", // terminalId — the skills the terminal's agent sees on its own machine
+	[CH.ptyWrite]: "entity", // terminalId
+	[CH.ptyResize]: "entity",
+	[CH.ptyKill]: "entity",
+	[CH.ptySnapshot]: "entity",
+
+	// ---- fallback (local-only, box-addressed, handleFor, or client-native) ----
+	[CH.projectsPick]: "fallback",
+	[CH.projectsRegister]: "fallback",
+	[CH.projectsClone]: "fallback",
+	[CH.projectsIssues]: "fallback",
+	[CH.projectsCreateIssue]: "fallback",
+	[CH.projectsRemoteRepos]: "fallback",
+	[CH.windowOpenProject]: "fallback",
+	[CH.peersList]: "fallback",
+	[CH.peersSendFromBox]: "fallback",
+	[CH.loopsTemplates]: "fallback",
+	[CH.skillsLink]: "fallback",
+	[CH.skillsPick]: "fallback",
+	[CH.systemHello]: "fallback",
+	[CH.systemUpdate]: "fallback",
+	[CH.pairingStatus]: "fallback",
+	[CH.pairingInvite]: "fallback",
+	[CH.pairingRedeem]: "fallback",
+	[CH.pairingRevoke]: "fallback",
+	[CH.pairingLock]: "fallback",
+	[CH.linksList]: "fallback",
+	[CH.linksSet]: "fallback",
+	[CH.linksRemove]: "fallback",
+	[CH.linksOffer]: "fallback",
+	[CH.linksWithdraw]: "fallback",
+	[CH.macBrowserSelect]: "fallback",
+	[CH.macBrowserCall]: "fallback",
+	[CH.sharedBrowserSelect]: "fallback",
+	[CH.sharedBrowserGrant]: "fallback",
+	[CH.sharedBrowserCall]: "fallback",
+	[CH.sharedBrowserView]: "fallback",
+	[CH.fsListDir]: "fallback",
+	[CH.utilPickFiles]: "fallback",
+	[CH.utilAttachImages]: "fallback",
+	[CH.utilAttachClipboardImage]: "fallback",
+	[CH.utilDeliverFiles]: "fallback",
+	[CH.utilWriteImageBytes]: "fallback",
+	[CH.utilOpenInEditor]: "fallback",
+	[CH.utilOpenBrowser]: "fallback",
+	[CH.settingsGet]: "fallback",
+	[CH.settingsUpdate]: "fallback",
+	[CH.dotfilesStatus]: "fallback",
+	[CH.dotfilesPrepare]: "fallback",
+	[CH.dotfilesApply]: "fallback",
+	[CH.proxyStatus]: "fallback",
+	[CH.proxyUpdate]: "fallback",
+	[CH.proxyCheck]: "fallback",
+	[CH.credentialsGet]: "fallback",
+	[CH.credentialsUpdate]: "fallback",
+	[CH.githubAccessStatus]: "fallback",
+	[CH.githubAccessConnect]: "fallback",
+	[CH.githubAccessCheck]: "fallback",
+	[CH.editorOpenUrl]: "fallback",
+	[CH.browserViewUrl]: "fallback",
+	[CH.ptyBoxShell]: "fallback",
+};
+
+const ROUTE_BY_METHOD = new Map<string, Route>(Object.entries(ROUTES));
 
 /** Pull the owning-entity id out of a call's args (string arg, or an id-ish field). */
 export function candidateId(args: unknown[]): string | undefined {
@@ -191,7 +266,8 @@ export function createAggregate<B extends AggregateBackend<C>, C = unknown>(
 	const mergeTimeoutMs = opts.mergeTimeoutMs ?? MERGE_TIMEOUT_MS;
 
 	async function handle(method: string, args: unknown[], ctx?: C): Promise<unknown> {
-		if (MERGE.has(method)) {
+		const route = ROUTE_BY_METHOD.get(method);
+		if (route === "merge") {
 			const results = await Promise.all(
 				backends.map(async (b) => {
 					try {
@@ -216,7 +292,7 @@ export function createAggregate<B extends AggregateBackend<C>, C = unknown>(
 		}
 
 		let backend = fallback;
-		if (ENTITY.has(method)) {
+		if (route === "entity") {
 			const id = candidateId(args);
 			backend = (id && reg.get(id)) || fallback;
 		}

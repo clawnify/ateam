@@ -58,6 +58,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			queued_questions TEXT,
 			page TEXT,
 			proposals TEXT,
+			terminal_proposals TEXT,
 			proposal_outcomes TEXT,
 			undelivered TEXT,
 			created_by TEXT NOT NULL DEFAULT 'ateam',
@@ -73,6 +74,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			agent_id TEXT NOT NULL,
 			terminal_id TEXT NOT NULL UNIQUE,
+			label TEXT,
 			agent_session_id TEXT,
 			peer_route_id TEXT,
 			peer_initial_conversation TEXT,
@@ -239,6 +241,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE tasks ADD COLUMN queued_questions TEXT",
 		"ALTER TABLE tasks ADD COLUMN page TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposals TEXT",
+		"ALTER TABLE tasks ADD COLUMN terminal_proposals TEXT",
 		"ALTER TABLE tasks ADD COLUMN proposal_outcomes TEXT",
 		"ALTER TABLE tasks ADD COLUMN undelivered TEXT",
 		// Every row that predates it carries a name someone chose or the six words
@@ -274,9 +277,12 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE agent_sessions ADD COLUMN peer_initial_conversation TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN browser_route TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN label TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",
+		// Null until an app reports the user's zone in system:hello.
+		"ALTER TABLE settings ADD COLUMN user_time_zone TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_remote TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN from_tab_label TEXT",
 		"ALTER TABLE peer_messages ADD COLUMN to_terminal_id TEXT",
