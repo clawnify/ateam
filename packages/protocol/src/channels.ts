@@ -30,6 +30,8 @@ export const CH = {
 	tasksMessage: "tasks:message",
 	tasksAnswerQuestion: "tasks:answerQuestion",
 	tasksClearProposal: "tasks:clearProposal",
+	tasksRunTerminalProposal: "tasks:runTerminalProposal",
+	tasksDismissTerminalProposal: "tasks:dismissTerminalProposal",
 	tasksPage: "tasks:page",
 	tasksPages: "tasks:pages",
 	tasksChangeSteps: "tasks:changeSteps",

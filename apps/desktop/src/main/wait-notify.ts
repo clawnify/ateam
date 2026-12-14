@@ -92,6 +92,28 @@ export function proposalNotice(
 }
 
 /**
+ * A terminal command a task's agent just proposed (propose_terminal), which
+ * holds the card in Needs You until the user runs or dismisses it.
+ */
+export function terminalProposalNotice(
+	task: TaskDTO,
+	shown: ReadonlySet<string>,
+	now: number,
+): WaitNotice | null {
+	const p = task.terminalProposals?.at(-1);
+	if (!p || now - p.proposedAt > FRESH_MS) return null;
+	const key = `${task.id}:tp:${p.id}`;
+	if (shown.has(key)) return null;
+	const head = p.name ? `Proposes a command (${p.name})` : "Proposes a command";
+	const preview = (p.command.split("\n").find((l) => l.trim()) ?? p.command).trim().slice(0, 120);
+	return {
+		key,
+		title: task.name,
+		body: [`${head}: ${preview}`, p.reason].filter(Boolean).join("\n"),
+	};
+}
+
+/**
  * A message from the Lead or the user that did not reach a task's agent
  * (TaskDTO.undelivered), which files the card in Needs You: an answer sent
  * from the board reaches no Lead chat, so this is where the user hears of it.
@@ -137,7 +159,13 @@ function plainLine(line: string): string {
 		.replace(/(\d+)/g, (_, i: string) => code[Number(i)] ?? "");
 }
 
-const NOTICES = [waitNotice, questionNotice, proposalNotice, undeliveredNotice];
+const NOTICES = [
+	waitNotice,
+	questionNotice,
+	proposalNotice,
+	terminalProposalNotice,
+	undeliveredNotice,
+];
 
 /**
  * Whether a banner held since `at` is still worth showing, judged on the task as
@@ -221,6 +249,7 @@ export function createWaitNotifier(
 				waitNotice(task, shown, now) ??
 				questionNotice(task, shown, now) ??
 				proposalNotice(task, shown, now) ??
+				terminalProposalNotice(task, shown, now) ??
 				undeliveredNotice(task, shown, now);
 			if (!notice) return;
 			shown.add(notice.key);

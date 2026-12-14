@@ -33,6 +33,8 @@ function fixtures() {
 		[CH.agentsList]: () => [{ id: "claude" }, { id: "codex" }],
 		[CH.tasksList]: () => [{ id: "tB" }],
 		[CH.ptySpawnShell]: () => ({ terminalId: "termB" }),
+		[CH.tasksRunTerminalProposal]: () => ({ task: { id: "tB" }, terminalId: "termB-prop" }),
+		[CH.tasksDismissTerminalProposal]: () => ({ id: "tB" }),
 		[CH.ptyWrite]: () => undefined,
 		[CH.tasksCreate]: () => ({ id: "tB-new" }),
 		[CH.projectsRemoteUrl]: () => "git@github.com:acme/on-the-box.git",
@@ -74,6 +76,22 @@ test("a spawned terminal is learned, so later pty calls route to its engine", as
 	await agg.handle(CH.ptyWrite, ["termB", "ls\n"]);
 	expect(remote.calls.filter((m) => m === CH.ptyWrite)).toHaveLength(1);
 	expect(local.calls).not.toContain(CH.ptyWrite);
+});
+
+test("tasksRunTerminalProposal routes by taskId and learns the returned terminalId", async () => {
+	const { local, remote, agg } = fixtures();
+	await agg.handle(CH.projectsList, []);
+	await agg.handle(CH.tasksList, ["pB"]);
+	await agg.handle(CH.tasksRunTerminalProposal, [{ taskId: "tB", proposalId: "p1" }]);
+	expect(remote.calls).toContain(CH.tasksRunTerminalProposal);
+	expect(local.calls).not.toContain(CH.tasksRunTerminalProposal);
+	await agg.handle(CH.ptyWrite, ["termB-prop", "ls\n"]);
+	expect(remote.calls.filter((m) => m === CH.ptyWrite)).toHaveLength(1);
+	expect(local.calls).not.toContain(CH.ptyWrite);
+
+	await agg.handle(CH.tasksDismissTerminalProposal, [{ taskId: "tB", proposalId: "p2" }]);
+	expect(remote.calls).toContain(CH.tasksDismissTerminalProposal);
+	expect(local.calls).not.toContain(CH.tasksDismissTerminalProposal);
 });
 
 test("tasksCreate routes by projectId and the new task is owned by that engine", async () => {

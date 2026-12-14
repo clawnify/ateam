@@ -54,6 +54,7 @@ function holdForUser(db: AteamDb, id: string, patch: Partial<NewTask>): Partial<
 		patch.column === undefined &&
 		patch.question === undefined &&
 		patch.proposals === undefined &&
+		patch.terminalProposals === undefined &&
 		patch.agentStatus === undefined
 	)
 		return patch;
@@ -63,6 +64,7 @@ function holdForUser(db: AteamDb, id: string, patch: Partial<NewTask>): Partial<
 			column: tasks.column,
 			question: tasks.question,
 			proposals: tasks.proposals,
+			terminalProposals: tasks.terminalProposals,
 			agentStatus: tasks.agentStatus,
 		})
 		.from(tasks)
@@ -73,9 +75,14 @@ function holdForUser(db: AteamDb, id: string, patch: Partial<NewTask>): Partial<
 	if (column === "needs_attention" || column === "merged") return patch;
 	const question = patch.question === undefined ? now.question : patch.question;
 	const proposals = patch.proposals === undefined ? now.proposals : patch.proposals;
+	const terminalProposals =
+		patch.terminalProposals === undefined ? now.terminalProposals : patch.terminalProposals;
 	const agentStatus = patch.agentStatus === undefined ? now.agentStatus : patch.agentStatus;
 	const waiting =
-		question != null || (proposals?.length ?? 0) > 0 || agentStatus === "awaiting_input";
+		question != null ||
+		(proposals?.length ?? 0) > 0 ||
+		(terminalProposals?.length ?? 0) > 0 ||
+		agentStatus === "awaiting_input";
 	return waiting ? { ...patch, column: "needs_attention" } : patch;
 }
 
@@ -421,6 +428,7 @@ export const repo = {
 			taskId: string;
 			agentId: string;
 			terminalId: string;
+			label?: string | null;
 			cwd: string;
 			pid?: number;
 			/** The harness's own conversation id, when we know it. */
