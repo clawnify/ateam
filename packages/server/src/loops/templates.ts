@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type AteamDb, repo } from "@ateam/db";
-import { effortLabel, isEffort } from "@ateam/protocol";
+import { effortLabel, isAgentModel, isEffort, modelLabel } from "@ateam/protocol";
 import type { LoopCadence, LoopContext, LoopOutcome } from "./types";
 
 /** A configurable parameter a user sets when creating a loop from a template. */
@@ -138,6 +138,7 @@ const agentSession: LoopTemplate = {
 	params: [
 		{ key: "prompt", label: "Prompt", type: "string", default: "" },
 		{ key: "agentId", label: "Agent", type: "string", default: "claude" },
+		{ key: "model", label: "Model", type: "string", default: "" },
 		{ key: "effort", label: "Effort", type: "string", default: "" },
 		{
 			key: "followUp",
@@ -158,6 +159,7 @@ const agentSession: LoopTemplate = {
 		const prompt = str(config.prompt)?.trim();
 		const projectId = str(config.projectId);
 		const agentId = str(config.agentId) ?? "claude";
+		const model = isAgentModel(config.model) ? config.model.trim() : undefined;
 		const effort = isEffort(config.effort) ? config.effort : undefined;
 		// Optional: the agent takes one more turn on this the moment its first
 		// response lands. Empty means the run is a single turn, as before.
@@ -274,15 +276,20 @@ const agentSession: LoopTemplate = {
 		const started = await ctx.spawnAgent({
 			taskId: task.id,
 			agentId,
+			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
 			prompt: `${stateInstructions(task.worktreePath)}\n\n---\n\n${prompt}`,
 			followUp,
 			yolo,
 		});
-		const fallback =
-			effort && effort !== started.effort
-				? ` · Effort: ${effortLabel(started.effort ?? null)}`
-				: "";
+		const notes: string[] = [];
+		if (model && model !== started.model) {
+			notes.push(`Model: ${modelLabel(started.model ?? null)}`);
+		}
+		if (effort && effort !== started.effort) {
+			notes.push(`Effort: ${effortLabel(started.effort ?? null)}`);
+		}
+		const fallback = notes.length > 0 ? ` · ${notes.join(" · ")}` : "";
 		return { summary: `run ${runNumber} started (${task.name})${fallback}` };
 	},
 };

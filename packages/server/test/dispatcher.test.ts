@@ -6,7 +6,13 @@ import { join } from "node:path";
 import type { BinaryPresence } from "@ateam/agents";
 import { type AteamDb, repo } from "@ateam/db";
 import { gitFor } from "@ateam/git-core";
-import { CH, TASK_REMOVING_ERROR, type TaskDTO, taskGlyphs } from "@ateam/protocol";
+import {
+	CH,
+	createAggregate,
+	TASK_REMOVING_ERROR,
+	type TaskDTO,
+	taskGlyphs,
+} from "@ateam/protocol";
 // Reuse the db package's in-memory bun:sqlite test db (better-sqlite3 can't load
 // under Bun). Cross-package test helper — the DRY source of a test AteamDb.
 import { createTestDb } from "../../db/test/helpers/test-db";
@@ -69,6 +75,19 @@ function makeEngine(db: AteamDb, agentPresence: BinaryPresence = "present") {
 }
 
 describe("createDispatcher", () => {
+	it("keeps the time zone an app says hello with, and ignores one it can't read", async () => {
+		const db = createTestDb();
+		const d = createDispatcher(makeEngine(db).engine);
+		expect(repo.getSettings(db).userTimeZone).toBeNull();
+		await d.handle(CH.systemHello, [{ timeZone: "Europe/Amsterdam" }]);
+		expect(repo.getSettings(db).userTimeZone).toBe("Europe/Amsterdam");
+		// A hello without one (a ping, an older app, another box) leaves it be.
+		await d.handle(CH.systemHello, []);
+		await d.handle(CH.systemHello, [{ timeZone: "Mars/Olympus" }]);
+		await d.handle(CH.systemHello, [{ timeZone: 42 }]);
+		expect(repo.getSettings(db).userTimeZone).toBe("Europe/Amsterdam");
+	});
+
 	it("exposes engine methods but not the client-native ones", () => {
 		const { engine } = makeEngine(createTestDb());
 		const d = createDispatcher(engine);
@@ -348,6 +367,57 @@ describe("createDispatcher", () => {
 		};
 		expect(cleared.waitingUntil).toBeNull();
 		expect(taskUpdated).toEqual([task.id, task.id]);
+	});
+
+	// End-to-end against two real dispatchers: a box task's wait must reach the
+	// box's engine instead of falling back to the Mac's ("Task not found").
+	it("tasks:setWaiting routes through createAggregate to the box that owns the task", async () => {
+		const localDb = createTestDb();
+		const boxDb = createTestDb();
+		const localDisp = createDispatcher(makeEngine(localDb).engine);
+		const box = makeEngine(boxDb);
+		const boxDisp = createDispatcher(box.engine);
+		const project = repo.upsertProject(boxDb, {
+			repoPath: "/home/ateam/elevenlabs",
+			name: "ElevenLabs",
+			defaultBranch: "main",
+		});
+		if (!project) throw new Error("expected project");
+		const task = repo.createTask(boxDb, {
+			projectId: project.id,
+			name: "elevenlabs task",
+			slug: "elevenlabs-task",
+			branch: "elevenlabs-task",
+			baseBranch: "main",
+			worktreePath: "/home/ateam/elevenlabs/.ateam/worktrees/elevenlabs-task",
+		});
+		const localBackend = {
+			kind: "local" as const,
+			handle: (m: string, a: unknown[]) => localDisp.handle(m, a),
+		};
+		const boxBackend = {
+			kind: "remote" as const,
+			handle: (m: string, a: unknown[]) => boxDisp.handle(m, a),
+		};
+		const agg = createAggregate([localBackend, boxBackend], localBackend);
+		await agg.handle(CH.projectsList, []);
+		await agg.handle(CH.tasksList, [project.id]);
+
+		const until = Date.now() + 3_600_000;
+		const parked = (await agg.handle(CH.tasksSetWaiting, [
+			task.id,
+			{ reason: "ElevenLabs reply", until },
+		])) as { waitingReason: string | null; waitingUntil: number | null };
+		expect(parked).toMatchObject({ waitingReason: "ElevenLabs reply", waitingUntil: until });
+		expect(repo.getTask(boxDb, task.id)?.waitingReason).toBe("ElevenLabs reply");
+		expect(box.taskUpdated).toEqual([task.id]);
+
+		const cleared = (await agg.handle(CH.tasksSetWaiting, [task.id, null])) as {
+			waitingUntil: number | null;
+		};
+		expect(cleared.waitingUntil).toBeNull();
+		expect(repo.getTask(boxDb, task.id)?.waitingUntil).toBeNull();
+		expect(box.taskUpdated).toEqual([task.id, task.id]);
 	});
 
 	// --- tabs a restart took away ---------------------------------------------

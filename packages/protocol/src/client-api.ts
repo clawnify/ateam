@@ -22,6 +22,7 @@ import type {
 	CredentialsResult,
 	DiffResultDTO,
 	DirListingDTO,
+	FileDelivery,
 	GithubAccessDTO,
 	GithubIssueDTO,
 	GithubIssuesDTO,
@@ -71,9 +72,15 @@ import type { RpcClient } from "./rpc";
  * `info.protocolVersion` against `PROTOCOL_VERSION` to gate a version-skewed
  * remote. It's a low-level connect primitive, deliberately not on AteamApi.
  */
-export function serverHandshake(rpc: RpcClient, token?: string): Promise<SystemInfo> {
-	// The device token for a locked box (v29); an open box ignores it.
-	return rpc.call(CH.systemHello, token ? [{ token }] : []) as Promise<SystemInfo>;
+export function serverHandshake(
+	rpc: RpcClient,
+	token?: string,
+	timeZone?: string,
+): Promise<SystemInfo> {
+	// The device token for a locked box (v29); an open box ignores it. The user's
+	// time zone (v44), from their own app only: the engine reads reminders in it.
+	const hello = { ...(token && { token }), ...(timeZone && { timeZone }) };
+	return rpc.call(CH.systemHello, token || timeZone ? [hello] : []) as Promise<SystemInfo>;
 }
 
 /** A box's lock (v29), for a client on its own wire. */
@@ -148,7 +155,8 @@ export function leadClient(rpc: RpcClient): LeadClient {
 		answer: async (input) => void (await call(LEAD_CH.answer, input)),
 		permission: async (id, answer) => void (await call(LEAD_CH.permission, id, answer)),
 		setAuto: async (on) => void (await call(LEAD_CH.setAuto, on)),
-		callActive: async (on) => void (await call(LEAD_CH.callActive, on)),
+		callActive: async (on, lease) =>
+			void (await call(LEAD_CH.callActive, on, ...(lease ? [lease] : []))),
 		callStart: (sdp, input) =>
 			call(LEAD_CH.callStart, sdp, input) as Promise<{ sdp: string; sessionId: string }>,
 		callJudge: (pieces, context, opts) =>
@@ -173,6 +181,7 @@ export interface NativeClientApi {
 	pickFiles(): Promise<string[]>;
 	attachImages(terminalId: string, paths: string[] | null): Promise<AttachDelivery>;
 	attachClipboardImage(terminalId: string): Promise<AttachDelivery>;
+	deliverFiles(terminalId: string, paths: string[]): Promise<FileDelivery>;
 	// Multi-window is a host-OS concern (an engine can't open the client's windows),
 	// so the window surface is client-native too. A single-window client stubs these.
 	openProject(projectId: string): Promise<void>;
@@ -324,6 +333,7 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			pickFiles: native.pickFiles,
 			attachImages: native.attachImages,
 			attachClipboardImage: native.attachClipboardImage,
+			deliverFiles: native.deliverFiles,
 			writeImageBytes: (base64, ext) => call<string>(CH.utilWriteImageBytes, [base64, ext]),
 		},
 	};

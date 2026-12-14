@@ -3,6 +3,7 @@
 // bars let content pass under them. Opaque behind the status bar so the clock
 // stays legible, thinning across the bar and to nothing FADE points below it.
 // Drawn only behind a list: the glass pill picks up a faint texture from it.
+import { useId } from "react";
 import { StyleSheet, View } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { C } from "./theme";
@@ -36,24 +37,35 @@ export function TopFade({ height }: { height: number }) {
 	);
 }
 
-/** Mirror of TopFade behind the floating bottom dock: transparent above the dock,
- *  softening scrolled rows as they pass under the glass pills and opaque behind
- *  the home indicator. */
-export function BottomFade({ height }: { height: number }) {
-	const total = height + FADE;
-	const safeOffset = Math.max(FADE / total, (total - BOTTOM_SAFE) / total);
+/** Mirror of TopFade behind a floating bottom bar: transparent above the bar,
+ *  softening content as it meets the glass and opaque behind the home indicator. */
+export function BottomFade({
+	height,
+	color = C.bg,
+	fadeHeight = FADE,
+	edgeOpacity = 0.75,
+}: {
+	height: number;
+	color?: string;
+	fadeHeight?: number;
+	edgeOpacity?: number;
+}) {
+	const gradId = `bottomFade-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+	const total = Math.max(1, height + fadeHeight);
+	const edgeOffset = Math.min(1, fadeHeight / total);
+	const safeOffset = Math.max(edgeOffset, Math.min(1, (total - BOTTOM_SAFE) / total));
 	return (
 		<View pointerEvents="none" style={[styles.bottomWrap, { height: total }]}>
 			<Svg width="100%" height={total}>
 				<Defs>
-					<LinearGradient id="bottomFade" x1="0" y1="0" x2="0" y2="1">
-						<Stop offset={0} stopColor={C.bg} stopOpacity={0} />
-						<Stop offset={FADE / total} stopColor={C.bg} stopOpacity={0.75} />
-						<Stop offset={safeOffset} stopColor={C.bg} stopOpacity={1} />
-						<Stop offset={1} stopColor={C.bg} stopOpacity={1} />
+					<LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+						<Stop offset={0} stopColor={color} stopOpacity={0} />
+						<Stop offset={edgeOffset} stopColor={color} stopOpacity={edgeOpacity} />
+						<Stop offset={safeOffset} stopColor={color} stopOpacity={1} />
+						<Stop offset={1} stopColor={color} stopOpacity={1} />
 					</LinearGradient>
 				</Defs>
-				<Rect width="100%" height={total} fill="url(#bottomFade)" />
+				<Rect width="100%" height={total} fill={`url(#${gradId})`} />
 			</Svg>
 		</View>
 	);

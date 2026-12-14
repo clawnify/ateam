@@ -485,6 +485,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     @objc open override func paste (_ sender: Any?) {
         disableSelectionPanGesture()
         if let start = UIPasteboard.general.string {
+            // ATEAM PATCH (re-apply on SwiftTerm bump): native paste bypasses UITextInput,
+            // so clear textInputStorage to keep autocorrect aligned with the PTY cursor.
+            resetInputBuffer()
             if terminal.bracketedPasteMode {
                 send(data: EscapeSequences.bracketedPasteStart[0...])
             }
@@ -1976,7 +1979,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return true
     }
 
-    private func sendKittyTextInput(_ text: String, applyModifiers: Bool) {
+    // ATEAM PATCH (re-apply on SwiftTerm bump): internal so iOSTextInput.replace can
+    // route autocorrect tail writes through Kitty encoding when enabled.
+    func sendKittyTextInput(_ text: String, applyModifiers: Bool) {
         let flags = terminal.keyboardEnhancementFlags
         let controlActive = applyModifiers && (terminalAccessory?.controlModifier ?? controlModifier ?? false)
         let metaActive = applyModifiers && metaModifier
@@ -2036,7 +2041,42 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         _ = sendKittyEvent(event)
     }
 
-    private func sendBackspaceKey() {
+    // ATEAM PATCH (re-apply on SwiftTerm bump): send autocorrect replacement tail with
+    // proper Unicode key codes when Kitty report-all-keys is active without report-text.
+    func sendReplacementText(_ text: String) {
+        let flags = terminal.keyboardEnhancementFlags
+        if flags.isEmpty {
+            if text == "\n" {
+                resetInputBuffer()
+                send(data: returnByteSequence[0...])
+            } else {
+                send(txt: text)
+            }
+            return
+        }
+        if flags.contains(.reportText) {
+            sendKittyTextInput(text, applyModifiers: false)
+            return
+        }
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" {
+                sendKittyTextInput("\n", applyModifiers: false)
+                continue
+            }
+            let event = KittyKeyEvent(key: .unicode(scalar.value),
+                                      modifiers: [],
+                                      eventType: .press,
+                                      text: String(scalar),
+                                      shiftedKey: nil,
+                                      baseLayoutKey: nil,
+                                      composing: false)
+            _ = sendKittyEvent(event)
+        }
+    }
+
+    // ATEAM PATCH (re-apply on SwiftTerm bump): internal so iOSTextInput.replace uses
+    // Kitty-aware backspace encoding instead of raw 0x7f.
+    func sendBackspaceKey() {
         if terminal.keyboardEnhancementFlags.isEmpty {
             send([backspaceSendsControlH ? 8 : 0x7f])
             return
@@ -2279,6 +2319,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                                                    baseLayoutKey: nil,
                                                    composing: kittyIsComposing)
                     if sendKittyEvent(pressEvent) {
+                        if !isModifierKey { resetInputBuffer() }
                         didHandleEvent = true
                         keyRepeat?.invalidate()
                         if !isModifierKey {
@@ -2302,6 +2343,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 if key.modifierFlags.contains(.control) || (optionAsMetaKey && key.modifierFlags.contains(.alternate)) {
                     if let kittyEvent = kittyTextEvent(from: key, eventType: .press),
                        sendKittyEvent(kittyEvent) {
+                        resetInputBuffer()
                         didHandleEvent = true
                         let modifiers = kittyEvent.modifiers
                         keyRepeat?.invalidate()
@@ -2454,6 +2496,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 }
             }
             if let sendableData = data {
+                resetInputBuffer()
                 didHandleEvent = true
                 keyRepeat?.invalidate()
                 keyRepeat = Timer (fire: Date(timeInterval: 0.4, since: Date()),

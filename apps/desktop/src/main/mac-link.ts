@@ -80,6 +80,11 @@ export function startMacLink(
 	log: (line: string) => void = () => {},
 	browser?: MacBrowser,
 	mainChat?: (alias: string, id: unknown, request: unknown) => Promise<unknown>,
+	mainChatEvents?: (
+		alias: string,
+		id: unknown,
+		emit: (event: unknown) => void,
+	) => Promise<(() => void) | null>,
 ): MacLink {
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
@@ -131,6 +136,14 @@ export function startMacLink(
 				(async (id, _key, request) => {
 					if (!on() || host.boxLink(alias) !== link) throw new Error("This Mac link ended.");
 					return mainChat(alias, id, request);
+				}),
+			peerChatEvents:
+				mainChatEvents &&
+				(async (id, _key, emit) => {
+					if (!on() || host.boxLink(alias) !== link) return null;
+					return mainChatEvents(alias, id, (event) => {
+						if (on() && host.boxLink(alias) === link) emit(event);
+					});
 				}),
 			link: {
 				name: alias,

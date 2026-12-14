@@ -86,6 +86,21 @@ class ExpoSwifttermView: ExpoView {
     terminal.font = UIFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
   }
 
+  func setAutoCorrect(_ enabled: Bool) {
+    let target: UITextAutocorrectionType = enabled ? .yes : .no
+    let spell: UITextSpellCheckingType = enabled ? .yes : .no
+    guard terminal.autocorrectionType != target || terminal.spellCheckingType != spell else { return }
+    terminal.autocorrectionType = target
+    terminal.spellCheckingType = spell
+    if keyboardShown {
+      terminal.reloadInputViews()
+    }
+  }
+
+  func resetInputBuffer() {
+    terminal.resetInputBuffer()
+  }
+
   var cols: Int { terminal.getTerminal().cols }
   var rows: Int { terminal.getTerminal().rows }
 }

@@ -30,6 +30,8 @@ import {
 	createRpcClient,
 	isLeadPair,
 	isLeadRole,
+	LEAD_CH,
+	LEAD_CHAT_RELAY_RPC,
 	LEAD_ROLE,
 	type LeadPair,
 	type LeadRole,
@@ -83,7 +85,7 @@ interface StoredLink {
 interface LinksFile {
 	heldFallback?: true;
 	relayKey?: string;
-	mainGrant?: { pairId: string; key: string };
+	mainGrant?: { pairId: string; key: string; allowControl?: true };
 	macBrowserDevice?: string;
 	leadPair?: LeadPair;
 	version: 1;
@@ -99,6 +101,11 @@ interface Live {
 	stored: StoredLink;
 	supportsLeadRole?: true;
 	supportsMainChat?: true;
+	supportsMainChatControl?: true;
+	/** Confirmed by a live LEAD_ROLE.authority / changed reply on the current rpc. */
+	authorityConfirmed?: boolean;
+	/** Fresh per connection to this peer, so clients resync after an upstream reconnect. */
+	connectedId?: string;
 	rpc: RpcClient | null;
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
@@ -153,6 +160,8 @@ export class BoxLinks implements PeerRelay {
 	private offlineMain: string | null = null;
 	private relayKey?: string;
 	private mainGrant?: LinksFile["mainGrant"];
+	/** Increments whenever an authority link confirms after (re)connecting. */
+	private authEpoch = 0;
 	// Role readers share a lightweight version check. A new link or pair never
 	// inherits a previous connection’s confirmation.
 	private historyProbe?: {
@@ -160,10 +169,15 @@ export class BoxLinks implements PeerRelay {
 		pair: LeadPair;
 		at: number;
 		version: string | null;
+		control: boolean;
+		epoch: number;
 		pending?: Promise<void>;
 	};
 	private mainProbe?: ReturnType<typeof setInterval>;
 	private readonly authorityListeners = new Set<(pair: LeadPair | null) => void>();
+	private readonly mainChatEventListeners = new Set<
+		(payload: { id: string; event: unknown }) => void
+	>();
 	private readonly lives = new Map<string, Live>();
 	/** The links over a connection the other machine opened, by name (attach). */
 	private readonly attached = new Map<string, Live>();
@@ -239,21 +253,36 @@ export class BoxLinks implements PeerRelay {
 		if (!pair.shareHistory || !rpc || !main.supportsMainChat || (!pair.mac && !this.relayKey))
 			return this.authority();
 		if (this.historyProbe?.rpc !== rpc || this.historyProbe.pair !== pair)
-			this.historyProbe = { rpc, pair, at: 0, version: null };
+			this.historyProbe = { rpc, pair, at: 0, version: null, control: false, epoch: 0 };
 		const probe = this.historyProbe;
 		if (!probe.pending && Date.now() - probe.at >= 1000) {
 			probe.at = Date.now();
+			const checkControl = main.supportsMainChatControl === true;
 			probe.pending = withTimeout(
-				rpc.call(LEAD_ROLE.peerChat, [pair.id, this.relayKey, { op: "version" }]),
+				rpc.call(LEAD_ROLE.peerChat, [
+					pair.id,
+					this.relayKey,
+					{ op: checkControl ? "probe" : "version" },
+				]),
 				this.callTimeoutMs,
 				"main history",
 			)
 				.then(
 					(value) => {
-						probe.version = typeof value === "string" ? value : null;
+						if (checkControl && value && typeof value === "object") {
+							const v = value as { version?: unknown; control?: unknown; epoch?: unknown };
+							probe.version = typeof v.version === "string" ? v.version : null;
+							probe.control = v.control === true;
+							probe.epoch = typeof v.epoch === "number" && Number.isFinite(v.epoch) ? v.epoch : 0;
+						} else {
+							probe.version = typeof value === "string" ? value : null;
+							probe.control = false;
+							probe.epoch = 0;
+						}
 					},
 					() => {
 						probe.version = null;
+						probe.control = false;
 					},
 				)
 				.finally(() => {
@@ -262,11 +291,26 @@ export class BoxLinks implements PeerRelay {
 		}
 		// An unavailable history service must never make a healthy authority
 		// look disconnected. The shared probe can finish after this reply.
-		if (probe.pending && !probe.version)
+		if (probe.pending && (!probe.version || (pair.allowControl === true && !probe.control)))
 			await withTimeout(probe.pending, 150, "main history").catch(() => {});
 		const role = this.authority();
+		const canControl =
+			role?.active === "main" &&
+			pair.allowControl === true &&
+			main.supportsMainChatControl === true &&
+			probe.control === true;
 		return role && this.pair === pair && main.rpc === rpc && probe.version
-			? { ...role, relay: true, historyVersion: probe.version }
+			? {
+					...role,
+					relay: true,
+					...(canControl && {
+						relayControl: true as const,
+						...(main.connectedId && {
+							relaySession: probe.epoch ? `${main.connectedId}:${probe.epoch}` : main.connectedId,
+						}),
+					}),
+					historyVersion: probe.version,
+				}
 			: role;
 	}
 
@@ -327,6 +371,14 @@ export class BoxLinks implements PeerRelay {
 			throw error;
 		}
 		this.monitorMain();
+		if (old && (!pair || pair.id !== old.id) && this.mainChatEventListeners.size > 0) {
+			const prevMain = this.primaryLink(old);
+			if (prevMain?.rpc && prevMain.supportsMainChatControl) {
+				void prevMain.rpc
+					.call(LEAD_ROLE.peerChat, [old.id, oldKey, { op: "unsubscribe" }])
+					.catch(() => {});
+			}
+		}
 		for (const cb of this.authorityListeners) cb(pair);
 		return this.authority();
 	}
@@ -374,21 +426,76 @@ export class BoxLinks implements PeerRelay {
 		}
 	}
 
+	authorityEpoch(): number {
+		return this.authEpoch;
+	}
+
+	/** Synchronous check for an already-authorized box-hosted main event stream.
+	 *  Checks both the local grant AND that the fallback link still reports the
+	 *  matching pair with sharing/control enabled (so removing the pair stops
+	 *  streaming immediately even if grantRelay(null) was skipped). */
+	matchesMainChatGrant(id: unknown, key: unknown, control = false): boolean {
+		const grant = this.mainGrant;
+		return (
+			!!grant &&
+			grant.pairId === id &&
+			grant.key === key &&
+			(!control || grant.allowControl === true)
+		);
+	}
+
+	hasMainChatGrant(id: unknown, key: unknown, control = false): boolean {
+		if (!this.matchesMainChatGrant(id, key, control)) return false;
+		const sources = [...this.lives.values()].filter((l) => isLeadPair(l.stored.leadPair));
+		if (sources.length !== 1) return false;
+		const source = sources[0];
+		if (!source?.rpc || source.authorityConfirmed !== true) return false;
+		const pair = source.stored.leadPair;
+		if (!pair) return false;
+		return (
+			pair.id === id &&
+			pair.shareHistory === true &&
+			(!control || pair.allowControl === true) &&
+			!pair.mac &&
+			this.self === pair.main
+		);
+	}
+
+	/** Evaluate read, control, and active-main access in a single authority round trip. */
+	async mainChatAccess(
+		id: unknown,
+		key: unknown,
+	): Promise<{ read: boolean; control: boolean; active: boolean }> {
+		const grant = this.mainGrant;
+		if (!this.matchesMainChatGrant(id, key, false))
+			return { read: false, control: false, active: false };
+		const role = await this.leadStatus();
+		if (
+			!role ||
+			grant !== this.mainGrant ||
+			role.pair.id !== id ||
+			role.pair.shareHistory !== true ||
+			!role.active ||
+			role.offline ||
+			role.pair.mac ||
+			role.self !== role.pair.main
+		)
+			return { read: false, control: false, active: false };
+		const control = grant?.allowControl === true && role.pair.allowControl === true;
+		return { read: true, control, active: role.active === "main" };
+	}
+
 	/** A box-hosted main accepts only the grant its owner's desktop installed.
 	 * Role reports (visible to every linked box) never contain this key. */
-	async acceptsMainChat(id: unknown, key: unknown): Promise<boolean> {
-		const grant = this.mainGrant;
-		if (!grant || grant.pairId !== id || grant.key !== key) return false;
-		const role = await this.leadStatus();
-		return (
-			grant === this.mainGrant &&
-			role?.pair.id === id &&
-			role.pair.shareHistory === true &&
-			!!role.active &&
-			!role.offline &&
-			!role.pair.mac &&
-			role.self === role.pair.main
-		);
+	async acceptsMainChat(
+		id: unknown,
+		key: unknown,
+		control = false,
+		requireActive = false,
+	): Promise<boolean> {
+		if (!this.matchesMainChatGrant(id, key, control)) return false;
+		const access = await this.mainChatAccess(id, key);
+		return access.read && (!control || access.control) && (!requireActive || access.active);
 	}
 
 	private async controlLead(id: unknown, target: unknown) {
@@ -430,6 +537,97 @@ export class BoxLinks implements PeerRelay {
 		return this.pair;
 	}
 
+	private forwardMainChatEvent(rpc: RpcClient, payload: unknown): void {
+		const pair = this.pair;
+		const p = payload as { id?: unknown; event?: unknown } | null;
+		if (
+			!pair ||
+			!pair.shareHistory ||
+			!pair.allowControl ||
+			!p ||
+			p.id !== pair.id ||
+			p.event === undefined
+		)
+			return;
+		const main = this.primaryLink(pair);
+		if (!main || main.rpc !== rpc || !main.supportsMainChat || !main.supportsMainChatControl)
+			return;
+		const out = { id: pair.id, event: p.event };
+		for (const cb of this.mainChatEventListeners) cb(out);
+	}
+
+	private async handleMainChat(id: unknown, arg: unknown, callerId?: string): Promise<unknown> {
+		const pair = this.requirePair(id);
+		const req = arg as { op?: unknown; method?: unknown; args?: unknown } | null;
+		const op = req?.op;
+		if (op === "rpc") {
+			if (!pair.allowControl) throw new Error("Main history is read-only.");
+			const isCallRelease =
+				req?.method === LEAD_CH.callActive && Array.isArray(req.args) && req.args[0] === false;
+			if (!isCallRelease && this.authority()?.active !== "main")
+				throw new Error(
+					`The Lead is now on ${pair.fallback}. Return control to ${pair.main} to send.`,
+				);
+			if (
+				typeof req?.method !== "string" ||
+				!(LEAD_CHAT_RELAY_RPC as readonly string[]).includes(req.method)
+			)
+				throw new Error("Unknown Lead method.");
+		} else if (op !== "snapshot" && op !== "older") {
+			throw new Error("Main history is read-only.");
+		}
+		const main = this.primaryLink(pair);
+		if (
+			!pair.shareHistory ||
+			!main?.rpc ||
+			!main.supportsMainChat ||
+			(op === "rpc" && !main.supportsMainChatControl) ||
+			(!pair.mac && !this.relayKey)
+		)
+			throw new Error("The main chat is unavailable. Reopen the active Lead.");
+		if (op === "rpc") {
+			// Slow chat actions (like opening an OpenAI voice session) must not mark
+			// the main link silent or trigger failover: the health probe decides that.
+			const timeoutMs = req?.method === LEAD_CH.callStart ? 25_000 : 15_000;
+			const payload =
+				callerId && req && typeof req === "object" ? { ...req, caller: callerId } : arg;
+			return withTimeout(
+				main.rpc.call(LEAD_ROLE.peerChat, [id, this.relayKey, payload]),
+				timeoutMs,
+				"the main chat",
+			);
+		}
+		return this.ask(main, LEAD_ROLE.peerChat, [id, this.relayKey, arg], "the main chat");
+	}
+
+	/** Scoped extension for LEAD_ROLE.mainChat so live mainChatEvent frames only go
+	 *  to authenticated user clients that actually opened the relayed main chat. */
+	mainChatExtension(): RpcExtension {
+		return {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async (method, [id, arg], callerId) => {
+				if (method === LEAD_ROLE.mainChat) return await this.handleMainChat(id, arg, callerId);
+				throw new Error("Unknown Lead method.");
+			},
+			subscribe: (send) => {
+				const cb = (payload: { id: string; event: unknown }) =>
+					send(LEAD_ROLE.mainChatEvent, payload);
+				this.mainChatEventListeners.add(cb);
+				return () => {
+					this.mainChatEventListeners.delete(cb);
+					if (this.mainChatEventListeners.size === 0 && this.pair) {
+						const main = this.primaryLink(this.pair);
+						if (main?.rpc && main.supportsMainChatControl) {
+							void main.rpc
+								.call(LEAD_ROLE.peerChat, [this.pair.id, this.relayKey, { op: "unsubscribe" }])
+								.catch(() => {});
+						}
+					}
+				};
+			},
+		};
+	}
+
 	leadExtension(): RpcExtension {
 		return {
 			methods: [
@@ -437,11 +635,10 @@ export class BoxLinks implements PeerRelay {
 				LEAD_ROLE.status,
 				LEAD_ROLE.configure,
 				LEAD_ROLE.control,
-				LEAD_ROLE.mainChat,
 				LEAD_ROLE.relayKey,
 				LEAD_ROLE.grantRelay,
 			],
-			handle: async (method, [id, arg]) => {
+			handle: async (method, [id, arg, extra]) => {
 				switch (method) {
 					case LEAD_ROLE.authority:
 						return this.authority();
@@ -454,12 +651,16 @@ export class BoxLinks implements PeerRelay {
 					case LEAD_ROLE.grantRelay: {
 						if (
 							typeof id !== "string" ||
-							(arg !== null && (typeof arg !== "string" || arg.length !== 36))
+							(arg !== null && (typeof arg !== "string" || arg.length !== 36)) ||
+							(extra !== undefined && typeof extra !== "boolean")
 						)
 							throw new Error("Invalid main chat grant.");
 						if (arg === null && this.mainGrant?.pairId !== id) return;
 						const old = this.mainGrant;
-						this.mainGrant = arg === null ? undefined : { pairId: id, key: arg };
+						this.mainGrant =
+							arg === null
+								? undefined
+								: { pairId: id, key: arg, ...(extra === true && { allowControl: true as const }) };
 						try {
 							this.write();
 						} catch (e) {
@@ -480,20 +681,6 @@ export class BoxLinks implements PeerRelay {
 							}
 						}
 						return this.relayKey;
-					case LEAD_ROLE.mainChat: {
-						const pair = this.requirePair(id);
-						const op = (arg as { op?: unknown } | null)?.op;
-						if (op !== "snapshot" && op !== "older") throw new Error("Main history is read-only.");
-						const main = this.primaryLink(pair);
-						if (
-							!pair.shareHistory ||
-							!main?.rpc ||
-							!main.supportsMainChat ||
-							(!pair.mac && !this.relayKey)
-						)
-							throw new Error("The main chat is unavailable. Reopen the active Lead.");
-						return this.ask(main, LEAD_ROLE.peerChat, [id, this.relayKey, arg], "the main chat");
-					}
 					default:
 						throw new Error("Unknown Lead method.");
 				}
@@ -510,9 +697,14 @@ export class BoxLinks implements PeerRelay {
 		const remember = (pair: unknown) => {
 			if (l.rpc !== rpc || l.stopped) return;
 			if (pair !== null && (!isLeadPair(pair) || pair.fallback !== l.stored.name)) return;
+			if (!l.authorityConfirmed) {
+				l.authorityConfirmed = true;
+				this.authEpoch++;
+			}
 			if (
 				l.stored.leadPair?.id === pair?.id &&
-				l.stored.leadPair?.shareHistory === pair?.shareHistory
+				l.stored.leadPair?.shareHistory === pair?.shareHistory &&
+				l.stored.leadPair?.allowControl === pair?.allowControl
 			)
 				return;
 			if (pair) l.stored.leadPair = pair;
@@ -763,6 +955,7 @@ export class BoxLinks implements PeerRelay {
 		rpc: RpcClient,
 		away: string,
 		mainChat = false,
+		mainChatControl = false,
 	): (withdraw?: boolean) => void {
 		let l = this.attached.get(name);
 		const fresh = !l;
@@ -773,7 +966,9 @@ export class BoxLinks implements PeerRelay {
 		}
 		const held = l;
 		held.rpc = rpc;
+		held.connectedId = randomUUID();
 		held.supportsMainChat = mainChat ? true : undefined;
+		held.supportsMainChatControl = mainChat && mainChatControl ? true : undefined;
 		held.quiet = null;
 		held.away = away;
 		held.state = "connected";
@@ -781,6 +976,9 @@ export class BoxLinks implements PeerRelay {
 		const off = rpc.on("taskUpdated", (task) => {
 			for (const cb of this.taskListeners) cb(task as TaskDTO, held.backend);
 		});
+		const offChat = rpc.on(LEAD_ROLE.mainChatEvent, (payload) =>
+			this.forwardMainChatEvent(rpc, payload),
+		);
 		// Its connection may go quiet without ending (a closed lid): ask it now and then.
 		if (held.timer) clearInterval(held.timer);
 		held.timer = setInterval(() => void this.check(held), this.probeMs);
@@ -789,6 +987,7 @@ export class BoxLinks implements PeerRelay {
 		this.log(`[ateam] linked to ${name}, over a connection already open`);
 		return (withdraw = false) => {
 			off();
+			offChat();
 			// Only the connection this link is on now: an earlier one ending late is old news.
 			if (held.rpc !== rpc && held.quiet !== rpc) return;
 			if (withdraw) {
@@ -1026,6 +1225,7 @@ export class BoxLinks implements PeerRelay {
 	private silent(l: Live, rpc: RpcClient): void {
 		if (l.rpc !== rpc) return;
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		if (this.attached.get(l.stored.name) === l) {
 			l.quiet = rpc;
 			l.state = "unreachable";
@@ -1054,6 +1254,7 @@ export class BoxLinks implements PeerRelay {
 		if (l.quiet !== rpc) return;
 		l.quiet = null;
 		l.rpc = rpc;
+		l.connectedId = randomUUID();
 		l.state = "connected";
 		l.reason = undefined;
 		this.log(`[ateam] ${l.stored.name} answers again`);
@@ -1131,12 +1332,15 @@ export class BoxLinks implements PeerRelay {
 			if (l.close !== conn.close || l.stopped) return;
 			if (!code) this.restrictBrowser(l, hello.browserAccess);
 			l.rpc = rpc;
+			l.connectedId = randomUUID();
 			l.state = "connected";
 			l.reason = undefined;
 			l.attempt = 0;
 			up = true;
 			l.supportsLeadRole = hello.supportsLeadRole;
 			l.supportsMainChat = hello.supportsMainChat;
+			l.supportsMainChatControl =
+				hello.supportsMainChat && hello.supportsMainChatControl ? true : undefined;
 			if (l.supportsLeadRole === true)
 				await this.watchAuthority(l, rpc).catch((e) =>
 					this.log(`[ateam] Lead role on ${l.stored.name}: ${message(e)}`),
@@ -1144,6 +1348,7 @@ export class BoxLinks implements PeerRelay {
 			rpc.on("taskUpdated", (task) => {
 				for (const cb of this.taskListeners) cb(task as TaskDTO, l.backend);
 			});
+			rpc.on(LEAD_ROLE.mainChatEvent, (payload) => this.forwardMainChatEvent(rpc, payload));
 			this.log(`[ateam] linked to ${l.stored.name}`);
 		} catch (e) {
 			conn.close();
@@ -1155,6 +1360,7 @@ export class BoxLinks implements PeerRelay {
 	/** Not connected, and why; try again later unless it was dropped. */
 	private down(l: Live, state: "unreachable" | "refused", reason: string): void {
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		l.state = state;
 		l.reason = reason;
 		if (l.stopped) return;
@@ -1171,6 +1377,7 @@ export class BoxLinks implements PeerRelay {
 		l.close?.();
 		l.close = null;
 		l.rpc = null;
+		l.authorityConfirmed = false;
 		l.quiet = null;
 	}
 
@@ -1192,7 +1399,13 @@ export class BoxLinks implements PeerRelay {
 				...(raw.heldFallback === true && { heldFallback: true }),
 				...(typeof raw.relayKey === "string" && { relayKey: raw.relayKey }),
 				...(typeof raw.mainGrant?.pairId === "string" &&
-					typeof raw.mainGrant.key === "string" && { mainGrant: raw.mainGrant }),
+					typeof raw.mainGrant.key === "string" && {
+						mainGrant: {
+							pairId: raw.mainGrant.pairId,
+							key: raw.mainGrant.key,
+							...(raw.mainGrant.allowControl === true && { allowControl: true as const }),
+						},
+					}),
 				version: 1,
 				self: typeof raw.self === "string" ? raw.self : null,
 				links,
@@ -1281,6 +1494,7 @@ export function offerExtension(
 				rpc,
 				OFFER_AWAY,
 				(!!desktop || trusted) && info?.supportsMainChat === true,
+				(!!desktop || trusted) && info?.supportsMainChatControl === true,
 			);
 			name = want;
 			if (desktop && raw.sessionBrowser === true) {

@@ -44,6 +44,7 @@ const native: NativeClientApi = {
 	pickFiles: async () => ["/native/a"],
 	attachImages: async () => ({ mode: "ctrlv" as const }),
 	attachClipboardImage: async () => ({ mode: "none" as const }),
+	deliverFiles: async (_terminalId, paths) => ({ paths }),
 };
 
 describe("buildAteamApi over a live serveRpc/dispatcher (the client's view)", () => {

@@ -90,6 +90,7 @@ export const CH = {
 	utilPickFiles: "util:pickFiles",
 	utilAttachImages: "util:attachImages",
 	utilAttachClipboardImage: "util:attachClipboardImage",
+	utilDeliverFiles: "util:deliverFiles",
 	utilWriteImageBytes: "util:writeImageBytes",
 	utilOpenInEditor: "util:openInEditor",
 	utilOpenBrowser: "util:openBrowser",

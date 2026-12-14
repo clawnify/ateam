@@ -639,12 +639,21 @@ export class LeadCall {
 	/** How a task's question is answered: the chat's own way (answerWith), so a
 	 *  voice pick reaches a task the way a tap on its card does. */
 	private answerTask: (input: Parameters<CallLead["answer"]>[0]) => Promise<void> = (input) =>
-		this.lead().answer(input);
+		this.rpc((l) => l.answer(input));
 
 	constructor(
 		private readonly lead: () => CallLead,
 		private readonly media: CallMedia,
 	) {}
+
+	/** Call a Lead RPC without letting a disconnected target throw synchronously. */
+	private rpc<T>(fn: (lead: CallLead) => Promise<T>): Promise<T> {
+		try {
+			return fn(this.lead());
+		} catch (e) {
+			return Promise.reject(e);
+		}
+	}
 
 	/** The chat's way to answer a task's question (LeadChat: a box's Lead can't
 	 *  reach a task elsewhere, which is answered directly). */
@@ -667,6 +676,8 @@ export class LeadCall {
 
 	/** Bumped by hangUp: a start still on its way stops where it is. */
 	private gen = 0;
+	/** Stable per-call lease ID kept across reconnects and route switches. */
+	private lease = "";
 
 	/** From a click: the mic asks for permission now. */
 	async start(): Promise<void> {
@@ -679,7 +690,8 @@ export class LeadCall {
 		try {
 			// First: a chat that can't hold its Lead's messages for a tap (a box
 			// too old) gets no call at all.
-			await this.lead().callActive(true);
+			this.lease = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+			await this.lead().callActive(true, this.lease);
 			if (hungUp()) return;
 			this.beatAt = Date.now();
 			const snap = await this.lead().snapshot({ tail: SNAPSHOT_TAIL });
@@ -687,9 +699,7 @@ export class LeadCall {
 			this.items = snap.items;
 			this.seen = new Set(snap.items.map((i) => i.id));
 			// Warm the decision model: its first call of a session is the slow one.
-			void this.lead()
-				.callJudge(["Hello."], "")
-				.catch(() => null);
+			void this.rpc((l) => l.callJudge(["Hello."], "")).catch(() => null);
 			const mic = await this.media.openMic();
 			if (hungUp()) {
 				for (const t of mic.getTracks()) t.stop();
@@ -717,10 +727,9 @@ export class LeadCall {
 	/** End the call: the voice session, the mic, the listening. */
 	hangUp(error = ""): void {
 		this.gen++;
-		if (this.state !== "off")
-			void this.lead()
-				.callActive(false)
-				.catch(() => {});
+		if (this.state !== "off") {
+			void this.rpc((l) => l.callActive(false, this.lease || undefined)).catch(() => {});
+		}
 		void this.closeSession();
 		for (const t of this.mic?.getTracks() ?? []) t.stop();
 		this.mic = null;
@@ -769,24 +778,25 @@ export class LeadCall {
 	relink(): void {
 		if (this.state === "off") return;
 		this.unsub?.();
-		this.unsub = this.lead().onEvent((e) => this.onLead(e));
+		this.unsub = null;
+		try {
+			this.unsub = this.lead().onEvent((e) => this.onLead(e));
+		} catch {
+			return;
+		}
 		// A box pushes events once the connection has made a call, and its call
 		// guard lapses without a beat.
 		this.beatAt = Date.now();
-		void this.lead()
-			.callActive(true)
-			.catch(() => {});
-		void this.lead()
-			.snapshot({ tail: SNAPSHOT_TAIL })
-			.then(
-				(s) => {
-					if (this.state === "off") return;
-					for (const item of s.items)
-						if (!this.seen.has(item.id)) this.onLead({ type: "item", item });
-					if (!s.busy && this.pending.length) this.onLead({ type: "busy", busy: false });
-				},
-				() => {},
-			);
+		void this.rpc((l) => l.callActive(true, this.lease || undefined)).catch(() => {});
+		void this.rpc((l) => l.snapshot({ tail: SNAPSHOT_TAIL })).then(
+			(s) => {
+				if (this.state === "off") return;
+				for (const item of s.items)
+					if (!this.seen.has(item.id)) this.onLead({ type: "item", item });
+				if (!s.busy && this.pending.length) this.onLead({ type: "busy", busy: false });
+			},
+			() => {},
+		);
 	}
 
 	/** Nothing from the mic leaves this device while muted. */
@@ -873,7 +883,7 @@ export class LeadCall {
 		await pc.setLocalDescription(await pc.createOffer());
 		await iceGathered(pc);
 		const sdp = pc.localDescription?.sdp ?? "";
-		const answer = await this.lead().callStart(sdp, turnsFrom(this.items));
+		const answer = await this.rpc((l) => l.callStart(sdp, turnsFrom(this.items)));
 		if (this.pc !== pc) return; // hung up meanwhile
 		await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
 		await ready;
@@ -1078,8 +1088,8 @@ export class LeadCall {
 			if (this.view.held && carry.carried.includes(this.view.held.text))
 				this.update({ held: null });
 		}
-		const verdicts = await this.lead()
-			.callJudge(carry.pieces, contextFrom(this.items, { asides: this.asides, said: this.said }), {
+		const verdicts = await this.rpc((l) =>
+			l.callJudge(carry.pieces, contextFrom(this.items, { asides: this.asides, said: this.said }), {
 				...(topic
 					? {
 							topic: {
@@ -1091,8 +1101,8 @@ export class LeadCall {
 					: {}),
 				...(earlier?.sent ? { continuing: earlier.text } : {}),
 				handedOff: !!handOff,
-			})
-			.catch(() => null);
+			}),
+		).catch(() => null);
 		// No decision model (no key, turned off) or no answer in time: trust the
 		// voice's hand-off, and hold back what it didn't hand off. Cards are then
 		// answered only by tap.
@@ -1127,9 +1137,7 @@ export class LeadCall {
 				// A no acts at once, and its words still reach the Lead: they may
 				// carry a correction ("make it formal instead").
 				this.topic = null;
-				void this.lead()
-					.permission(open.id, "deny")
-					.catch(() => {});
+				void this.rpc((l) => l.permission(open.id, "deny")).catch(() => {});
 				if (!v.send) {
 					this.send("session.commentary.append", handOff, "Okay, I won't.");
 					continue;
@@ -1188,7 +1196,7 @@ export class LeadCall {
 		this.topic = null;
 		const act = () =>
 			open.kind === "confirm"
-				? this.lead().permission(open.id, "allow")
+				? this.rpc((l) => l.permission(open.id, "allow"))
 				: this.answerTask({
 						taskId: open.taskId,
 						questionId: open.questionId,
@@ -1266,13 +1274,11 @@ export class LeadCall {
 		this.sentSinceWake = true;
 		this.engagedAt = this.sentAt = Date.now();
 		this.pending.push(handOff);
-		this.lead()
-			.send(text)
-			.catch((e) => {
-				const at = this.pending.indexOf(handOff);
-				if (at >= 0) this.pending.splice(at, 1);
-				this.send("session.commentary.append", handOff, `I didn't get that: ${words(e)}`);
-			});
+		this.rpc((l) => l.send(text)).catch((e) => {
+			const at = this.pending.indexOf(handOff);
+			if (at >= 0) this.pending.splice(at, 1);
+			this.send("session.commentary.append", handOff, `I didn't get that: ${words(e)}`);
+		});
 	}
 
 	// ---- the chat ----------------------------------------------------------------
@@ -1332,9 +1338,9 @@ export class LeadCall {
 	 *  unless a card or a decision is still open: a reply never takes their
 	 *  place, or "go ahead" would stop picking the decision's button. */
 	private async nudge(item: Extract<LeadItem, { kind: "agent" }>): Promise<void> {
-		const line = await this.lead()
-			.callNudge(item.task.name, item.text)
-			.catch(() => announcement(item));
+		const line = await this.rpc((l) => l.callNudge(item.task.name, item.text)).catch(() =>
+			announcement(item),
+		);
 		if (this.state === "off" || !line) return;
 		const open = activeTopic(Date.now(), this.topic, this.view.approving);
 		if (!open || open.kind === "reply")
@@ -1362,9 +1368,7 @@ export class LeadCall {
 		const now = Date.now();
 		if (this.state !== "off" && now - this.beatAt >= CALL_BEAT_MS) {
 			this.beatAt = now;
-			void this.lead()
-				.callActive(true)
-				.catch(() => {});
+			void this.rpc((l) => l.callActive(true, this.lease || undefined)).catch(() => {});
 		}
 		if (this.view.voiceWakePaused && now >= this.voiceWakeOffUntil)
 			this.update({ voiceWakePaused: false });

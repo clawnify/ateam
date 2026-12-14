@@ -10,10 +10,11 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getAgent, type HeadlessInvocation } from "@ateam/agents";
+import { defaultShell, getAgent, type HeadlessInvocation } from "@ateam/agents";
+import { childShellEnv, hasResolvedLoginEnv } from "./login-env";
 
-/** The user's login shell, which every agent launch goes through. */
-export const shell = process.env.SHELL || "/bin/zsh";
+/** The user's login shell, resolved for the host platform. */
+export const shell = defaultShell();
 
 /** How long the model gets before the caller falls back to having no answer. */
 const TIMEOUT_MS = 45_000;
@@ -85,8 +86,9 @@ export function askAgent(
 			if (dir) rmSync(dir, { recursive: true, force: true });
 			resolve(text);
 		};
-		const child = spawn(shell, ["-lc", cmdline], {
+		const child = spawn(defaultShell(), [hasResolvedLoginEnv() ? "-c" : "-lc", cmdline], {
 			cwd: tmpdir(),
+			env: childShellEnv(),
 			stdio: ["pipe", "pipe", "ignore"],
 		});
 		const timer = setTimeout(() => {

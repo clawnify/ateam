@@ -224,3 +224,37 @@ test("marking a remote task read routes to its owner, including archived tasks",
 	expect(remote.calls).toContain(CH.tasksMarkRead);
 	expect(local.calls).not.toContain(CH.tasksMarkRead);
 });
+
+// Regression: tasksSetWaiting was left off the entity routing table, so setting
+// or clearing a wait on any box task hit the Mac's engine ("Task not found").
+test("tasksSetWaiting parks and clears a remote task on its owning engine", async () => {
+	const until = Date.now() + 3_600_000;
+	const local = fake("local", {
+		[CH.tasksSetWaiting]: ([id]) => {
+			throw new Error(`Task not found: ${String(id)}`);
+		},
+	});
+	const remote = fake("remote", {
+		[CH.projectsList]: () => [{ id: "remote-project" }],
+		[CH.tasksList]: () => [{ id: "box-task" }],
+		[CH.tasksSetWaiting]: ([id, wait]) => ({
+			id,
+			waitingReason: (wait as { reason?: string } | null)?.reason ?? null,
+			waitingUntil: (wait as { until?: number } | null)?.until ?? null,
+		}),
+	});
+	const agg = createAggregate([local, remote], local);
+	await agg.handle(CH.projectsList, []);
+	await agg.handle(CH.tasksList, ["remote-project"]);
+
+	expect(
+		await agg.handle(CH.tasksSetWaiting, ["box-task", { reason: "ElevenLabs approval", until }]),
+	).toEqual({ id: "box-task", waitingReason: "ElevenLabs approval", waitingUntil: until });
+	expect(await agg.handle(CH.tasksSetWaiting, ["box-task", null])).toEqual({
+		id: "box-task",
+		waitingReason: null,
+		waitingUntil: null,
+	});
+	expect(remote.calls.filter((m) => m === CH.tasksSetWaiting)).toHaveLength(2);
+	expect(local.calls).not.toContain(CH.tasksSetWaiting);
+});

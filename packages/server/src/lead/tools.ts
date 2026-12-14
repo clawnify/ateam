@@ -129,7 +129,7 @@ const proposalFields = (w: Words, scoped: boolean) =>
 		prompt: {
 			type: "string",
 			description:
-				"The new agent's first instruction: what the user asked for, in their own words where you can, with what from this chat it needs to understand them (it cannot see this chat). Nothing the user didn't say: no approach, constraints, checks, definition of done or opinions of your own. The agent decides those in the project.",
+				"The new agent's first instruction: the work itself, written to the agent that will do it. What the user asked for, in their own words where you can, with what from this chat it needs to understand them (it cannot see this chat). Leave out the user asking you to propose or start the task: proposing it does that, and an agent whose prompt says \"propose a task to fix this\" proposes another task instead of fixing it. Nothing the user didn't say: no approach, constraints, checks, definition of done or opinions of your own. The agent decides those in the project.",
 		},
 		reason: {
 			type: "string",

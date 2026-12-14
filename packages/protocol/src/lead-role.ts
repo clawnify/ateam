@@ -1,5 +1,26 @@
 // Only the fallback answers authority. A linked box can read it without
 // gaining access to the chat, and never forwards that call to another box.
+import { LEAD_CH } from "./lead";
+
+/** Conversation-scoped write/call actions allowed over the main-chat relay
+ *  (excludes machine-wide Chat settings/Auto and unbounded history reads, which
+ *  use the bounded `snapshot` / `older` operations). */
+export const LEAD_CHAT_RELAY_RPC = [
+	LEAD_CH.send,
+	LEAD_CH.interrupt,
+	LEAD_CH.reset,
+	LEAD_CH.reply,
+	LEAD_CH.react,
+	LEAD_CH.answer,
+	LEAD_CH.permission,
+	LEAD_CH.attachBytes,
+	LEAD_CH.proposal,
+	LEAD_CH.callActive,
+	LEAD_CH.callStart,
+	LEAD_CH.callJudge,
+	LEAD_CH.callNudge,
+] as const;
+
 export const LEAD_ROLE = {
 	authority: "lead:authority",
 	changed: "lead:authorityChanged",
@@ -8,6 +29,8 @@ export const LEAD_ROLE = {
 	control: "lead:control",
 	/** User device on the fallback asking for the main conversation. */
 	mainChat: "lead:mainChat",
+	/** Live LeadEvent pushed from main through the fallback to subscribed mainChat clients. */
+	mainChatEvent: "lead:mainChatEvent",
 	/** The fallback's scoped request on the link to the main. */
 	peerChat: "lead:peerChat",
 	relayKey: "lead:relayKey",
@@ -20,6 +43,8 @@ export interface LeadPair {
 	mac: boolean;
 	/** Set when the owner enables read-only sharing with this fallback. */
 	shareHistory?: true;
+	/** Set when the owner enables relayed control of the main Lead through this fallback. */
+	allowControl?: true;
 	fallback: string;
 }
 
@@ -33,6 +58,10 @@ export interface LeadRole {
 	control?: true;
 	/** Main offers its chat through the fallback. */
 	relay?: true;
+	/** Fallback and main support relayed chat actions, not only read-only history. */
+	relayControl?: true;
+	/** Identifies the fallback's current connection to main, so clients resync after an upstream reconnect. */
+	relaySession?: string;
 	/** Confirmed by the main over the current relay connection. */
 	historyVersion?: string;
 	/** The user selected the fallback and it stays active until released. */
@@ -51,7 +80,8 @@ export function isLeadPair(value: unknown): value is LeadPair {
 		name(p.fallback) &&
 		p.main !== p.fallback &&
 		typeof p.mac === "boolean" &&
-		(p.shareHistory === undefined || p.shareHistory === true)
+		(p.shareHistory === undefined || p.shareHistory === true) &&
+		(p.allowControl === undefined || p.allowControl === true)
 	);
 }
 

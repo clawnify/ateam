@@ -10,10 +10,14 @@ public final class GlassPillModule: Module {
     Name("ExpoGlassPill")
 
     Constant("available") { GlassPillView.supported }
+    Constant("supportsCornerRadius") { true }
 
     View(GlassPillView.self) {
       Prop("dissolved") { (view: GlassPillView, dissolved: Bool) in
         view.setDissolved(dissolved)
+      }
+      Prop("cornerRadius") { (view: GlassPillView, radius: Double?) in
+        view.setCornerRadius(radius)
       }
     }
   }
@@ -34,6 +38,7 @@ public final class GlassPillView: ExpoView {
 
   private let effectView = UIVisualEffectView()
   private var dissolved = false
+  private var cornerRadius: Double?
   private var laidOut = false
 
   public required init(appContext: AppContext? = nil) {
@@ -45,11 +50,7 @@ public final class GlassPillView: ExpoView {
     // The app is dark whatever the system's setting.
     effectView.overrideUserInterfaceStyle = .dark
     insertSubview(effectView, at: 0)
-    #if compiler(>=6.2)
-    if #available(iOS 26.0, *) {
-      effectView.cornerConfiguration = .capsule()
-    }
-    #endif
+    applyCornerConfiguration()
   }
 
   public override func layoutSubviews() {
@@ -65,6 +66,24 @@ public final class GlassPillView: ExpoView {
     guard value != dissolved else { return }
     dissolved = value
     if laidOut { apply(animated: true) }
+  }
+
+  func setCornerRadius(_ value: Double?) {
+    guard value != cornerRadius else { return }
+    cornerRadius = value
+    applyCornerConfiguration()
+  }
+
+  private func applyCornerConfiguration() {
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      if let radius = cornerRadius, radius > 0 {
+        effectView.cornerConfiguration = .corners(radius: .fixed(radius))
+      } else {
+        effectView.cornerConfiguration = .capsule()
+      }
+    }
+    #endif
   }
 
   /// Dissolving animates the glass away, the way UIKit dematerializes it; the

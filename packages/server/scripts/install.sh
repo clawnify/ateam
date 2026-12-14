@@ -545,9 +545,10 @@ if [ -n "$OLD_PID" ]; then
 	pkill -f "$DAEMON_PAT" 2>/dev/null || true
 	sleep 1
 	info "stopped the old daemon (pid $OLD_PID); its agents keep running"
-	# Under systemd this does NOT come back on its own: SIGTERM is one of the signals
-	# systemd counts as a clean exit, so `Restart=on-failure` leaves the unit stopped
-	# until the service step below restarts it. A run that dies in between leaves the
+	# Under systemd a unit this installer wrote restarts it 2s later, from the dist
+	# already installed above (RestartForceExitStatus, see the service step). A unit
+	# from an older installer counts SIGTERM as a clean exit and leaves it stopped.
+	# Either way the service step below restarts it. A run that dies in between leaves the
 	# box served by whatever engine starts next (the verify step's, or the next
 	# `ateam attach`), outside systemd but still on the phone's address, from the
 	# file written above. Whatever starts from here on runs the dist installed
@@ -728,6 +729,13 @@ elif [ "$WANT_SERVICE" = 1 ]; then
 		# StartLimitIntervalSec=0 above would never brake. An OOM kill is a SIGKILL,
 		# which counts as a failure, so self-healing is unaffected.
 		echo 'Restart=on-failure'
+		# systemd counts a death by SIGHUP, SIGINT, SIGTERM or SIGPIPE as a clean exit,
+		# so on-failure alone left the engine down whenever something on the box sent
+		# it one. Agents do: they free a port for their own dev server by killing
+		# whatever listens on it, and 8787 (the phone's port) is also wrangler dev's
+		# default. This restarts those deaths too. `systemctl stop` and `restart` are
+		# not affected, and the exit 0 of a daemon that bows out still is not restarted.
+		echo 'RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE'
 		echo 'RestartSec=2'
 		if [ -n "$WS_ADDR" ]; then echo "Environment=ATEAM_WS_ADDR=$WS_ADDR"; fi
 		echo ''
@@ -840,13 +848,26 @@ fi
 # Everything below needs a human (a name, a browser login), so it is reported,
 # never guessed at.
 step "readiness"
-have() { bash -lc "command -v $1" >/dev/null 2>&1; }
+# Probe the interactive login shell first (loads ~/.bashrc / nvm), falling back
+# to non-interactive -lc. Marker isolates the resolved path from rc output.
+shell_which() {
+	local out
+	out="$(DISABLE_AUTO_UPDATE=true ZSH_TMUX_AUTOSTART=false ZSH_TMUX_AUTOSTARTED=true \
+		bash -ilc 'p=$(command -v -- "$1" 2>/dev/null) && printf "\n__ATEAM_BIN__%s\n" "$p"' _ "$1" </dev/null 2>/dev/null |
+		sed -n 's/^__ATEAM_BIN__//p' | tail -n 1)"
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+		return 0
+	fi
+	bash -lc 'command -v -- "$1"' _ "$1" </dev/null 2>/dev/null || true
+}
+have() { [ -n "$(shell_which "$1")" ]; }
 mark() { [ "$1" = ok ] && printf '    [ok] %s\n' "$2" || printf '    [--] %s\n' "$2"; }
 
 # gh auth does NOT set your commit identity, so derive it from the authenticated
 # GitHub account — one `gh auth login` then covers BOTH clone/push access and the
 # commit author. Runs on any re-run after you've signed in.
-GH_BIN="$(bash -lc 'command -v gh' 2>/dev/null || true)"
+GH_BIN="$(shell_which gh)"
 # A box image's own stand-in identity counts as unset: commits made under it are
 # credited to no one. Sprites ship `Sprite <noreply@sprites.dev>` (as github-access.ts).
 placeholder_identity() { [ "$(git config --global user.email || true)" = noreply@sprites.dev ]; }

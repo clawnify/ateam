@@ -1,7 +1,13 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "bun:test";
 import { type AteamDb, repo } from "@ateam/db";
-import { CH, type ClientFrame, createRpcClient, type ServerFrame } from "@ateam/protocol";
+import {
+	CH,
+	type ClientFrame,
+	createRpcClient,
+	LEAD_ROLE,
+	type ServerFrame,
+} from "@ateam/protocol";
 import { createTestDb } from "../../db/test/helpers/test-db";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
@@ -131,5 +137,227 @@ describe("serveRpc + createRpcClient over an in-memory transport", () => {
 		dispose(); // client disconnected — subscriptions freed
 		engine.sendTaskUpdated(task.id);
 		expect(events).toEqual([]);
+	});
+
+	it("cancels a pending peerChatEvents subscription when unsubscribe arrives before auth resolves", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let resolveAuth: ((off: () => void) => void) | null = null;
+		let emitEvent: ((event: unknown) => void) | null = null;
+		let unsubCount = 0;
+		serveRpc(engine, createDispatcher(engine), server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			peerChatEvents: async (_id, _key, emit) => {
+				emitEvent = emit;
+				return await new Promise<() => void>((resolve) => {
+					resolveAuth = resolve;
+				});
+			},
+		});
+		const rpc = createRpcClient(client);
+		const received: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => received.push(p));
+
+		// First snapshot starts awaiting peerChatEvents authorization.
+		const snap = rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		await Promise.resolve();
+		expect(resolveAuth).not.toBeNull();
+
+		// Unsubscribe arrives before peerChatEvents finishes resolving.
+		await rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "unsubscribe" }]);
+
+		// Authorization now resolves: the returned listener must be cleaned up immediately.
+		resolveAuth!(() => {
+			unsubCount++;
+		});
+		await snap;
+		expect(unsubCount).toBe(1);
+
+		// Any subsequent emission must not be forwarded to the fallback link.
+		emitEvent?.({ type: "busy", busy: true });
+		expect(received).toEqual([]);
+
+		// Unsubscribing unknown pairs is a no-op and does not interfere with later valid subscriptions.
+		await rpc.call(LEAD_ROLE.peerChat, ["unknown-pair", "key-1", { op: "unsubscribe" }]);
+	});
+
+	it("stops forwarding mainChatEvent and unsubscribes when a connection narrows to a link", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let emitMain: ((event: string, payload: unknown) => void) | null = null;
+		let dropped = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: (send: (event: string, payload: unknown) => void) => {
+				emitMain = send;
+				return () => {
+					dropped++;
+				};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+		const events: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => events.push(p));
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot" }]);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: true } });
+		expect(events).toHaveLength(1);
+
+		// Narrow the same connection to a box link via hello({ link: true }).
+		await rpc.call(CH.systemHello, [{ link: true }]);
+		expect(dropped).toBe(1);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: false } });
+		expect(events).toHaveLength(1);
+	});
+
+	it("unsubscribes mainChatExtension when client sends mainChat unsubscribe", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let emitMain: ((event: string, payload: unknown) => void) | null = null;
+		let dropped = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: (send: (event: string, payload: unknown) => void) => {
+				emitMain = send;
+				return () => {
+					dropped++;
+				};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+		const events: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => events.push(p));
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot" }]);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: true } });
+		expect(events).toHaveLength(1);
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "unsubscribe" }]);
+		expect(dropped).toBe(1);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: false } });
+		expect(events).toHaveLength(1);
+	});
+
+	it("honors mainChat unsubscribe while a snapshot is still in flight", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let resolveSnap: ((v: unknown) => void) | null = null;
+		let emitMain: ((event: string, payload: unknown) => void) | null = null;
+		let dropped = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () =>
+				await new Promise((resolve) => {
+					resolveSnap = resolve;
+				}),
+			subscribe: (send: (event: string, payload: unknown) => void) => {
+				emitMain = send;
+				return () => {
+					dropped++;
+				};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+		const events: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => events.push(p));
+
+		const snap = rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot" }]);
+		await Promise.resolve();
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "unsubscribe" }]);
+		resolveSnap!({ version: "v1", snapshot: { items: [], busy: false, more: false } });
+		await snap;
+
+		expect(dropped).toBe(1);
+		emitMain?.(LEAD_ROLE.mainChatEvent, { id: "pair-1", event: { type: "busy", busy: true } });
+		expect(events).toHaveLength(0);
+	});
+
+	it("preserves a shared peerChatEvents subscription when one concurrent request fails after another succeeds", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let rejectFirst: ((err: Error) => void) | null = null;
+		let emitEvent: ((event: unknown) => void) | null = null;
+		let unsubCount = 0;
+		let callCount = 0;
+		serveRpc(engine, createDispatcher(engine), server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => {
+				callCount++;
+				if (callCount === 1) {
+					return await new Promise((_, reject) => {
+						rejectFirst = reject;
+					});
+				}
+				return { version: "v1", snapshot: { items: [], busy: false, more: false } };
+			},
+			peerChatEvents: async (_id, _key, emit) => {
+				emitEvent = emit;
+				return () => {
+					unsubCount++;
+				};
+			},
+		});
+		const rpc = createRpcClient(client);
+		const received: unknown[] = [];
+		rpc.on(LEAD_ROLE.mainChatEvent, (p) => received.push(p));
+
+		const first = rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		await Promise.resolve();
+		await rpc.call(LEAD_ROLE.peerChat, ["pair-1", "key-1", { op: "snapshot", count: 10 }]);
+		rejectFirst!(new Error("transient failure"));
+		await expect(first).rejects.toThrow("transient failure");
+
+		expect(unsubCount).toBe(0);
+		emitEvent?.({ type: "busy", busy: true });
+		expect(received).toEqual([{ id: "pair-1", event: { type: "busy", busy: true } }]);
+	});
+
+	it("does not start live event subscriptions on one-shot history reads (live: false or older)", async () => {
+		const engine = makeEngine(createTestDb());
+		const { server, client } = makePair();
+		let extSubs = 0;
+		const mainChatExt = {
+			methods: [LEAD_ROLE.mainChat],
+			handle: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			subscribe: () => {
+				extSubs++;
+				return () => {};
+			},
+		};
+		serveRpc(engine, createDispatcher(engine), server, [mainChatExt]);
+		const rpc = createRpcClient(client);
+
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "snapshot", count: 20, live: false }]);
+		await rpc.call(LEAD_ROLE.mainChat, ["pair-1", { op: "older", before: "1", count: 20 }]);
+		expect(extSubs).toBe(0);
+
+		const peerPair = makePair();
+		let peerSubs = 0;
+		serveRpc(engine, createDispatcher(engine), peerPair.server, [], {
+			link: { name: "fallback" },
+			peerChat: async () => ({ version: "v1", snapshot: { items: [], busy: false, more: false } }),
+			peerChatEvents: async () => {
+				peerSubs++;
+				return () => {};
+			},
+		});
+		const peerRpc = createRpcClient(peerPair.client);
+		await peerRpc.call(LEAD_ROLE.peerChat, [
+			"pair-1",
+			"key-1",
+			{ op: "snapshot", count: 20, live: false },
+		]);
+		await peerRpc.call(LEAD_ROLE.peerChat, [
+			"pair-1",
+			"key-1",
+			{ op: "older", before: "1", count: 20 },
+		]);
+		expect(peerSubs).toBe(0);
 	});
 });

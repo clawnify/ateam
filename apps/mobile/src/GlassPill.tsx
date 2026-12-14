@@ -7,10 +7,12 @@
 // while it is partly transparent), so a pill that hides dissolves its glass
 // (`hidden`) and the caller fades only what sits on it.
 import { type StyleProp, View, type ViewProps, type ViewStyle } from "react-native";
-import { NativeGlassPill } from "../modules/expo-glass-pill/src";
+import { GLASS_CORNER_RADIUS, NativeGlassPill } from "../modules/expo-glass-pill/src";
 
 /** Liquid Glass draws the pills on this device. */
 export const GLASS = NativeGlassPill !== null;
+/** Installed native build supports fixed cornerRadius on Liquid Glass views. */
+export const GLASS_FIXED_RADIUS = GLASS_CORNER_RADIUS;
 
 /** What the glass replaces in a solid track's style: its fill, rim and shadow. */
 const ON_GLASS: ViewStyle = {
@@ -22,8 +24,20 @@ const ON_GLASS: ViewStyle = {
 export function GlassPill({
 	style,
 	hidden = false,
+	cornerRadius,
 	...rest
-}: ViewProps & { style?: StyleProp<ViewStyle>; hidden?: boolean }) {
+}: ViewProps & {
+	style?: StyleProp<ViewStyle>;
+	hidden?: boolean;
+	cornerRadius?: number;
+}) {
 	if (!NativeGlassPill) return <View style={style} {...rest} />;
-	return <NativeGlassPill {...rest} style={[style, ON_GLASS]} dissolved={hidden} />;
+	return (
+		<NativeGlassPill
+			{...rest}
+			style={[style, ON_GLASS]}
+			dissolved={hidden}
+			{...(GLASS_CORNER_RADIUS && cornerRadius !== undefined ? { cornerRadius } : {})}
+		/>
+	);
 }

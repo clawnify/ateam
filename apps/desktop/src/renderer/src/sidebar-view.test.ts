@@ -122,6 +122,48 @@ test("visible pins lead every grouping in sort order and unpinning restores thei
 	expect(groupTasks([task("a")], "none", ctx, pins)[0].key).toBe("all");
 });
 
+test("a wait that has come due leads every grouping, above the pins, and appears once", () => {
+	const live = { waitingReason: "Twilio", waitingUntil: NOW + DAY, waitingFiredAt: null };
+	const due = { waitingReason: "pass rate", waitingUntil: NOW - 60_000, waitingFiredAt: null };
+	const list = [
+		task("a"),
+		task("waits", live),
+		task("dueRow", { ...due, column: "needs_attention" }),
+		task("pinnedDue", due),
+		task("pinned"),
+	];
+	const pins = new Set(["pinned", "pinnedDue"]);
+	for (const grouping of ["none", "status", "machine", "updated", "project"] as const) {
+		const groups = groupTasks(list, grouping, ctx, pins);
+		expect(groups[0]).toEqual({ key: "due", label: "To check", tasks: [list[2], list[3]] });
+		expect(groups[1]).toEqual({ key: "pinned", label: "Pinned", tasks: [list[4]] });
+		expect(ids(groups.slice(2).flatMap((g) => g.tasks))).toEqual(["a", "waits"]);
+	}
+	// Done: the pinned task goes back to its pin, and nothing is due.
+	const done = list.map((t) => (t.id === "pinnedDue" ? { ...t, waitingUntil: null } : t));
+	expect(groupTasks(done, "none", ctx, pins).map((g) => [g.key, ids(g.tasks)])).toEqual([
+		["due", ["dueRow"]],
+		["pinned", ["pinnedDue", "pinned"]],
+		["all", ["a", "waits"]],
+	]);
+	// The phone passes no pins and still gets the group.
+	expect(groupTasks(list, "none", ctx)[0].key).toBe("due");
+});
+
+test("the engine firing a wait makes it due even when this clock is a little behind", () => {
+	const fired = task("fired", { waitingUntil: NOW + 5_000, waitingFiredAt: NOW + 5_000 });
+	expect(groupTasks([task("a"), fired], "none", ctx)[0]).toEqual({
+		key: "due",
+		label: "To check",
+		tasks: [fired],
+	});
+});
+
+test("an archived task's due wait stays where the Archived filter lists it", () => {
+	const archived = task("old", { waitingUntil: NOW - DAY, archivedAt: NOW - 1 });
+	expect(groupTasks([task("a"), archived], "none", ctx).map((g) => g.key)).toEqual(["all"]);
+});
+
 test("status groups follow the sidebar's status order, skip empty ones and keep the order inside", () => {
 	const list = [
 		task("t1", { column: "todo" }),

@@ -57,6 +57,7 @@ export function NativeTerminalScreen({
 	backIcon,
 	reconnectStatus,
 	wakeError,
+	waiting,
 }: {
 	/** Null while the box is disconnected/waking: terminal stays painted behind blur. */
 	api: AteamApi | null;
@@ -73,6 +74,8 @@ export function NativeTerminalScreen({
 	backIcon?: ReactNode;
 	reconnectStatus?: string | null;
 	wakeError?: string | null;
+	/** The task's question waiting on the user, as a line under the tabs. */
+	waiting?: ReactNode;
 }) {
 	// The desktop's tabs, as a switch: the agent's conversation, or a shell in the
 	// worktree. A task with no agent already opens on a shell, so it has no switch.
@@ -96,6 +99,7 @@ export function NativeTerminalScreen({
 			open={open}
 			onClose={onClose}
 			autoFocus={autoFocus}
+			autoCorrect={hasAgent && !shellOn}
 			backIcon={backIcon}
 			reconnectStatus={reconnectStatus}
 			wakeError={wakeError}
@@ -105,21 +109,24 @@ export function NativeTerminalScreen({
 				task.browserUsedAt != null && !task.browserHost?.startsWith("mac:") ? task.id : undefined
 			}
 			strip={
-				<TerminalStrip
-					task={task}
-					place={place}
-					expanded
-					onToggle={onClose}
-					shell={shell}
-					onShell={
-						hasAgent
-							? (on) => {
-									setPicked(null);
-									setShellOn(on);
-								}
-							: undefined
-					}
-				/>
+				<>
+					<TerminalStrip
+						task={task}
+						place={place}
+						expanded
+						onToggle={onClose}
+						shell={shell}
+						onShell={
+							hasAgent
+								? (on) => {
+										setPicked(null);
+										setShellOn(on);
+									}
+								: undefined
+						}
+					/>
+					{waiting}
+				</>
 			}
 		/>
 	);
@@ -165,6 +172,7 @@ export function NativeTerminal({
 	strip,
 	onClose,
 	autoFocus = false,
+	autoCorrect = false,
 	backIcon,
 	reconnectStatus,
 	wakeError,
@@ -179,6 +187,8 @@ export function NativeTerminal({
 	onClose: () => void;
 	/** Bring the keyboard up as soon as the terminal is ready. */
 	autoFocus?: boolean;
+	/** Enable Apple autocorrect and QuickType (for agent prompts, not shells). */
+	autoCorrect?: boolean;
 	/** Icon for the KeyBar button that closes back to the section we came from. */
 	backIcon?: ReactNode;
 	reconnectStatus?: string | null;
@@ -239,16 +249,21 @@ export function NativeTerminal({
 		};
 	}, [api, terminalId]);
 
+	useEffect(() => {
+		if (terminalId) termRef.current?.resetInputBuffer();
+	}, [terminalId]);
+
 	// Shortcut-bar key → write bytes. Only keys that start typing (like `/`) open a closed
 	// keyboard; control and navigation keys (`esc`, `⏎`, arrows, `^C`, `⇧tab`, `PgUp`/`PgDn`)
 	// leave the keyboard as-is (if already up, keyboardShouldPersistTaps keeps it up).
 	const send = useCallback(
 		(bytes: string, focus?: boolean) => {
 			if (!api || !terminalId) return;
-			api.pty.write(terminalId, bytes);
+			termRef.current?.resetInputBuffer();
+			onInput(bytes);
 			if (focus) termRef.current?.focusKeyboard();
 		},
-		[api, terminalId],
+		[api, terminalId, onInput],
 	);
 
 	// Attach photos or files (from Files) to the agent: pick → stage bytes on the box
@@ -263,7 +278,10 @@ export function NativeTerminal({
 			if (!picked.files.length) return;
 			setAttaching(true);
 			const paths = await filesToBox(api, picked.files);
-			if (paths.length) api.pty.write(id, `${paths.map(escapeShellPath).join(" ")} `);
+			if (paths.length) {
+				termRef.current?.resetInputBuffer();
+				onInput(`${paths.map(escapeShellPath).join(" ")} `);
+			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "couldn't attach file";
 			setDetail(msg);
@@ -271,11 +289,11 @@ export function NativeTerminal({
 		} finally {
 			setAttaching(false);
 		}
-	}, [api, terminalId, attaching]);
+	}, [api, terminalId, attaching, onInput]);
 
 	return (
 		// Full-height terminal container (under the status bar safe area).
-		<View style={styles.root}>
+		<View style={[styles.root, showTerminal && styles.rootTerminal]}>
 			{strip}
 			{api && browserTaskId && (
 				<BoxBrowser
@@ -291,6 +309,7 @@ export function NativeTerminal({
 					<View style={styles.termWrap}>
 						<SwiftTermView
 							style={styles.term}
+							autoCorrect={autoCorrect}
 							onInput={onInput}
 							onSizeChange={onSizeChange}
 							onOpenLink={openTappedLink}
@@ -316,34 +335,34 @@ export function NativeTerminal({
 						keyboardUp={keyboardUp}
 						disabled={ioDisabled}
 						onKey={send}
-						leading={
-							<>
-								<Pressable
-									style={keyStyles.key}
-									onPress={onClose}
-									hitSlop={4}
-									accessibilityRole="button"
-									accessibilityLabel="Back to previous section"
-								>
-									{backIcon ?? <Feather name="home" size={16} color={C.ink} />}
-								</Pressable>
-								<Pressable
-									style={[keyStyles.key, ioDisabled && keyStyles.keyDisabled]}
-									onPress={attachFiles}
-									disabled={attaching || ioDisabled}
-									hitSlop={4}
-									accessibilityRole="button"
-									accessibilityLabel="Attach photos or files"
-								>
-									{attaching ? (
-										<ActivityIndicator color={C.ink} size="small" />
-									) : (
-										<Feather name="paperclip" size={16} color={C.ink} />
-									)}
-								</Pressable>
-							</>
+						pinnedStart={
+							<Pressable
+								style={keyStyles.key}
+								onPress={onClose}
+								hitSlop={4}
+								accessibilityRole="button"
+								accessibilityLabel="Back to previous section"
+							>
+								{backIcon ?? <Feather name="home" size={16} color={C.ink} />}
+							</Pressable>
 						}
-						trailing={
+						leading={
+							<Pressable
+								style={[keyStyles.key, ioDisabled && keyStyles.keyDisabled]}
+								onPress={attachFiles}
+								disabled={attaching || ioDisabled}
+								hitSlop={4}
+								accessibilityRole="button"
+								accessibilityLabel="Attach photos or files"
+							>
+								{attaching ? (
+									<ActivityIndicator color={C.ink} size="small" />
+								) : (
+									<Feather name="paperclip" size={16} color={C.ink} />
+								)}
+							</Pressable>
+						}
+						pinnedEnd={
 							<Pressable
 								style={[keyStyles.key, keyboardUp && keyStyles.keyActive]}
 								onPress={() =>
@@ -390,7 +409,8 @@ export function NativeTerminal({
 
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: C.bg },
-	termWrap: { flex: 1, position: "relative", overflow: "hidden" },
+	rootTerminal: { backgroundColor: "#000" },
+	termWrap: { flex: 1, position: "relative", overflow: "hidden", backgroundColor: "#000" },
 	term: { flex: 1, backgroundColor: "#000" },
 	blurOverlay: {
 		...StyleSheet.absoluteFillObject,

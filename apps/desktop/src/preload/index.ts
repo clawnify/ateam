@@ -159,6 +159,7 @@ const api: AteamApi = {
 		attachImages: (terminalId, paths) => ipcRenderer.invoke(CH.utilAttachImages, terminalId, paths),
 		attachClipboardImage: (terminalId) =>
 			ipcRenderer.invoke(CH.utilAttachClipboardImage, terminalId),
+		deliverFiles: (terminalId, paths) => ipcRenderer.invoke(CH.utilDeliverFiles, terminalId, paths),
 		writeImageBytes: (base64, ext) => ipcRenderer.invoke(CH.utilWriteImageBytes, base64, ext),
 		openInEditor: (worktreePath, alias) =>
 			ipcRenderer.invoke(CH.utilOpenInEditor, worktreePath, alias),
@@ -334,7 +335,7 @@ const lead: AteamLead = {
 	callStart: (sdp, input) => ipcRenderer.invoke(LEAD_CH.callStart, sdp, input),
 	callJudge: (pieces, context, opts) =>
 		ipcRenderer.invoke(LEAD_CH.callJudge, pieces, context, opts),
-	callActive: (on) => ipcRenderer.invoke(LEAD_CH.callActive, on),
+	callActive: (on, lease) => ipcRenderer.invoke(LEAD_CH.callActive, on, lease),
 	callNudge: (task, reply) => ipcRenderer.invoke(LEAD_CH.callNudge, task, reply),
 };
 contextBridge.exposeInMainWorld("ateamLead", lead);
