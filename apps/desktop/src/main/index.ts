@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { repo } from "@ateam/db";
 import { CH, type TaskDTO } from "@ateam/protocol";
 import { BoxLinks, createEngine, type Engine, readSettings } from "@ateam/server";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor } from "electron";
@@ -18,6 +19,7 @@ import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
 import { showStartupFailure } from "./startup-failure";
 import { registerTaskPins } from "./task-pins";
+import { createTccWatcher, inspectProcessEnv, readProcessTable } from "./tcc-watch";
 import { registerThemeIpc, savedTheme } from "./theme";
 import { createUpdateFlow } from "./update-flow";
 import { createWaitNotifier } from "./wait-notify";
@@ -435,6 +437,15 @@ app
 			if (typeof allow !== "boolean") throw new Error("Invalid browser decision.");
 			macBrowser.decide(id, allow);
 		});
+		const openLocalTask = async (taskId: string) => {
+			const task = (await host.router.handle(CH.tasksGet, [taskId])) as TaskDTO | undefined;
+			if (task) openTaskInItsWindow(task);
+		};
+		ipcMain.handle(HOST_CH.macPermissionOpenTask, async (e, taskId) => {
+			fromBoard(e);
+			if (typeof taskId !== "string" || !taskId) throw new Error("Invalid task.");
+			await openLocalTask(taskId);
+		});
 		app.on("will-quit", () => macBrowser.end());
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
@@ -506,6 +517,68 @@ app
 		// Start the board reconciler (and any other registered loops) once the
 		// window exists, so the first pass can push corrections to the renderer.
 		engine.startLoops();
+		if (process.platform === "darwin") {
+			const liveTccNotices = new Set<Notification>();
+			const tccWatcher = createTccWatcher({
+				app: {
+					execPath: process.execPath,
+					bundleId: "sh.clawnify.ateam",
+					isPackaged: app.isPackaged,
+					selfPid: process.pid,
+				},
+				deps: {
+					selfPid: process.pid,
+					inspectEnv: inspectProcessEnv,
+					readProcessTable,
+					listPtys: () =>
+						engine?.services.pty.connected() ? engine.services.pty.list() : Promise.resolve([]),
+					lookupTerminal: (terminalId) => {
+						const db = engine?.services.db;
+						if (!db) return null;
+						const session = repo.getSessionByTerminal(db, terminalId);
+						if (!session) return null;
+						const task = repo.getTask(db, session.taskId);
+						if (!task) return null;
+						const project = repo.getProject(db, task.projectId);
+						return {
+							taskId: task.id,
+							projectId: task.projectId,
+							taskName: task.name,
+							projectName: project?.name ?? null,
+						};
+					},
+				},
+				onPrompt: ({ notice, isFirstInBurst }) => {
+					broadcast(HOST_CH.evtMacPermissionPrompt, notice);
+					if (!isFirstInBurst || !Notification.isSupported() || BrowserWindow.getFocusedWindow()) {
+						return;
+					}
+					const n = new Notification({ title: notice.title, body: notice.body });
+					liveTccNotices.add(n);
+					n.on("click", () => {
+						liveTccNotices.delete(n);
+						if (notice.taskId) {
+							void openLocalTask(notice.taskId).catch(() => {});
+							return;
+						}
+						const win = [...windowProject.keys()].find((w) => !w.isDestroyed()) ?? createWindow();
+						if (win.isMinimized()) win.restore();
+						win.show();
+						win.focus();
+						app.focus({ steal: true });
+					});
+					n.on("close", () => liveTccNotices.delete(n));
+					n.show();
+				},
+			});
+			tccWatcher.start();
+			powerMonitor.on("resume", () => tccWatcher.restart());
+			app.on("will-quit", () => {
+				tccWatcher.stop();
+				for (const n of liveTccNotices) n.close();
+				liveTccNotices.clear();
+			});
+		}
 		setupAutoUpdate();
 		app.on("activate", () => {
 			if (BrowserWindow.getAllWindows().length === 0) createWindow();

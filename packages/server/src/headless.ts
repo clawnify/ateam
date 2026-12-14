@@ -87,6 +87,7 @@ export function askAgent(
 		};
 		const child = spawn(shell, ["-lc", cmdline], {
 			cwd: tmpdir(),
+			env: { ...process.env, ATEAM_ORIGIN: "headless" },
 			stdio: ["pipe", "pipe", "ignore"],
 		});
 		const timer = setTimeout(() => {

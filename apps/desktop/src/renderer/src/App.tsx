@@ -1,3 +1,4 @@
+import type { MacPermissionNotice } from "../../shared/host";
 import type { PinEdit } from "../../shared/task-pins";
 import {
 	BrowserSessionChoice,
@@ -736,6 +737,8 @@ export function App() {
 	// so you can see where it landed. Hovering the toast holds it open.
 	const [started, setStarted] = useState<{ taskId: string; text: string } | null>(null);
 	const [startedHeld, setStartedHeld] = useState(false);
+	const [macPermission, setMacPermission] = useState<MacPermissionNotice | null>(null);
+	const [macPermissionHeld, setMacPermissionHeld] = useState(false);
 	const [pulseId, setPulseId] = useState<string | null>(null);
 	const announceStarted = (taskId: string, text: string) => {
 		setStartedHeld(false);
@@ -746,6 +749,19 @@ export function App() {
 		const timer = setTimeout(() => setStarted(null), 6000);
 		return () => clearTimeout(timer);
 	}, [started, startedHeld]);
+	useEffect(
+		() =>
+			window.ateamHost.onMacPermissionPrompt?.((notice) => {
+				setMacPermissionHeld(false);
+				setMacPermission(notice);
+			}),
+		[],
+	);
+	useEffect(() => {
+		if (!macPermission || macPermissionHeld) return;
+		const timer = setTimeout(() => setMacPermission(null), 30_000);
+		return () => clearTimeout(timer);
+	}, [macPermission, macPermissionHeld]);
 	useEffect(() => {
 		if (!pulseId) return;
 		const timer = setTimeout(() => setPulseId(null), 1700);
@@ -3388,9 +3404,33 @@ export function App() {
 					{error}
 				</div>
 			)}
+			{macPermission && !error && !info && (
+				<output
+					className="toast warn"
+					onClick={() => setMacPermission(null)}
+					onMouseEnter={() => setMacPermissionHeld(true)}
+					onMouseLeave={() => setMacPermissionHeld(false)}
+				>
+					<strong>{macPermission.title}:</strong> {macPermission.body}
+					{macPermission.taskId && (
+						<button
+							type="button"
+							className="toast-action"
+							onClick={(e) => {
+								e.stopPropagation();
+								const targetId = macPermission.taskId;
+								setMacPermission(null);
+								if (targetId) void window.ateamHost.openMacPermissionTask(targetId).catch(() => {});
+							}}
+						>
+							Open
+						</button>
+					)}
+				</output>
+			)}
 			{/* Box progress outranks it: the two share the toast's spot. Gone with the task
 			    (deleted) or with the project (switched away), it has nothing to open. */}
-			{started && !info && activeTasks.some((t) => t.id === started.taskId) && (
+			{started && !info && !macPermission && activeTasks.some((t) => t.id === started.taskId) && (
 				<output
 					className="toast info"
 					onClick={() => setStarted(null)}

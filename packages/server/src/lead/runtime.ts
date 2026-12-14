@@ -55,7 +55,7 @@ export class JsonProcess {
 					["-lc", `exec ${bin} ${args.map(shellQuote).join(" ")}`],
 					{
 						cwd,
-						env: { ...process.env, ...env },
+						env: { ...process.env, ATEAM_ORIGIN: "lead", ...env },
 						stdio: ["pipe", "pipe", "pipe"],
 					},
 				);

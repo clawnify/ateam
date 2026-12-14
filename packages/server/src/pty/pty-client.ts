@@ -314,9 +314,15 @@ export class PtyClient extends EventEmitter {
 		};
 	}
 
-	async list(): Promise<{ terminalId: string; agentId: string; cwd: string }[]> {
+	connected(): boolean {
+		return this.sock !== null;
+	}
+
+	async list(): Promise<{ terminalId: string; agentId: string; cwd: string; pid?: number }[]> {
 		const r = await this.request({ t: "list" });
-		return (r.terminals as { terminalId: string; agentId: string; cwd: string }[]) ?? [];
+		return (
+			(r.terminals as { terminalId: string; agentId: string; cwd: string; pid?: number }[]) ?? []
+		);
 	}
 
 	/** Sessions are owned by the daemon and survive app restarts — never killed here. */

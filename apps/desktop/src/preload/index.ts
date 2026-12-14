@@ -22,6 +22,7 @@ import {
 	HOST_CH,
 	type HostStatus,
 	type InstallLogEvent,
+	type MacPermissionNotice,
 } from "../shared/host";
 import { type AteamTheme, THEME_CH, themeOrDefault } from "../shared/theme";
 
@@ -290,6 +291,13 @@ const host: AteamHost = {
 		ipcRenderer.on(HOST_CH.evtConnectProgress, handler);
 		return () => ipcRenderer.off(HOST_CH.evtConnectProgress, handler);
 	},
+	onMacPermissionPrompt: (cb: (notice: MacPermissionNotice) => void) => {
+		const handler = (_: unknown, notice: MacPermissionNotice) => cb(notice);
+		ipcRenderer.on(HOST_CH.evtMacPermissionPrompt, handler);
+		return () => ipcRenderer.off(HOST_CH.evtMacPermissionPrompt, handler);
+	},
+	openMacPermissionTask: (taskId: string) =>
+		ipcRenderer.invoke(HOST_CH.macPermissionOpenTask, taskId),
 };
 
 contextBridge.exposeInMainWorld("ateamHost", host);

@@ -143,6 +143,7 @@ function spawnThroughLoginShell(args: string[], cwd: string): ChildProcess {
 	const shell = process.env.SHELL || "/bin/zsh";
 	return spawn(shell, ["-lc", `exec claude ${args.map(q).join(" ")}`], {
 		cwd,
+		env: { ...process.env, ATEAM_ORIGIN: "lead" },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 }
