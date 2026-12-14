@@ -6,10 +6,12 @@ export type {
 	HeadlessInvocation,
 	PromptTransport,
 	SessionScan,
+	ShellExecOptions,
 } from "./registry";
 export {
 	AGENTS,
 	agentCommand,
+	defaultShell,
 	getAgent,
 	installAgentCli,
 	isAgentAvailable,

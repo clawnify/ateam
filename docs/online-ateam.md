@@ -235,12 +235,16 @@ ssh my-ateam-box "bash -lc 'ateam'"
    keeps its tasks on the board as they were last seen, dimmed and marked asleep or
    offline. Opening one wakes the box. The rest of the board never waits for it.
 
-**Reasoning effort.** On desktop and phone, **Effort** appears in the task and
-loop forms when the selected Claude Code or Codex model offers effort levels.
-**Default** uses the CLI's settings. If a chosen level is unavailable at launch,
-Ateam uses the highest supported level at or below it, or the CLI default if
-none qualifies. Loops save the requested level, check it on each run, and let
-you change it in **Edit loop**.
+**Model and reasoning effort.** On desktop and phone, **Model** appears in the
+task, session, and loop forms when the target engine (v45+) reports selectable
+models from the agent's own CLI (Claude Code, Codex, Antigravity, and OpenCode,
+with Favorites/Recent and search for large catalogs). **Effort** appears when
+the selected model offers effort levels (Claude Code, Codex, and Antigravity).
+**Default** uses the CLI's settings. If a saved model is unavailable at launch,
+Ateam falls back to the CLI default; if a chosen effort is unavailable for the
+active model, Ateam uses the highest supported level at or below it, or the CLI
+default if none qualifies. Loops save the requested model and effort, validate
+both on each run, and let you change them in **Edit loop**.
 
 **Moving a loop to another machine.** In **Edit loop**, pick another environment
 (this Mac or a box that has the repo) and save. The loop is created there and
@@ -550,8 +554,8 @@ no repos to list offers **Connect GitHub** instead of the box terminal.
 Its terminal is a real login shell on the box too, so re-logging into `claude` when a
 session expires and `gh auth refresh` also work from the app. On the phone, tap the
 login URL the agent prints, even where it wraps across lines, and it opens in Safari;
-tapping the output never hides the keyboard (the chevron key at the end of the
-shortcut bar does), and a long press selects text for Copy without bringing the
+tapping the output never hides the keyboard (the keyboard key pinned at the right end
+of the shortcut bar does), and a long press selects text for Copy without bringing the
 keyboard up.
 
 The phone opens on **Home**, the desktop sidebar as a list: the project dropdown at the
@@ -563,7 +567,16 @@ drive it from the shortcut bar, or expand it to type), and **Loops** (create, ed
 run, pause and delete loops, the same ones the Mac shows; a loop that runs every day
 at a set time is scheduled from the Mac, and the phone shows that schedule without
 changing it; moving a loop to another machine is done from the Mac too). Opening a task keeps the
-navbar; the back arrow is the first key in the shortcut bar.
+navbar; the back key stays pinned at the left end of the shortcut bar and the keyboard
+key at the right, while the keys between them scroll, tick as each one passes, and come
+to rest with a key beside the back key. One gap, set for the phone's width, runs between
+the keys and beside the back and keyboard keys, so the first view shows whole keys evenly
+spaced from the back key to the keyboard key; the last stop lines up with the keyboard key
+too. A key cut off at either end fades out, and
+a swipe that starts on the back or keyboard key scrolls the keys as well. On an iPad, once
+the bar has room for every key in two halves (about 820 points at the standard text
+size), it splits in two like a keyboard: the back key, esc,
+⏎, /, ^C and ⇧tab on the left, the arrows, PgUp, PgDn and the keyboard key on the right.
 
 The speech bubble at the navbar's right corner opens the **Lead**, the chat that reads
 the board and steers its agents. On the phone it runs on the box itself (a **v24 box**;
@@ -802,6 +815,16 @@ the installer says so — it still can't be protected from the OOM killer, becau
 lowering the score needs `CAP_SYS_RESOURCE` and systemd *silently ignores* the
 setting in a user unit rather than failing.
 
+The other cause is an agent on the box. Port 8787 is also `wrangler dev`'s default,
+and an agent freeing it for its own server kills whatever listens there, which is
+the engine. systemd counts a death by SIGTERM (or SIGHUP, SIGINT, SIGPIPE) as a
+clean exit, so `Restart=on-failure` alone left the engine down until someone started
+it by hand. The unit therefore also sets
+`RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE`: the engine is back about 2
+seconds later and its agents never stop. `systemctl stop` and `restart` are
+unaffected. A unit written by an older installer lacks the line until the box is
+updated; `journalctl -u ateam` then shows `code=killed, signal=TERM` and no restart.
+
 Which one you have:
 
 ```bash
@@ -825,7 +848,7 @@ The connection menu surfaces the real error inline. Common ones:
 | Board is empty after connecting | The box has no registered projects yet — add one from the box's filesystem via **Add project** (or register a repo path on the box). |
 | Agents run but commits fail | The box has no git identity — `git config --global user.name/user.email` (step 0). |
 | Antigravity says the board tools are unavailable | Ateam gives Antigravity its board tools through one plugin in `~/.gemini/config/plugins/ateam-board`, written when an Antigravity tab starts. It starts its tool servers with the CLI so they are ready for the first prompt; in an `agy` you start yourself it does nothing. Check that folder exists and that `agy plugin list` shows `ateam-board (enabled)`. A folder of that name Ateam did not write stops the launch with "Antigravity configuration already exists": move it aside. If the CLI asks for permission to call a board tool, approve that call in the terminal. |
-| The agent picker is empty | The agent CLI isn't on the box's **login** PATH: `ssh <box> "bash -lc 'command -v claude'"`. |
+| The agent picker is empty | The agent CLI isn't on the box's interactive login PATH: `ssh <box> "bash -ilc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |
 | The iOS app won't connect | In order: is Tailscale's VPN toggle on on the phone (green only proves the path, not that anything is listening); is a daemon running at all (`systemctl status ateam`, or `--user` for a user unit); does it say `also listening on ws://…` (if not, it started before the address was set: check `~/.ateam/ws-addr` and restart it); does `sudo ufw status` allow the **tailscale0 interface**, not just port 22. |

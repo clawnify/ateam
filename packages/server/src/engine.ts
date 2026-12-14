@@ -426,6 +426,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		setStatus: async (req) => applySetStatus(db, req, sendTaskUpdated),
 		setWaiting: async (req) => applySetWaiting(db, req, waits, sendTaskUpdated),
+		userTimeZone: () => repo.getSettings(db).userTimeZone ?? undefined,
 		listPeers: async (callerTerminalId, search) => {
 			// Unsearched, the head of this machine's board: a busy one is more than an
 			// agent can read in one answer, and search finds the rest.

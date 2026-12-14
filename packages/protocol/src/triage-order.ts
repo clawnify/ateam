@@ -35,10 +35,53 @@ const BUCKET_RANK: Record<TriageBucket, number> = {
 /** A live wait sits between "an agent has it" and "finished": nothing to do yet. */
 const WAITING_RANK = 8;
 
-/** Is the task parked, and has its date passed? */
-export function waitState(t: Pick<TaskDTO, "waitingUntil">, now: number): "none" | "live" | "due" {
+/** Longest a single wait may be. A year is "someday", not a date to chase. The
+ *  engine refuses longer (waits.ts), and the clients' dialogs say so first. */
+export const MAX_WAIT_MS = 365 * 24 * 3600_000;
+
+/**
+ * The next moment a wait in `tasks` comes due by the clock, or null. A client
+ * looks again then: the engine's push may never come (a box asleep that cannot
+ * be woken), and the row must still turn due and rise on time.
+ */
+export function nextWaitDue(
+	tasks: readonly (Pick<TaskDTO, "waitingUntil"> & { waitingFiredAt?: number | null })[],
+	now: number,
+): number | null {
+	let next: number | null = null;
+	for (const t of tasks) {
+		if (waitState(t, now) !== "live" || t.waitingUntil == null) continue;
+		if (next == null || t.waitingUntil < next) next = t.waitingUntil;
+	}
+	return next;
+}
+
+/** Longest a client's wait timer runs before looking again: well under
+ *  setTimeout's ~24.8-day overflow, so a far wait is re-armed once a day. */
+const WAIT_RECHECK_MAX_MS = 24 * 3_600_000;
+
+/**
+ * How long a client waits before looking at the clock again, for the next due
+ * moment `nextDue` (from nextWaitDue at `tick`). A little past the moment, so a
+ * timer that fires on the dot already finds the wait due; at most a day, each
+ * tick arming the next.
+ */
+export function waitRecheckDelay(nextDue: number, tick: number, now: number): number {
+	return Math.min(Math.max(0, nextDue - Math.max(now, tick)) + 50, WAIT_RECHECK_MAX_MS);
+}
+
+/**
+ * Is the task parked, and has its date passed? Due by this client's clock, or
+ * because the engine says it fired: the clock covers a box asleep that cannot
+ * fire, and the engine's stamp covers a clock a little behind the box's, so the
+ * card turns due the moment the notification arrives.
+ */
+export function waitState(
+	t: Pick<TaskDTO, "waitingUntil"> & { waitingFiredAt?: number | null },
+	now: number,
+): "none" | "live" | "due" {
 	if (t.waitingUntil == null) return "none";
-	return t.waitingUntil > now ? "live" : "due";
+	return t.waitingUntil > now && t.waitingFiredAt == null ? "live" : "due";
 }
 
 /**
@@ -89,6 +132,30 @@ export function taskWaitingLabel(
 	if (t.waitingUntil > now) return `waiting for ${what} · ${relativeAge(now, t.waitingUntil)}`;
 	const ago = relativeAge(t.waitingUntil, now);
 	return `check on ${what} · due ${ago === "just now" ? "now" : `${ago} ago`}`;
+}
+
+/** A wait's date in the user's own locale and zone: "Thu 10 Dec, 09:00". */
+export function waitDateText(until: number): string {
+	return new Date(until).toLocaleString(undefined, {
+		weekday: "short",
+		day: "numeric",
+		month: "short",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+}
+
+/**
+ * The longer account a hover gives: the card line plus the date itself, since a
+ * relative "13h" alone does not say whether that is tonight or tomorrow morning.
+ */
+export function taskWaitingTitle(
+	t: Pick<TaskDTO, "waitingUntil" | "waitingReason">,
+	now: number,
+): string | null {
+	const line = taskWaitingLabel(t, now);
+	if (line == null || t.waitingUntil == null) return null;
+	return `${line.charAt(0).toUpperCase()}${line.slice(1)} (${waitDateText(t.waitingUntil)})`;
 }
 
 // The card's age label lives in shared/ now, so the Lead's get_board words an

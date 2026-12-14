@@ -243,6 +243,29 @@ jobs:
           echo "MainPID $old -> $main; daemons: $daemons"
           [ "$main" != "$old" ]
           [ "$daemons" = "$main" ]
+      # An agent on the box freeing port 8787 for wrangler dev SIGTERMs whatever
+      # listens there, as the box user. systemd counts that as a clean exit, so
+      # the unit must force a restart or the engine stays down (2026-12-09).
+      - name: Check a SIGTERM from the box user brings the engine back
+        run: |
+          old="$(systemctl show -p MainPID --value ateam.service)"
+          sudo -u tester kill -TERM "$old"
+          main=0
+          for _ in $(seq 1 20); do
+            sleep 1
+            main="$(systemctl show -p MainPID --value ateam.service)"
+            if systemctl is-active --quiet ateam.service && [ "$main" != 0 ] && [ "$main" != "$old" ]; then break; fi
+          done
+          echo "MainPID $old -> $main"
+          systemctl is-active ateam.service
+          [ "$main" != 0 ] && [ "$main" != "$old" ]
+          for _ in $(seq 1 20); do
+            daemons="$(pgrep -f "$DAEMON_PAT" | paste -sd ' ')"
+            [ "$daemons" = "$main" ] && break
+            sleep 1
+          done
+          echo "daemons: $daemons"
+          [ "$daemons" = "$main" ]
       - name: Check the re-run moved TaskWindow to this release's pin
         run: |
           pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
