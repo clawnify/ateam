@@ -561,8 +561,8 @@ export function MachineMap({
 			<PopoverContent align="end" className="mmap-pop w-[340px] p-3">
 				<div className="mmap-pop-title">{name(member)}</div>
 				<ul>
-					{all.map((p) => (
-						<li key={p.text}>{p.text}</li>
+					{all.map((p, i) => (
+						<li key={`${i}:${p.text}`}>{p.text}</li>
 					))}
 				</ul>
 				<div className="mmap-pop-actions">

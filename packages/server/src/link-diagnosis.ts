@@ -29,7 +29,8 @@ export interface TailnetPeer {
  *  or null when Tailscale couldn't be asked. */
 export type TailnetWhois = TailnetPeer | "unlisted" | null;
 
-/** What `tailscale status --json` says, only read when a name can't be looked up. */
+/** What `tailscale status --json` says, only read when a name needs Tailscale's
+ *  peer table (a lookup failure on a direct box, or a `*.ts.net` name on userspace). */
 export interface TailnetStatus {
 	Self?: TailnetSelf;
 	Peer?: Record<
@@ -37,6 +38,7 @@ export interface TailnetStatus {
 		{
 			HostName?: string;
 			DNSName?: string;
+			TailscaleIPs?: string[];
 		}
 	>;
 }
@@ -166,6 +168,12 @@ function ago(iso: string, now: number): string | null {
 	return `${Math.round(h / 24)} days ago`;
 }
 
+function matchesPeerName(peer: { HostName?: string; DNSName?: string }, host: string): boolean {
+	const name = host.toLowerCase().replace(/\.$/, "");
+	const dns = peer.DNSName?.toLowerCase().replace(/\.$/, "");
+	return peer.HostName?.toLowerCase() === name || dns === name || dns?.split(".")[0] === name;
+}
+
 /**
  * Why the link to `url` failed with `failure` (the dial's own message), or null
  * when this box can't tell more than that message does: an address off the
@@ -182,34 +190,41 @@ export async function diagnoseLink(
 	try {
 		const u = new URL(url);
 		host = u.hostname.replace(/^\[|\]$/g, "");
-		port = Number(u.port) || 80;
+		port = Number(u.port) || (u.protocol === "wss:" || u.protocol === "https:" ? 443 : 80);
 	} catch {
 		return null;
 	}
 	const literal = /^[\d.]+$/.test(host) || host.includes(":");
 	let addr = host;
 	if (!literal) {
-		try {
-			addr = await deps.lookup(host);
-		} catch (e) {
-			const code = (e as { code?: string }).code;
-			if (!code || !NO_NAME.has(code)) return null;
-			// Tailscale lists a machine by that name, yet this box can't look it up: its
-			// DNS settings don't come from Tailscale. Userspace Tailscale (boxd) serves no
-			// names to other programs, so the setting wouldn't help there.
-			const name = host.toLowerCase();
-			const listed =
-				deps.direct() &&
-				Object.values((await deps.status())?.Peer ?? {}).some(
-					(p) =>
-						p.HostName?.toLowerCase() === name || p.DNSName?.toLowerCase().split(".")[0] === name,
-				);
-			return {
-				reason: listed
-					? `this box can't look up ${host}, a machine on your tailnet: turn on Tailscale's DNS here (tailscale set --accept-dns)`
-					: `this box can't look up the name ${host}`,
-				cause: { kind: "lookup", host },
-			};
+		if (!deps.direct() && isTailnetHost(host)) {
+			// Userspace Tailscale (`tailscale nc`) resolves *.ts.net inside tailscaled,
+			// not through system DNS, so resolve it from Tailscale's peer table instead.
+			const peer = Object.values((await deps.status())?.Peer ?? {}).find((p) =>
+				matchesPeerName(p, host),
+			);
+			const ip = peer?.TailscaleIPs?.[0];
+			if (!ip) return null;
+			addr = ip;
+		} else {
+			try {
+				addr = await deps.lookup(host);
+			} catch (e) {
+				const code = (e as { code?: string }).code;
+				if (!code || !NO_NAME.has(code)) return null;
+				// Tailscale lists a machine by that name, yet this box can't look it up: its
+				// DNS settings don't come from Tailscale. Userspace Tailscale (boxd) serves no
+				// names to other programs, so the setting wouldn't help there.
+				const listed =
+					deps.direct() &&
+					Object.values((await deps.status())?.Peer ?? {}).some((p) => matchesPeerName(p, host));
+				return {
+					reason: listed
+						? `this box can't look up ${host}, a machine on your tailnet: turn on Tailscale's DNS here (tailscale set --accept-dns)`
+						: `this box can't look up the name ${host}`,
+					cause: { kind: "lookup", host },
+				};
+			}
 		}
 	}
 	if (!isTailnetHost(addr)) return null;

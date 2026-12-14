@@ -399,6 +399,39 @@ describe("links to other boxes", () => {
 				reason: "it's off your tailnet",
 				cause: { kind: "offline" },
 			});
+			// A repeat failure with the same raw error keeps the prior diagnosis until the new one resolves.
+			let releaseDiag: (() => void) | null = null;
+			const secondDiag = new Promise<void>((r) => {
+				releaseDiag = r;
+			});
+			const retryLinks = new BoxLinks({
+				dataDir: dir(),
+				connect: () => {
+					throw new Error("connection refused");
+				},
+				retryMs: [25],
+				callTimeoutMs: 500,
+				diagnose: async () => {
+					if (failures.length >= 2) await secondDiag;
+					failures.push("diag");
+					return { reason: "it's off your tailnet", cause: { kind: "offline" } };
+				},
+			});
+			try {
+				await retryLinks.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+				await new Promise((r) => setTimeout(r, 10));
+				expect(retryLinks.status()[0]?.cause).toEqual({ kind: "offline" });
+				// Wait for the retry to fail while its second diagnosis is still pending.
+				await new Promise((r) => setTimeout(r, 40));
+				expect(retryLinks.status()[0]).toMatchObject({
+					state: "unreachable",
+					reason: "it's off your tailnet",
+					cause: { kind: "offline" },
+				});
+			} finally {
+				releaseDiag?.();
+				retryLinks.dispose();
+			}
 			boxes[BETA] = fakeBox([]);
 			await new Promise((r) => setTimeout(r, 150));
 			const [now] = links.status();

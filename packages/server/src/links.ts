@@ -112,6 +112,8 @@ interface Live {
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
 	reason?: string;
+	/** The dial's own error behind the current diagnosis, so a repeat retry keeps it. */
+	rawReason?: string;
 	/** Why it failed before the other box answered, when this box could tell. */
 	cause?: BoxLinkCause;
 	/** A stored link's next dial; an attached link's check that it still answers. */
@@ -1269,6 +1271,7 @@ export class BoxLinks implements PeerRelay {
 		l.connectedId = randomUUID();
 		l.state = "connected";
 		l.reason = undefined;
+		l.rawReason = undefined;
 		l.cause = undefined;
 		this.log(`[ateam] ${l.stored.name} answers again`);
 	}
@@ -1301,8 +1304,9 @@ export class BoxLinks implements PeerRelay {
 		try {
 			conn = this.connect(l.stored.url);
 		} catch (e) {
-			this.down(l, "unreachable", message(e));
-			return this.explain(l);
+			const raw = message(e);
+			this.down(l, "unreachable", raw, true);
+			return this.explain(l, raw);
 		}
 		const rpc = createRpcClient(conn.transport);
 		rpc.on("browserAccessChanged", (access) => {
@@ -1351,6 +1355,7 @@ export class BoxLinks implements PeerRelay {
 			l.connectedId = randomUUID();
 			l.state = "connected";
 			l.reason = undefined;
+			l.rawReason = undefined;
 			l.cause = undefined;
 			l.attempt = 0;
 			up = true;
@@ -1370,32 +1375,46 @@ export class BoxLinks implements PeerRelay {
 		} catch (e) {
 			conn.close();
 			if (l.close !== conn.close || l.stopped) return;
-			this.down(l, code ? "refused" : "unreachable", message(e));
-			if (!answered) this.explain(l);
+			const raw = message(e);
+			this.down(l, code ? "refused" : "unreachable", raw, !answered);
+			if (!answered) this.explain(l, raw);
 		}
 	}
 
 	/** Find out why a dial failed and say so in place of the dial's own message, unless
 	 *  the link has moved on by then (connected, dialled again, or dropped). */
-	private explain(l: Live): void {
-		const { state, reason, attempt } = l;
-		void this.diagnose(l.stored.url, reason ?? "")
+	private explain(l: Live, raw: string): void {
+		const { state, attempt } = l;
+		void this.diagnose(l.stored.url, raw)
 			.then((d) => {
-				if (!d || l.stopped || l.state !== state || l.attempt !== attempt || l.reason !== reason)
-					return;
-				l.reason = d.reason;
-				l.cause = d.cause;
+				if (l.stopped || l.state !== state || l.attempt !== attempt) return;
+				if (d) {
+					l.reason = d.reason;
+					l.cause = d.cause;
+				} else {
+					l.reason = raw;
+					l.cause = undefined;
+				}
 			})
 			.catch((e) => this.log(`[ateam] why ${l.stored.name} is out of reach: ${message(e)}`));
 	}
 
 	/** Not connected, and why; try again later unless it was dropped. */
-	private down(l: Live, state: "unreachable" | "refused", reason: string): void {
+	private down(
+		l: Live,
+		state: "unreachable" | "refused",
+		reason: string,
+		keepDiagnosis = false,
+	): void {
 		l.rpc = null;
 		l.authorityConfirmed = false;
+		const keep = keepDiagnosis && l.rawReason === reason && l.cause !== undefined;
 		l.state = state;
-		l.reason = reason;
-		l.cause = undefined;
+		l.rawReason = keepDiagnosis ? reason : undefined;
+		if (!keep) {
+			l.reason = reason;
+			l.cause = undefined;
+		}
 		if (l.stopped) return;
 		const wait = this.retryMs[Math.min(l.attempt, this.retryMs.length - 1)] ?? 60_000;
 		l.attempt++;

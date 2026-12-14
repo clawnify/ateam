@@ -30,8 +30,12 @@ const PEERS: Record<string, TailnetPeer> = {
 const STATUS: TailnetStatus = {
 	Self: SELF,
 	Peer: {
-		a: { HostName: "go-test" },
-		e: { HostName: "ateam-c5s2", DNSName: "ateam-c5s2.tail1.ts.net." },
+		a: { HostName: "go-test", TailscaleIPs: ["100.64.0.2"] },
+		e: {
+			HostName: "ateam-c5s2",
+			DNSName: "ateam-c5s2.tail1.ts.net.",
+			TailscaleIPs: ["100.64.0.4"],
+		},
 	},
 };
 
@@ -108,6 +112,13 @@ describe("why a link failed", () => {
 				"this box can't look up ateam-c5s2, a machine on your tailnet: turn on Tailscale's DNS here (tailscale set --accept-dns)",
 			cause: { kind: "lookup", host: "ateam-c5s2" },
 		});
+		// Full *.ts.net DNS names also count as listed on a direct box.
+		const fqdn = await diagnoseLink("ws://ateam-c5s2.tail1.ts.net:8787", CLOSED, deps());
+		expect(fqdn).toEqual({
+			reason:
+				"this box can't look up ateam-c5s2.tail1.ts.net, a machine on your tailnet: turn on Tailscale's DNS here (tailscale set --accept-dns)",
+			cause: { kind: "lookup", host: "ateam-c5s2.tail1.ts.net" },
+		});
 		// A name Tailscale doesn't list, no Tailscale, or userspace Tailscale: no fix to offer.
 		const bare = "this box can't look up the name ateam-c5s2";
 		let statusOnUserspace = 0;
@@ -124,6 +135,25 @@ describe("why a link failed", () => {
 		])
 			expect((await diagnoseLink("ws://ateam-c5s2:8787", CLOSED, deps(over)))?.reason).toBe(bare);
 		expect(statusOnUserspace).toBe(0);
+	});
+
+	it("resolves *.ts.net names from Tailscale on userspace boxes instead of blaming system DNS", async () => {
+		let dnsCalls = 0;
+		const userspace = deps({
+			direct: () => false,
+			lookup: async () => {
+				dnsCalls++;
+				throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+			},
+		});
+		const d = await diagnoseLink("ws://ateam-c5s2.tail1.ts.net:8787", TIMED_OUT, userspace);
+		expect(dnsCalls).toBe(0);
+		expect(d).toEqual({
+			reason: "it's off your tailnet (last seen 3 h ago)",
+			cause: { kind: "offline", lastSeen: "2026-12-09T09:00:00Z" },
+		});
+		// Unknown *.ts.net name on userspace keeps the dial's own message rather than blaming DNS.
+		expect(await diagnoseLink("ws://ghost.tail1.ts.net:8787", TIMED_OUT, userspace)).toBeNull();
 	});
 
 	it("says Tailscale doesn't list an address it has no machine for", async () => {
