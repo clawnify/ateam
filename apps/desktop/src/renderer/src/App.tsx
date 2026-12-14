@@ -118,7 +118,12 @@ import { PageFrame } from "./components/PageFrame";
 import { PanelRightFilled } from "./components/PanelRightFilled";
 import { ProjectPicker, ProjectSwitcher, ProjectTitle } from "./components/ProjectSwitcher";
 import { PromptComposer } from "./components/PromptComposer";
-import { ProposalNote, ProposalStrip, proposalLabel } from "./components/Proposals";
+import {
+	ProposalNote,
+	ProposalStrip,
+	proposalLabel,
+	TerminalProposalStrip,
+} from "./components/Proposals";
 import { QuestionCard } from "./components/QuestionCard";
 import { RailTile } from "./components/RailTile";
 import { type SectionId, type SettingsJump, SettingsPanel } from "./components/SettingsPanel";
@@ -4932,6 +4937,34 @@ export function TaskPanel({
 								taskId: task.id,
 								proposalId,
 								outcome: "dismissed",
+							});
+						})
+					}
+				/>
+			)}
+			{!!task.terminalProposals?.length && (
+				<TerminalProposalStrip
+					proposals={task.terminalProposals}
+					shellTabs={tabs
+						.filter((t) => t.live && t.session.agentId === "shell")
+						.map((t) => ({ terminalId: t.session.terminalId, label: t.label }))}
+					onRun={(proposalId, command, targetTerminalId) =>
+						run(async () => {
+							const { terminalId: tid } = await window.ateam.tasks.runTerminalProposal({
+								taskId: task.id,
+								proposalId,
+								command,
+								terminalId: targetTerminalId,
+							});
+							await refreshSessions();
+							showCompanionTerminal(tid);
+						})
+					}
+					onDismiss={(proposalId) =>
+						void run(async () => {
+							await window.ateam.tasks.dismissTerminalProposal({
+								taskId: task.id,
+								proposalId,
 							});
 						})
 					}

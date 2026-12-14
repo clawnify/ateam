@@ -73,7 +73,7 @@ import { createIssueTask } from "./issue-tasks";
 import { refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
 import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
-import type { ClearProposalRequest } from "./proposals";
+import type { ClearProposalRequest, RunTerminalProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
 import {
@@ -518,6 +518,28 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// The user created a proposed task or loop, or dismissed it (proposals.ts).
 		[CH.tasksClearProposal]: async (req: ClearProposalRequest) => {
 			engine.clearProposal(req);
+			return toTaskDTO(
+				repo.getTask(db, req.taskId)!,
+				false,
+				taskSessionAgents(db, services.pty, req.taskId),
+				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+			);
+		},
+		// The user confirmed a terminal command proposal: runs atomically on this engine.
+		[CH.tasksRunTerminalProposal]: async (req: RunTerminalProposalRequest) => {
+			const { terminalId } = engine.runTerminalProposal(req);
+			return {
+				task: toTaskDTO(
+					repo.getTask(db, req.taskId)!,
+					false,
+					taskSessionAgents(db, services.pty, req.taskId),
+					boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+				),
+				terminalId,
+			};
+		},
+		[CH.tasksDismissTerminalProposal]: async (req: { taskId: string; proposalId: string }) => {
+			engine.dismissTerminalProposal(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
@@ -1092,7 +1114,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// shell where it stood, which is all it ever was.
 			if (dead.agentId === "shell") {
 				repo.updateSession(db, dead.id, { exitReason: "restored" });
-				return spawnShellInTask(services, engine.sendTaskUpdated, task);
+				return spawnShellInTask(services, engine.sendTaskUpdated, task, { label: dead.label });
 			}
 			// With a known conversation, resume THAT one. Without (a harness that
 			// mints its own ids, or a tab that started life as a `--continue`),

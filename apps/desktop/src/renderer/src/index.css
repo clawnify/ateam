@@ -5445,6 +5445,65 @@ input {
 	font-size: 12px;
 	color: var(--text-dim);
 }
+.proposal-terminal {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	padding: 6px 8px 8px 12px;
+}
+.proposal-terminal-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.proposal-target {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.proposal-switch {
+	padding: 1px 6px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	cursor: pointer;
+}
+.proposal-switch:hover {
+	border-color: var(--border-hover);
+	color: var(--text);
+}
+.proposal-run-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.proposal-terminal-reason {
+	font-size: 12px;
+	color: var(--text-dim);
+}
+.proposal-terminal-cmd {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg);
+	color: var(--text);
+	font-family: ui-monospace, Menlo, monospace;
+	font-size: 12px;
+	line-height: 1.45;
+	resize: vertical;
+}
+.proposal-terminal-cmd:focus {
+	outline: none;
+	border-color: var(--border-focus);
+}
 .proposal-note {
 	display: flex;
 	flex-direction: column;

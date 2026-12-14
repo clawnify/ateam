@@ -217,6 +217,10 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			setWaiting: (id, wait) => call<TaskDTO>(CH.tasksSetWaiting, [id, wait]),
 			answerQuestion: (input) => call<TaskDTO>(CH.tasksAnswerQuestion, [input]),
 			clearProposal: (input) => call<TaskDTO>(CH.tasksClearProposal, [input]),
+			runTerminalProposal: (input) =>
+				call<{ task: TaskDTO; terminalId: string }>(CH.tasksRunTerminalProposal, [input]),
+			dismissTerminalProposal: (input) =>
+				call<TaskDTO>(CH.tasksDismissTerminalProposal, [input]),
 			cleanupPreview: (projectId) => call<CleanupReport>(CH.tasksCleanupPreview, [projectId]),
 			cleanupCandidates: (projectId) =>
 				call<CleanupCandidate[]>(CH.tasksCleanupCandidates, [projectId]),

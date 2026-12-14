@@ -74,6 +74,8 @@ describe("createDispatcher", () => {
 		const d = createDispatcher(engine);
 		// Representative engine methods are routed…
 		expect(d.methods).toContain(CH.tasksList);
+		expect(d.methods).toContain(CH.tasksRunTerminalProposal);
+		expect(d.methods).toContain(CH.tasksDismissTerminalProposal);
 		expect(d.methods).toContain(CH.gitCommit);
 		expect(d.methods).toContain(CH.ptyWrite);
 		// …and the Electron-only handlers are NOT (they live in the desktop shell).
@@ -1427,5 +1429,39 @@ describe("a call made before the PTY daemon has attached", () => {
 		live.add("still-running");
 		attach();
 		expect((await listing).map((s) => s.terminalId)).toEqual(["still-running"]);
+	});
+
+	it("restores a stranded named shell tab keeping its label", async () => {
+		const db = createTestDb();
+		const { engine } = makeEngine(db);
+		const d = createDispatcher(engine);
+		const dir = "/tmp/ateam-shell-label-restore";
+		const project = repo.upsertProject(db, { repoPath: dir, name: "R", defaultBranch: "main" });
+		const task = repo.createTask(db, {
+			projectId: project!.id,
+			name: "dev",
+			slug: "dev",
+			branch: "dev",
+			baseBranch: "main",
+			worktreePath: dir,
+		});
+		const stranded = repo.createSession(db, {
+			taskId: task.id,
+			agentId: "shell",
+			terminalId: "old-shell",
+			label: "Dev server",
+			cwd: dir,
+		});
+		repo.updateSession(db, stranded.id, { exitedAt: 2, exitReason: "stranded" });
+
+		const restored = (await d.handle(CH.ptyRestoreSession, [
+			{ taskId: task.id, terminalId: "old-shell" },
+		])) as { terminalId: string };
+		expect(restored.terminalId).not.toBe("old-shell");
+		const live = (await d.handle(CH.ptyListForTask, [task.id])) as {
+			terminalId: string;
+			label?: string | null;
+		}[];
+		expect(live).toEqual([expect.objectContaining({ terminalId: restored.terminalId, label: "Dev server" })]);
 	});
 });

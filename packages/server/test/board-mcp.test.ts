@@ -16,6 +16,7 @@ function fakeBoard() {
 		askUser: unknown[];
 		showPage: unknown[];
 		propose: unknown[];
+		proposeTerminal: unknown[];
 		listPeers: unknown[];
 	} = {
 		setStatus: [],
@@ -25,6 +26,7 @@ function fakeBoard() {
 		askUser: [],
 		showPage: [],
 		propose: [],
+		proposeTerminal: [],
 		listPeers: [],
 	};
 	const board: BoardHandlers = {
@@ -61,6 +63,10 @@ function fakeBoard() {
 		propose: async (req) => {
 			calls.propose.push(req);
 			return { ok: true, reason: "proposed" };
+		},
+		proposeTerminal: async (req) => {
+			calls.proposeTerminal.push(req);
+			return { ok: true, reason: "proposed terminal" };
 		},
 	};
 	return { board, calls };
@@ -112,6 +118,7 @@ describe("dispatchMcp", () => {
 				"show_page",
 				"propose_task",
 				"propose_loop",
+				"propose_terminal",
 			]);
 		}
 	});
@@ -485,5 +492,45 @@ describe("propose_task and propose_loop", () => {
 			true,
 		);
 		expect(calls.propose).toHaveLength(0);
+	});
+
+	it("propose_terminal forwards command, name, reason and terminalId for verified callers only", async () => {
+		const { board, calls } = fakeBoard();
+		const ok = await dispatchMcp(
+			propose("propose_terminal", {
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			}),
+			board,
+			verified,
+		);
+		expect(ok.kind === "json" && (ok.body as { result: { isError: boolean } }).result.isError).toBe(
+			false,
+		);
+		expect(calls.proposeTerminal).toEqual([
+			{
+				callerTerminalId: "term-1",
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			},
+		]);
+		const unverified = await dispatchMcp(
+			propose("propose_terminal", { command: "ls" }),
+			board,
+			{ callerTerminalId: "term-1" },
+		);
+		expect(
+			unverified.kind === "json" &&
+				(unverified.body as { result: { isError: boolean } }).result.isError,
+		).toBe(true);
+		expect(calls.proposeTerminal).toHaveLength(1);
+	});
+
+	it("BOARD_INSTRUCTIONS stays free of quotes and backslashes for Codex TOML quoting", () => {
+		expect(BOARD_INSTRUCTIONS).not.toMatch(/['"\\]/);
 	});
 });

@@ -634,14 +634,22 @@ export class PeerMessenger {
 		if (!caller || !this.isOpenAgent(caller))
 			throw new Error("only a live agent can list its task's tabs");
 		return this.openTabs(caller.taskId)
-			.filter(({ session }) => this.isOpenAgent(session))
-			.map(({ session, label }) => ({
-				label,
-				agent: session.agentId,
-				status: session.status,
-				address: tabAddress(caller.taskId, session.peerRouteId ?? session.terminalId),
-				...(session.terminalId === callerTerminalId ? { you: true } : {}),
-			}));
+			.filter(({ session }) => this.isOpenAgent(session) || session.agentId === "shell")
+			.map(({ session, label }) =>
+				session.agentId === "shell"
+					? {
+							label,
+							agent: "shell" as const,
+							terminalId: session.terminalId,
+						}
+					: {
+							label,
+							agent: session.agentId,
+							status: session.status,
+							address: tabAddress(caller.taskId, session.peerRouteId ?? session.terminalId),
+							...(session.terminalId === callerTerminalId ? { you: true } : {}),
+						},
+			);
 	}
 
 	private openTabs(taskId: string) {
