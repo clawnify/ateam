@@ -371,6 +371,45 @@ describe("links to other boxes", () => {
 		links.dispose();
 	});
 
+	it("says why a link failed when the box can tell, until it connects", async () => {
+		const boxes: Record<string, ReturnType<typeof fakeBox> | "down"> = { [BETA]: "down" };
+		const failures: string[] = [];
+		const links = new BoxLinks({
+			dataDir: dir(),
+			connect: (url) => {
+				const box = boxes[url];
+				if (!box || box === "down") throw new Error("connection refused");
+				return pipe(box);
+			},
+			retryMs: [60],
+			callTimeoutMs: 500,
+			diagnose: async (url, failure) => {
+				failures.push(failure);
+				return url === BETA
+					? { reason: "it's off your tailnet", cause: { kind: "offline" } }
+					: null;
+			},
+		});
+		try {
+			await links.set({ self: "alpha", links: [{ name: "beta", url: BETA }] });
+			await new Promise((r) => setTimeout(r, 10));
+			expect(failures[0]).toBe("connection refused");
+			expect(links.status()[0]).toMatchObject({
+				state: "unreachable",
+				reason: "it's off your tailnet",
+				cause: { kind: "offline" },
+			});
+			boxes[BETA] = fakeBox([]);
+			await new Promise((r) => setTimeout(r, 150));
+			const [now] = links.status();
+			expect(now?.state).toBe("connected");
+			expect(now?.reason).toBeUndefined();
+			expect(now?.cause).toBeUndefined();
+		} finally {
+			links.dispose();
+		}
+	});
+
 	it("reports a box it can't reach, while the others still answer", async () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const links = linksTo({ [BETA]: beta, [GAMMA]: "down" });

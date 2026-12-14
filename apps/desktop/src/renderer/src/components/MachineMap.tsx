@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { CrossBoxStatusDTO, MacLinkStatusDTO } from "../../../shared/host";
 import { type BoxRow, engineLabel } from "../boxes-settings";
+import { linkProblems, type MapProblem, TAILSCALE_MACHINES } from "../machine-map-problems";
 import { type BoxActions, statusLine } from "./BoxPage";
 import { Button } from "./ui/button";
 import {
@@ -20,6 +21,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 
 // Settings → Boxes: which machines reach each other, drawn as Dawnguard draws a cloud
 // (wiki: machine-map.md). A Boxes frame holds every machine as a square tile, in three
@@ -29,7 +31,9 @@ import {
 // cross-box (main/cross-box.ts) and not in client.unlinked, and this Mac is linked when
 // its link is on (main/mac-link.ts). Shared browsers are a column of their own, and a
 // wire runs from a box to the Chrome (or Chrome and desktop) it uses; no wire, its own.
-// Every drag has a menu item that does the same, for the keyboard.
+// Every drag has a menu item that does the same, for the keyboard. A link that fails
+// is shown on the machine that can fix it (machine-map-problems.ts), and its "!"
+// opens the whole reason with the way to fix it.
 
 const IPC_PREFIX = /^Error invoking remote method '[^']+': (Error: )?/;
 const errorText = (e: unknown) =>
@@ -516,10 +520,16 @@ export function MachineMap({
 		return row?.state === "connected" ? "on" : row?.state === "asleep" ? "asleep" : "off";
 	};
 
-	const problemsOf = (alias: string): string[] => {
-		const out: string[] = [];
+	const links = linkProblems({
+		boxes: cross.boxes,
+		linked: boxIn,
+		up: (alias) => rowOf(alias)?.state === "connected",
+		title: name,
+	});
+	const problemsOf = (alias: string): MapProblem[] => {
+		const out: MapProblem[] = [];
 		const c = crossOf(alias);
-		if (c?.problem) out.push(c.problem);
+		if (c?.problem) out.push({ text: c.problem });
 		const m = macOf(alias);
 		// One "update it" is enough for a box too old for either link.
 		if (
@@ -528,17 +538,52 @@ export function MachineMap({
 			m?.problem &&
 			!(c?.problem?.startsWith("Update") && m.problem.startsWith("Update"))
 		)
-			out.push(m.problem);
-		if (boxIn(alias))
-			for (const l of c?.links ?? []) {
-				const target = rowOf(l.name);
-				if (l.state === "connected" || l.state === "connecting" || target?.state !== "connected")
-					continue;
-				if (!boxIn(l.name)) continue;
-				out.push(`Can't reach ${target.title}${l.reason ? `: ${l.reason}` : ""}`);
-			}
+			out.push({ text: m.problem });
+		out.push(...(links.get(alias) ?? []));
 		return out;
 	};
+
+	/** The "!" on a tile: every problem in full, and where to fix it. */
+	const badge = (member: string, all: MapProblem[]) => (
+		<Popover>
+			<PopoverTrigger asChild>
+				{/* Tailwind, not index.css: the trigger's data-slot puts it under the slot
+				    layer's button reset, which only utilities come after. */}
+				<button
+					type="button"
+					className="grid size-[17px] flex-none cursor-pointer place-items-center rounded-[4px] bg-destructive/18 font-bold text-[11px] text-destructive hover:bg-destructive/30 focus-visible:outline focus-visible:outline-foreground"
+					aria-label={`${name(member)}: what's wrong`}
+					onPointerDown={(e) => e.stopPropagation()}
+				>
+					!
+				</button>
+			</PopoverTrigger>
+			<PopoverContent align="end" className="mmap-pop w-[340px] p-3">
+				<div className="mmap-pop-title">{name(member)}</div>
+				<ul>
+					{all.map((p) => (
+						<li key={p.text}>{p.text}</li>
+					))}
+				</ul>
+				<div className="mmap-pop-actions">
+					{all.some((p) => p.tailscale) ? (
+						<Button
+							size="xs"
+							variant="outline"
+							onClick={() => void window.ateamHost.openConsole(TAILSCALE_MACHINES)}
+						>
+							Open Tailscale's machines
+						</Button>
+					) : null}
+					{member === MAC ? null : (
+						<Button size="xs" variant="outline" onClick={() => onOpenBox(member)}>
+							Open its page
+						</Button>
+					)}
+				</div>
+			</PopoverContent>
+		</Popover>
+	);
 
 	const menuFor = (member: string) => {
 		const isMac = member === MAC;
@@ -651,7 +696,7 @@ export function MachineMap({
 				key={member}
 				className={`mmap-card${asleep ? " asleep" : ""}${dragging ? " lifted" : ""}`}
 				data-member={member}
-				title={[name(member), row?.detail ?? "", state, ...problems, ...more]
+				title={[name(member), row?.detail ?? "", state, ...problems.map((p) => p.text), ...more]
 					.filter(Boolean)
 					.join("\n")}
 				onPointerDown={(e) => onPointerDown(e, "card", member)}
@@ -684,18 +729,16 @@ export function MachineMap({
 					{needsYou.has(member) ? (
 						<span className="box-card-dot" role="img" aria-label="needs you" />
 					) : null}
-					{problems.length || failed ? (
-						<span className="mmap-badge" aria-hidden="true">
-							!
-						</span>
-					) : null}
+					{problems.length || failed
+						? badge(member, failed ? [{ text: state }, ...problems] : problems)
+						: null}
 					{menuFor(member)}
 				</div>
 				<div className="mmap-foot">
 					<div className="mmap-name">{name(member)}</div>
 					<div className={`mmap-meta${failed ? " mmap-failed" : ""}`}>{state}</div>
 					{problems.length ? (
-						<div className="mmap-problem">{problems[0]}</div>
+						<div className="mmap-problem">{problems[0]?.short ?? problems[0]?.text}</div>
 					) : more.length ? (
 						<div className="mmap-meta faint">{more[0]}</div>
 					) : null}
@@ -794,7 +837,7 @@ export function MachineMap({
 						{group(
 							"workers",
 							"Workers",
-							"run tasks · reach each other and the Leads",
+							"linked · run tasks, reach each other and the Leads",
 							<>
 								{meshMissing ? (
 									<div className="mmap-refuse">

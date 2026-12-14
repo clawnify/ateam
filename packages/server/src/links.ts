@@ -22,6 +22,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from "node:path";
 import {
 	type AggregateBackend,
+	type BoxLinkCause,
 	type BoxLinkDTO,
 	type BoxLinksSetDTO,
 	type BrowserAccess,
@@ -45,6 +46,7 @@ import {
 } from "@ateam/protocol";
 import WebSocket from "ws";
 import type { PeerRelay } from "./engine";
+import type { Diagnosis } from "./link-diagnosis";
 import type { PeerSearch, PeerView, SendResult } from "./peer-messages";
 import type { RpcExtension } from "./rpc";
 import { BROWSER_TIMEOUT, type BrowserReply, type BrowserService } from "./shared-browser";
@@ -110,6 +112,8 @@ interface Live {
 	close: (() => void) | null;
 	state: BoxLinkDTO["state"];
 	reason?: string;
+	/** Why it failed before the other box answered, when this box could tell. */
+	cause?: BoxLinkCause;
 	/** A stored link's next dial; an attached link's check that it still answers. */
 	timer: ReturnType<typeof setTimeout> | null;
 	attempt: number;
@@ -152,6 +156,7 @@ export class BoxLinks implements PeerRelay {
 	private readonly retryMs: readonly number[];
 	private readonly callTimeoutMs: number;
 	private readonly probeMs: number;
+	private readonly diagnose: (url: string, failure: string) => Promise<Diagnosis | null>;
 	private self: string | null = null;
 	private macBrowserDevice?: string;
 	private readonly browserMacs = new Map<string, RpcClient>();
@@ -201,6 +206,9 @@ export class BoxLinks implements PeerRelay {
 		probeMs?: number;
 		/** What this machine is called on the others, when no links:set says (the Mac). */
 		self?: string;
+		/** Why a dial failed (link-diagnosis.ts: the daemon's linkDiagnosis); null, or
+		 *  none given, keeps the dial's own message. */
+		diagnose?: (url: string, failure: string) => Promise<Diagnosis | null>;
 	}) {
 		this.path = join(opts.dataDir, LINKS_FILE);
 		this.pairedMac = opts.pairedMac ?? (() => true);
@@ -210,6 +218,7 @@ export class BoxLinks implements PeerRelay {
 		this.retryMs = opts.retryMs ?? LINK_RETRY_MS;
 		this.callTimeoutMs = opts.callTimeoutMs ?? LINK_CALL_TIMEOUT_MS;
 		this.probeMs = opts.probeMs ?? LINK_PROBE_MS;
+		this.diagnose = opts.diagnose ?? (async () => null);
 		const f = this.read();
 		this.macBrowserDevice = f.macBrowserDevice;
 		this.pair = f.leadPair ?? null;
@@ -728,6 +737,9 @@ export class BoxLinks implements PeerRelay {
 			url: l.stored.url,
 			state: l.state,
 			...(l.reason ? { reason: l.reason } : {}),
+			...(l.cause && (l.state === "unreachable" || l.state === "refused")
+				? { cause: l.cause }
+				: {}),
 			device: l.stored.device,
 			...(l.stored.browserAccess && { browserAccess: l.stored.browserAccess }),
 		}));
@@ -1257,6 +1269,7 @@ export class BoxLinks implements PeerRelay {
 		l.connectedId = randomUUID();
 		l.state = "connected";
 		l.reason = undefined;
+		l.cause = undefined;
 		this.log(`[ateam] ${l.stored.name} answers again`);
 	}
 
@@ -1288,7 +1301,8 @@ export class BoxLinks implements PeerRelay {
 		try {
 			conn = this.connect(l.stored.url);
 		} catch (e) {
-			return this.down(l, "unreachable", message(e));
+			this.down(l, "unreachable", message(e));
+			return this.explain(l);
 		}
 		const rpc = createRpcClient(conn.transport);
 		rpc.on("browserAccessChanged", (access) => {
@@ -1296,6 +1310,7 @@ export class BoxLinks implements PeerRelay {
 		});
 		l.close = conn.close;
 		let up = false;
+		let answered = false;
 		conn.transport.onClose?.(() => {
 			// Only the connection this link is on now: an earlier one closing late is old news.
 			if (l.close !== conn.close || l.stopped) return;
@@ -1310,6 +1325,7 @@ export class BoxLinks implements PeerRelay {
 				this.callTimeoutMs,
 				"the box",
 			)) as SystemInfo;
+			answered = true;
 			if (l.close !== conn.close || l.stopped) return;
 			if (code) {
 				const grant = await withTimeout(
@@ -1335,6 +1351,7 @@ export class BoxLinks implements PeerRelay {
 			l.connectedId = randomUUID();
 			l.state = "connected";
 			l.reason = undefined;
+			l.cause = undefined;
 			l.attempt = 0;
 			up = true;
 			l.supportsLeadRole = hello.supportsLeadRole;
@@ -1354,7 +1371,22 @@ export class BoxLinks implements PeerRelay {
 			conn.close();
 			if (l.close !== conn.close || l.stopped) return;
 			this.down(l, code ? "refused" : "unreachable", message(e));
+			if (!answered) this.explain(l);
 		}
+	}
+
+	/** Find out why a dial failed and say so in place of the dial's own message, unless
+	 *  the link has moved on by then (connected, dialled again, or dropped). */
+	private explain(l: Live): void {
+		const { state, reason, attempt } = l;
+		void this.diagnose(l.stored.url, reason ?? "")
+			.then((d) => {
+				if (!d || l.stopped || l.state !== state || l.attempt !== attempt || l.reason !== reason)
+					return;
+				l.reason = d.reason;
+				l.cause = d.cause;
+			})
+			.catch((e) => this.log(`[ateam] why ${l.stored.name} is out of reach: ${message(e)}`));
 	}
 
 	/** Not connected, and why; try again later unless it was dropped. */
@@ -1363,6 +1395,7 @@ export class BoxLinks implements PeerRelay {
 		l.authorityConfirmed = false;
 		l.state = state;
 		l.reason = reason;
+		l.cause = undefined;
 		if (l.stopped) return;
 		const wait = this.retryMs[Math.min(l.attempt, this.retryMs.length - 1)] ?? 60_000;
 		l.attempt++;
