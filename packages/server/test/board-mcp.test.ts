@@ -18,6 +18,7 @@ function fakeBoard() {
 		propose: unknown[];
 		proposeTerminal: unknown[];
 		listPeers: unknown[];
+		getHandoff: unknown[];
 	} = {
 		setStatus: [],
 		createSession: [],
@@ -28,10 +29,15 @@ function fakeBoard() {
 		propose: [],
 		proposeTerminal: [],
 		listPeers: [],
+		getHandoff: [],
 	};
 	const board: BoardHandlers = {
 		get: async () => ({ tasks: [{ taskId: "t1" }] }),
 		listSessions: async (caller) => [{ terminalId: caller, you: true }],
+		getHandoff: async (caller, before) => {
+			calls.getHandoff.push({ caller, before });
+			return { turns: [], earlier: null };
+		},
 		createSession: async (req) => {
 			calls.createSession.push(req);
 			return { taskId: "t1", terminalId: "new-terminal", agent: req.agent };
@@ -109,6 +115,7 @@ describe("dispatchMcp", () => {
 			expect(names).toEqual([
 				"get_board",
 				"list_sessions",
+				"get_handoff",
 				"create_session",
 				"set_status",
 				"set_waiting",
@@ -199,6 +206,34 @@ describe("dispatchMcp", () => {
 		if (r.kind === "json") {
 			expect((r.body as { error: { code: number } }).error.code).toBe(-32602);
 		}
+	});
+});
+
+describe("get_handoff", () => {
+	const call = (args: unknown) => rpc("tools/call", { name: "get_handoff", arguments: args });
+	const verified = { callerTerminalId: "term-1", callerVerified: true };
+	const result = (r: Awaited<ReturnType<typeof dispatchMcp>>) => {
+		if (r.kind !== "json") throw new Error("expected JSON");
+		return (r.body as { result: { content: { text: string }[]; isError: boolean } }).result;
+	};
+
+	it("reads the caller's own task, paging back with before", async () => {
+		const { board, calls } = fakeBoard();
+		expect(result(await dispatchMcp(call({}), board, verified)).isError).toBe(false);
+		const before = "2026-12-08T09:00:00.000Z";
+		expect(result(await dispatchMcp(call({ before }), board, verified)).isError).toBe(false);
+		expect(calls.getHandoff).toEqual([
+			{ caller: "term-1", before: undefined },
+			{ caller: "term-1", before: Date.parse(before) },
+		]);
+	});
+
+	it("refuses another task, a bad cursor and an unverified caller", async () => {
+		const { board, calls } = fakeBoard();
+		for (const args of [{ taskId: "other" }, { before: "yesterday-ish" }, { before: 5 }])
+			expect(result(await dispatchMcp(call(args), board, verified)).isError).toBe(true);
+		expect(result(await dispatchMcp(call({}), board, { callerTerminalId: "term-1" })).isError).toBe(true);
+		expect(calls.getHandoff).toHaveLength(0);
 	});
 });
 

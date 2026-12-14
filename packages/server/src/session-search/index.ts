@@ -78,22 +78,38 @@ const TURN_READERS: Record<string, (path: string) => Promise<TurnEntry[]>> = {
 	codex: readCodexTurns,
 };
 
+/** A turn with the session it came from: several agents can share a worktree. */
+export interface TaskTurn extends TurnEntry {
+	agentId: string;
+	/** The harness's own conversation id (SessionDigest.sessionId). */
+	sessionId: string;
+}
+
+/** Agents whose transcripts give up their turns (TURN_READERS). */
+export function readsTurns(agentId: string): boolean {
+	return agentId in TURN_READERS;
+}
+
 /**
  * Every turn of every session that ran in `worktree` from `since` on (epoch ms;
- * null for all of them), oldest first: what the user asked and what the agent
- * replied when each turn ended. The change steps read it as the agent's own
- * account of the work (change-steps.ts). Read fresh on every call: only the
- * index of WHICH sessions ran there is cached.
+ * null for all of them), oldest session first: what the user asked and what the
+ * agent replied when each turn ended. The change steps read it as the agent's
+ * own account of the work (change-steps.ts), and get_handoff as where the work
+ * stands (handoff.ts). Read fresh on every call: only the index of WHICH
+ * sessions ran there is cached.
  */
-export async function turnsFor(worktree: string, since: number | null): Promise<TurnEntry[]> {
+export async function turnsFor(worktree: string, since: number | null): Promise<TaskTurn[]> {
 	const digests = (await buildIndex([worktree])).sort(
 		(a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0),
 	);
-	const out: TurnEntry[] = [];
+	const out: TaskTurn[] = [];
 	for (const d of digests) {
 		const read = TURN_READERS[d.agentId];
-		if (!read) continue;
-		for (const turn of await read(d.path)) if (since === null || turn.at >= since) out.push(turn);
+		// A side thread's turns are the harness talking to itself, not the work.
+		if (!read || d.sideThread) continue;
+		for (const turn of await read(d.path))
+			if (since === null || turn.at >= since)
+				out.push({ ...turn, agentId: d.agentId, sessionId: d.sessionId });
 	}
 	return out;
 }

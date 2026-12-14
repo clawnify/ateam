@@ -6,7 +6,10 @@ import JSON5 from "json5";
 import type { DesktopMcpConfig, TaskWindowMcpConfig } from "../browser";
 import { BOARD_INSTRUCTIONS } from "../hooks/board-mcp";
 import { childShellEnv } from "../login-env";
+import { CODEX_LIMIT_PATTERNS } from "../usage-limits";
 import { writeAntigravityHelpers } from "./antigravity";
+
+const CODEX_LIMIT_SHELL_GLOB = CODEX_LIMIT_PATTERNS.map((p) => `*'${p}'*`).join("|");
 
 /**
  * Per-PTY status hooks. We keep this NON-INVASIVE: instead of editing the
@@ -43,16 +46,35 @@ case "$PAYLOAD" in
 		esac
 		;;
 esac
+# Codex's PostModelRequest runs after every model call (Codex ignores matchers
+# on it), so exit before curl unless the request failed with a usage, quota or
+# spend limit. Claude's StopFailure is already matched by error type and never
+# carries hook_event_name=PostModelRequest, so it passes straight through.
+if [ "$EVENT" = "Limit" ]; then
+	case "$PAYLOAD" in
+		*'"hook_event_name":"PostModelRequest"'*|*'"hook_event_name": "PostModelRequest"'*)
+			case "$PAYLOAD" in
+				*'"status":"failed"'*|*'"status": "failed"'*) ;;
+				*) exit 0 ;;
+			esac
+			case "$PAYLOAD" in
+				${CODEX_LIMIT_SHELL_GLOB}) ;;
+				*) exit 0 ;;
+			esac
+			;;
+	esac
+fi
 # The reply is empty (204) unless this terminal has a follow-up armed, in which
 # case it is the agent's own continuation JSON and stdout is where it belongs.
 # A timeout or an unreachable app also yields empty, i.e. the old behaviour.
 URL="http://127.0.0.1:\${PORT}/hook/complete?terminalId=\${TID}&eventType=\${EVENT}&sessionId=\${CLAUDE_SESSION_ID:-}"
 # A turn's end and a user's reply carry the text the board classifier reads
-# (Stop: last_assistant_message, UserPromptSubmit: prompt), so those two POST
-# the hook's input. Everything else, PreToolUse above all (every tool call,
-# with its arguments), stays a bodiless GET.
+# (Stop: last_assistant_message, UserPromptSubmit: prompt), and a usage limit
+# carries its message (StopFailure: last_assistant_message, PostModelRequest:
+# error), so those POST the hook's input. Everything else, PreToolUse above all
+# (every tool call, with its arguments), stays a bodiless GET.
 case "$EVENT" in
-	Stop|UserReply)
+	Stop|UserReply|Limit)
 		if [ -n "$PAYLOAD" ]; then
 			BODY=$(printf '%s' "$PAYLOAD" | curl -s -m 2 --data-binary @- "$URL" 2>/dev/null || true)
 		else
@@ -575,6 +597,19 @@ export async function ensureClaudeHooks(
 		}
 	}
 
+	// A turn an API error ended fires StopFailure instead of Stop. A usage limit
+	// (rate_limit; billing_error for an API key out of credit) is reported as
+	// Limit: the user is asked whether another agent should carry on
+	// (usage-limits.ts). Matched by error so a passing server error stays quiet.
+	const failures = settings.hooks.StopFailure ?? [];
+	if (!failures.some((e) => e.hooks.some((h) => h.command.includes("notify.sh")))) {
+		failures.push({
+			matcher: "rate_limit|billing_error",
+			hooks: [{ type: "command", command: cmd("Limit") }],
+		});
+		settings.hooks.StopFailure = failures;
+	}
+
 	// A call to the box browser's tools (TaskWindow, registered as `taskwindow` by
 	// install-browser.sh) is how the engine learns this task uses the browser
 	// (Task.browserUsedAt). Its own entry, so the PreToolUse check above, which
@@ -638,6 +673,7 @@ const CODEX_HOOK_EVENTS: Record<string, string> = {
 	PermissionRequest: "PermissionRequest",
 	PreToolUse: "Working",
 	UserPromptSubmit: "UserReply",
+	PostModelRequest: "Limit",
 };
 
 /** The command each Codex hook runs. Kept byte for byte: see codexHookArgs. */
@@ -786,6 +822,7 @@ export const BOARD_MCP_TOOLS = [
 	"mcp__ateam_board__get_board",
 	"mcp__ateam_board__create_session",
 	"mcp__ateam_board__list_sessions",
+	"mcp__ateam_board__get_handoff",
 	"mcp__ateam_board__set_status",
 	"mcp__ateam_board__set_waiting",
 	"mcp__ateam_board__list_peers",

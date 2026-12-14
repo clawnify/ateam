@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AteamDb } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
+import { handoffPrompt } from "@ateam/protocol";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
 import * as effortDiscovery from "../src/agent-effort";
@@ -307,6 +308,18 @@ describe("spawnAgentInTask on resume", () => {
 		expect(task?.description).toBeNull();
 	});
 
+	// A task opened on a bare terminal has no description yet: the agent taking
+	// it over must not make its handoff prompt the task's ask (or its title).
+	it("a handoff prompt is not what the task is about", async () => {
+		await spawnAgentInTask(services, () => {}, {
+			taskId,
+			agentId: "claude",
+			prompt: handoffPrompt({ from: "Codex", why: "usage limit" }),
+		});
+		expect(spawned?.command).toContain("[Ateam handoff]");
+		expect(repo.getTask(db, taskId)?.description).toBeNull();
+	});
+
 	it("a resumed session sits idle, so it doesn't hold its box awake; a prompted one runs", async () => {
 		// The box's sleep control reads session rows (Engine.isWorking): a resume
 		// filed as running kept the box up for as long as the idle pane lived.
@@ -414,7 +427,7 @@ describe("spawnAgentInTask and a task parked on an outside party", () => {
 		const mcp = command.indexOf("--mcp-config");
 		expect(mcp).toBeGreaterThan(command.indexOf("'hi there'"));
 		expect(command).toContain(
-			"--allowedTools 'mcp__ateam_board__get_board,mcp__ateam_board__create_session,mcp__ateam_board__list_sessions,mcp__ateam_board__set_status,mcp__ateam_board__set_waiting,mcp__ateam_board__list_peers,mcp__ateam_board__send_message,mcp__ateam_board__ask_user,mcp__ateam_board__show_page,mcp__ateam_board__propose_terminal'",
+			"--allowedTools 'mcp__ateam_board__get_board,mcp__ateam_board__create_session,mcp__ateam_board__list_sessions,mcp__ateam_board__get_handoff,mcp__ateam_board__set_status,mcp__ateam_board__set_waiting,mcp__ateam_board__list_peers,mcp__ateam_board__send_message,mcp__ateam_board__ask_user,mcp__ateam_board__show_page,mcp__ateam_board__propose_terminal'",
 		);
 		// The config file names this terminal, which is how set_waiting knows whose card it is.
 		const file = /--mcp-config '([^']+)'/.exec(command)?.[1] ?? "";

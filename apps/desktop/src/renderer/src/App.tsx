@@ -32,7 +32,9 @@ import {
 	modelLabel,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
+	handoffPrompt,
 	PROTOCOL_VERSION,
+	runsAgent,
 	TASK_REMOVING_ERROR,
 	undeliveredText,
 	unifyProjects,
@@ -53,6 +55,7 @@ import {
 	EllipsisVertical,
 	ExternalLink,
 	FileText,
+	Forward,
 	FolderPlus,
 	GitBranch,
 	GitCommitVertical,
@@ -4348,6 +4351,9 @@ export function TaskPanel({
 			if (ok) await window.ateam.skills.link({ path });
 		});
 	const [sessionComposerOpen, setSessionComposerOpen] = useState(false);
+	// "+ → Continue with another agent…": the session composer, filled in with
+	// the handoff prompt and an agent other than the one the work comes from.
+	const [handoff, setHandoff] = useState<{ prompt: string; agentId: string } | null>(null);
 	const [diff, setDiff] = useState<DiffResultDTO | null>(null);
 	const [changesOpen, setChangesOpen] = useState(false);
 	// The in-app editor (VS Code on the task's machine). Once loaded, the iframe
@@ -4672,6 +4678,20 @@ export function TaskPanel({
 		refreshSessions,
 	]);
 
+	// The agent the work comes from: the selected tab's, else the newest agent tab's.
+	const continueWithAnother = () => {
+		const tabs = (sessions ?? []).filter((s) => runsAgent(s));
+		const from = tabs.find((s) => s.terminalId === terminalId) ?? tabs[0];
+		const label = agents.find((a) => a.id === from?.agentId)?.label ?? null;
+		const envAvailable = envAgents[alias ?? "local"];
+		const to =
+			agents.find(
+				(a) => (envAvailable ? envAvailable.includes(a.id) : a.available) && a.id !== from?.agentId,
+			)?.id ?? fallbackAgentId;
+		setHandoff({ prompt: handoffPrompt({ from: label }), agentId: to });
+		setSessionComposerOpen(true);
+	};
+
 	// "+ → New agent session…": the task-creation composer minus name/branch/machine.
 	// Launches into THIS task's worktree, so the prompt, attachments, agent and YOLO
 	// all mean the same as they do on a new task — only the branch isn't new.
@@ -4685,6 +4705,7 @@ export function TaskPanel({
 	}) =>
 		run(async () => {
 			setSessionComposerOpen(false);
+			setHandoff(null);
 			const {
 				terminalId: tid,
 				model,
@@ -4997,6 +5018,11 @@ export function TaskPanel({
 							label: "New agent session…",
 							icon: Play,
 							onClick: () => setSessionComposerOpen(true),
+						},
+						{
+							label: "Continue with another agent…",
+							icon: Forward,
+							onClick: continueWithAnother,
 						},
 						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
 						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
@@ -5327,10 +5353,14 @@ export function TaskPanel({
 						sessionProjectId={task.projectId}
 						sessionTaskId={task.id}
 						sessionSkew={engineProtocol}
-						defaultAgentId={fallbackAgentId}
+						defaultAgentId={handoff?.agentId ?? fallbackAgentId}
+						initialPrompt={handoff?.prompt}
 						envAgents={envAgents}
 						onInstallAgent={onInstallAgent}
-						onClose={() => setSessionComposerOpen(false)}
+						onClose={() => {
+							setSessionComposerOpen(false);
+							setHandoff(null);
+						}}
 						onCreate={composeSession}
 					/>
 				)}

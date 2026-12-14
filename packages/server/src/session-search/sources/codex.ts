@@ -8,6 +8,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isConversationSource } from "../../codex-threads";
 import { cleanPrompt, contentText, pushPrompt } from "../digest";
 import type { SessionDigest, TranscriptSource, TurnEntry } from "../types";
 import { fileMemo, mtimeOf, readFirstLine } from "./files";
@@ -17,6 +18,8 @@ const ROOT = () => join(homedir(), ".codex", "sessions");
 interface Header {
 	sessionId: string;
 	cwd: string;
+	/** Codex ran it beside the conversation (`isConversationSource`). */
+	sideThread?: true;
 }
 
 /** Every rollout file under the date-sharded tree. */
@@ -44,8 +47,17 @@ async function rolloutFiles(root: string): Promise<string[]> {
 function parseHeader(path: string, line: string): Header | null {
 	if (!line.includes('"session_meta"')) return null;
 	try {
-		const payload = (JSON.parse(line) as { payload?: { id?: string; cwd?: string } }).payload;
-		if (payload?.cwd) return { sessionId: payload.id ?? path, cwd: payload.cwd };
+		const payload = (
+			JSON.parse(line) as { payload?: { id?: string; cwd?: string; source?: unknown } }
+		).payload;
+		// An older rollout names no source: it is kept, as before.
+		const side = payload?.source !== undefined && !isConversationSource(payload.source);
+		if (payload?.cwd)
+			return {
+				sessionId: payload.id ?? path,
+				cwd: payload.cwd,
+				...(side ? { sideThread: true as const } : {}),
+			};
 	} catch {
 		/* not a header we can read — the rollout is skipped */
 	}
@@ -94,6 +106,7 @@ export async function readCodexRollout(
 		prompts,
 		path,
 		mtimeMs,
+		...(header.sideThread ? { sideThread: true as const } : {}),
 	};
 }
 
@@ -111,11 +124,26 @@ export async function readCodexTurns(path: string): Promise<TurnEntry[]> {
 		return [];
 	}
 	const turns: TurnEntry[] = [];
+	// What the agent last said in the turn still open. A turn the usage limit
+	// cut off ends with a task_complete that carries no message (an interrupt,
+	// with turn_aborted), so this is the only account of how far it got.
+	let said: TurnEntry | null = null;
+	const cutOff = () => {
+		if (said) turns.push({ ...said, unfinished: true });
+		said = null;
+	};
 	for (const line of raw.split("\n")) {
 		const user = line.includes('"role":"user"');
-		if (!user && !line.includes('"task_complete"')) continue;
+		if (
+			!user &&
+			!line.includes('"role":"assistant"') &&
+			!line.includes('"task_complete"') &&
+			!line.includes('"turn_aborted"')
+		)
+			continue;
 		let ev: {
 			timestamp?: string;
+			type?: string;
 			payload?: { type?: string; role?: string; content?: unknown; last_agent_message?: unknown };
 		};
 		try {
@@ -127,12 +155,23 @@ export async function readCodexTurns(path: string): Promise<TurnEntry[]> {
 		const p = ev.payload;
 		if (p?.type === "task_complete") {
 			const text = typeof p.last_agent_message === "string" ? p.last_agent_message.trim() : "";
-			if (text) turns.push({ role: "agent", text, at });
+			if (text) {
+				turns.push({ role: "agent", text, at });
+				said = null;
+			} else cutOff();
+		} else if (p?.type === "turn_aborted") {
+			cutOff();
 		} else if (p?.role === "user") {
 			const text = cleanPrompt(contentText(p.content));
-			if (text) turns.push({ role: "user", text, at });
+			if (!text) continue;
+			cutOff();
+			turns.push({ role: "user", text, at });
+		} else if (ev.type === "response_item" && p?.type === "message" && p.role === "assistant") {
+			const text = contentText(p.content).trim();
+			if (text) said = { role: "agent", text, at };
 		}
 	}
+	cutOff();
 	return turns;
 }
 

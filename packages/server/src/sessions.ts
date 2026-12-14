@@ -9,6 +9,7 @@ import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
 import {
 	type AgentStatus,
 	type Effort,
+	HANDOFF_MARK,
 	isAgentModel,
 	isEffort,
 	resolveAgentModel,
@@ -668,9 +669,11 @@ async function launchAgent(
 	// it goes in was previously written by nothing, so every task in the db has a
 	// null description and the search-by-description path could never match. Only
 	// the FIRST launch writes it — later prompts are follow-ups in a conversation,
-	// not what the task is about — and a resume carries no prompt at all.
-	if (input.prompt?.trim() && !task.description && !isResume) {
-		repo.updateTask(services.db, task.id, { description: input.prompt.trim() });
+	// not what the task is about — and a resume carries no prompt at all. Nor a
+	// handoff (handoff.ts): it says how to take over, not what the task is for.
+	const ask = input.prompt?.trim();
+	if (ask && !task.description && !isResume && !ask.startsWith(HANDOFF_MARK)) {
+		repo.updateTask(services.db, task.id, { description: ask });
 	}
 
 	if (agent.id === "claude") {

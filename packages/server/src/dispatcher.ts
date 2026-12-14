@@ -507,7 +507,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			answer: string | string[] | null;
 			via?: "lead";
 		}) => {
-			engine.answerQuestion(req);
+			await engine.answerQuestion(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,

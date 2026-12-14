@@ -27,6 +27,10 @@ export interface SessionDigest {
 	path: string;
 	/** mtime of `path` when read — the cache invalidation key. */
 	mtimeMs: number;
+	/** A thread the harness ran beside the user's conversation (Codex's approval
+	 *  reviewer, its subagents, an `exec` code review): its "user" turns are the
+	 *  harness talking, not the work. */
+	sideThread?: true;
 }
 
 /**
@@ -57,6 +61,10 @@ export interface TurnEntry {
 	text: string;
 	/** Epoch ms; 0 when the harness recorded no time. */
 	at: number;
+	/** An agent entry from a turn that never finished: what the agent last said
+	 *  mid-turn before an API error (a usage limit), an interrupt, or the end of
+	 *  the transcript cut it off. Absent on a turn's closing reply. */
+	unfinished?: true;
 }
 
 /** A ranked match, before it is joined back to a task for the UI. */
