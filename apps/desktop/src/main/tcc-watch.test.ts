@@ -167,6 +167,13 @@ describe("ps parsers", () => {
 			),
 		).toEqual({ ppid: 2389, terminalId: "term-abc_123", origin: null });
 
+		// ps eww appends env after argv, so the last occurrence wins over decoy argv text.
+		expect(
+			parseEnvLine(
+				" 2389 grep ATEAM_TERMINAL_ID=decoy-in-argv USER=me ATEAM_TERMINAL_ID=real-env-id PATH=/usr/bin",
+			),
+		).toEqual({ ppid: 2389, terminalId: "real-env-id", origin: null });
+
 		expect(parseEnvLine(" 1693 /bin/zsh -lc exec claude ATEAM_ORIGIN=lead PATH=/usr/bin")).toEqual({
 			ppid: 1693,
 			terminalId: null,
@@ -190,20 +197,42 @@ describe("attributeProcess", () => {
 		projectName: "clawnify",
 	};
 
-	it("attributes an agent child directly via ATEAM_TERMINAL_ID (survives double-fork)", async () => {
-		let walkedTable = false;
+	it("prefers kernel ppid parentage over env markers when a live PTY shell matches", async () => {
+		const otherTask = {
+			taskId: "t-2",
+			projectId: "p-1",
+			taskName: "other-task",
+			projectName: "clawnify",
+		};
+		let inspectedEnv = false;
+		const deps: AttributionDeps = {
+			selfPid: 1693,
+			inspectEnv: async () => {
+				inspectedEnv = true;
+				return { ppid: 500, terminalId: "other-term", origin: null };
+			},
+			readProcessTable: async () =>
+				new Map([
+					[600, 500],
+					[500, 400],
+					[400, 1],
+				]),
+			listPtys: async () => [{ terminalId: "shell-1", pid: 400 }],
+			lookupTerminal: (id) => (id === "shell-1" ? task : id === "other-term" ? otherTask : null),
+		};
+		expect(await attributeProcess(600, deps)).toEqual({ kind: "task", ...task });
+		expect(inspectedEnv).toBe(false);
+	});
+
+	it("falls back to ATEAM_TERMINAL_ID in env when double-forked or daemon has no PIDs", async () => {
 		const deps: AttributionDeps = {
 			selfPid: 1693,
 			inspectEnv: async () => ({ ppid: 1, terminalId: "term-1", origin: null }),
-			readProcessTable: async () => {
-				walkedTable = true;
-				return new Map();
-			},
+			readProcessTable: async () => new Map([[13599, 1]]),
 			listPtys: async () => [],
 			lookupTerminal: (id) => (id === "term-1" ? task : null),
 		};
 		expect(await attributeProcess(13599, deps)).toEqual({ kind: "task", ...task });
-		expect(walkedTable).toBe(false);
 	});
 
 	it("attributes a plain shell tab child via ppid walk against live PTY shell PIDs", async () => {
@@ -351,13 +380,14 @@ describe("createTccWatcher", () => {
 				const { child, stderr } = fakeStreamChild();
 				queueMicrotask(() => {
 					stderr.write("log: Must be admin to stream logs\n");
-					child.emit("exit", 77, null);
+					child.emit("close", 77, null);
 				});
 				return child;
 			},
 		});
 
 		expect(isPermanentLogStreamError("log: Must be admin to stream logs")).toBe(true);
+		expect(isPermanentLogStreamError("log: Unable to connect to logd")).toBe(false);
 		watcher.start();
 		return new Promise<void>((resolve) => {
 			setTimeout(() => {
@@ -367,5 +397,77 @@ describe("createTccWatcher", () => {
 				resolve();
 			}, 30);
 		});
+	});
+
+	it("does not permanently disable when an established stream closes with transient stderr", async () => {
+		let spawns = 0;
+		const watcher = createTccWatcher({
+			app: PROD_APP,
+			deps: {
+				selfPid: PROD_APP.selfPid,
+				inspectEnv: async () => null,
+				readProcessTable: async () => new Map(),
+				listPtys: async () => [],
+				lookupTerminal: () => null,
+			},
+			onPrompt: () => {},
+			log: () => {},
+			spawnLogStream: () => {
+				spawns += 1;
+				const { child, stdout, stderr } = fakeStreamChild();
+				if (spawns === 1) {
+					queueMicrotask(() => {
+						stdout.write('Filtering the log data using "subsystem == \\"com.apple.TCC\\""\n');
+						stderr.write("log: Unable to connect to logd\n");
+						child.emit("close", 1, null);
+					});
+				}
+				return child;
+			},
+		});
+
+		watcher.start();
+		await new Promise((r) => setTimeout(r, 30));
+		watcher.restart();
+		expect(spawns).toBe(2);
+		watcher.stop();
+	});
+
+	it("does not emit after stop() if attributeProcess finishes late", async () => {
+		const { child, stdout } = fakeStreamChild();
+		const emitted: CoalescedNotice[] = [];
+		let releaseLookup!: () => void;
+		const lookupPaused = new Promise<void>((r) => {
+			releaseLookup = r;
+		});
+		const watcher = createTccWatcher({
+			app: PROD_APP,
+			deps: {
+				selfPid: PROD_APP.selfPid,
+				inspectEnv: async () => ({ ppid: 1, terminalId: "term-1", origin: null }),
+				readProcessTable: async () => {
+					await lookupPaused;
+					return new Map();
+				},
+				listPtys: async () => [],
+				lookupTerminal: () => ({
+					taskId: "t-1",
+					projectId: "p-1",
+					taskName: "demo",
+					projectName: "clawnify",
+				}),
+			},
+			onPrompt: (r) => emitted.push(r),
+			spawnLogStream: () => child,
+			log: () => {},
+		});
+
+		watcher.start();
+		stdout.write(`${JSON.stringify({ eventMessage: REAL_DEC9_MSG })}\n`);
+		await new Promise((r) => setTimeout(r, 10));
+		watcher.stop();
+		releaseLookup();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(emitted).toHaveLength(0);
 	});
 });

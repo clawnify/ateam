@@ -800,11 +800,13 @@ export function App() {
 	useEffect(
 		() =>
 			window.ateamHost.onMacPermissionPrompt?.((notice) => {
-				setMacPermissionHeld(false);
 				setMacPermission(notice);
 			}),
 		[],
 	);
+	useEffect(() => {
+		if (macPermission?.key) setMacPermissionHeld(false);
+	}, [macPermission?.key]);
 	useEffect(() => {
 		if (!macPermission || macPermissionHeld) return;
 		const timer = setTimeout(() => setMacPermission(null), 30_000);

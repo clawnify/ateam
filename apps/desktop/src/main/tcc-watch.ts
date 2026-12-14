@@ -196,14 +196,23 @@ export function describeService(service: string): string {
 	return words || "macOS permission";
 }
 
+/** Return the last capture group match so env values (appended after argv by `ps eww`) win. */
+function lastMatch(text: string, re: RegExp): string | null {
+	let last: string | null = null;
+	for (const m of text.matchAll(re)) {
+		if (m[1]) last = m[1];
+	}
+	return last;
+}
+
 /** Parse one line of `/bin/ps eww -o ppid=,command= -p <pid>`. */
 export function parseEnvLine(stdout: string): ProcessEnvInfo | null {
 	const line = stdout.trim();
 	if (!line) return null;
 	const ppidRaw = line.match(/^(\d+)\s+/)?.[1];
 	const ppid = ppidRaw ? Number.parseInt(ppidRaw, 10) : null;
-	const terminalId = line.match(/(?:^|\s)ATEAM_TERMINAL_ID=([A-Za-z0-9_-]+)(?:\s|$)/)?.[1] ?? null;
-	const originRaw = line.match(/(?:^|\s)ATEAM_ORIGIN=(lead|headless)(?:\s|$)/)?.[1] ?? null;
+	const terminalId = lastMatch(line, /(?:^|\s)ATEAM_TERMINAL_ID=([A-Za-z0-9_-]+)(?=\s|$)/g);
+	const originRaw = lastMatch(line, /(?:^|\s)ATEAM_ORIGIN=(lead|headless)(?=\s|$)/g);
 	const origin = originRaw === "lead" || originRaw === "headless" ? originRaw : null;
 	return { ppid: ppid && Number.isFinite(ppid) ? ppid : null, terminalId, origin };
 }
@@ -248,20 +257,12 @@ export async function readProcessTable(): Promise<Map<number, number>> {
 
 /**
  * Attribute a prompting child PID back to a task terminal, Lead chat, headless
- * job, or unknown. Prefers `ATEAM_TERMINAL_ID` / `ATEAM_ORIGIN` in the child's
- * own environment (fast path that survives double-forking and pre-update
- * daemons), then falls back to walking `ppid` against live PTY shell PIDs.
+ * job, or unknown. Prefers kernel `ppid` parentage against live PTY shell PIDs
+ * (immune to argv collisions), then falls back to `ATEAM_TERMINAL_ID` /
+ * `ATEAM_ORIGIN` in process env (survives double-forking, pre-update daemons,
+ * and direct Lead/headless spawns).
  */
 export async function attributeProcess(pid: number, deps: AttributionDeps): Promise<PromptOrigin> {
-	const envInfo = await deps.inspectEnv(pid);
-	if (envInfo?.terminalId) {
-		const task = deps.lookupTerminal(envInfo.terminalId);
-		if (task) return { kind: "task", ...task };
-	}
-	if (envInfo?.origin) {
-		return { kind: envInfo.origin };
-	}
-
 	const [table, ptys] = await Promise.all([
 		deps.readProcessTable(),
 		deps.listPtys().catch(() => []),
@@ -281,13 +282,22 @@ export async function attributeProcess(pid: number, deps: AttributionDeps): Prom
 			const task = deps.lookupTerminal(terminalId);
 			if (task) return { kind: "task", ...task };
 		}
-		const ppid = table.get(cur) ?? (cur === pid ? (envInfo?.ppid ?? 0) : 0);
+		const ppid = table.get(cur) ?? 0;
 		if (!ppid || ppid <= 1) break;
 		if (ppid === deps.selfPid) {
 			childOfSelf = cur;
 			break;
 		}
 		cur = ppid;
+	}
+
+	const envInfo = await deps.inspectEnv(pid);
+	if (envInfo?.terminalId) {
+		const task = deps.lookupTerminal(envInfo.terminalId);
+		if (task) return { kind: "task", ...task };
+	}
+	if (envInfo?.origin) {
+		return { kind: envInfo.origin };
 	}
 
 	// If a Lead or headless child stripped env in a leaf binary, check the
@@ -359,9 +369,9 @@ export function createTccCoalescer(windowMs = TCC_COALESCE_MS) {
 	};
 }
 
-/** True when `log stream` stderr indicates a permanent permission/environment block. */
+/** True when startup `log stream` stderr indicates a permanent permission/usage block. */
 export function isPermanentLogStreamError(stderr: string): boolean {
-	return /must be|not permitted|permission denied|admin|privilege|unable to|invalid/i.test(stderr);
+	return /must be|not permitted|permission denied|admin|privilege|invalid/i.test(stderr);
 }
 
 export interface TccWatcherOptions {
@@ -417,6 +427,7 @@ export function createTccWatcher(opts: TccWatcherOptions): TccWatcher {
 		if (event.pid === opts.app.selfPid) return;
 
 		const origin = await attributeProcess(event.pid, opts.deps);
+		if (stopped) return;
 		if (origin.kind === "unknown" && isAppOwnBinary(event.binaryPath, opts.app.execPath)) {
 			// Ateam's own Electron helper (e.g. Renderer requesting Microphone for a Lead call).
 			return;
@@ -471,15 +482,16 @@ export function createTccWatcher(opts: TccWatcherOptions): TccWatcher {
 			log(`[tcc-watch] disabled: ${err.message}`);
 		});
 
-		child.on("exit", (code) => {
+		// Wait for `close` (not `exit`) so stderr/stdout finish draining first.
+		child.on("close", (code) => {
 			if (proc !== child) return;
 			proc = null;
 			if (stopped || disabled) return;
 
 			const lifetime = now() - startedAt;
 			if (
-				isPermanentLogStreamError(stderr) ||
-				(code !== 0 && !sawHeaderOrLine && lifetime < EARLY_EXIT_MS)
+				!sawHeaderOrLine &&
+				(isPermanentLogStreamError(stderr) || (code !== 0 && lifetime < EARLY_EXIT_MS))
 			) {
 				disabled = true;
 				const reason = stderr.trim() || `exit ${code ?? "signal"}`;
@@ -496,7 +508,8 @@ export function createTccWatcher(opts: TccWatcherOptions): TccWatcher {
 				return;
 			}
 
-			const wait = BACKOFF_MS[Math.min(consecutiveFailures - 1, BACKOFF_MS.length - 1)] ?? 30_000;
+			const idx = Math.min(Math.max(0, consecutiveFailures - 1), BACKOFF_MS.length - 1);
+			const wait = BACKOFF_MS[idx] ?? 30_000;
 			respawnTimer = setTimeout(() => {
 				respawnTimer = null;
 				launch();
