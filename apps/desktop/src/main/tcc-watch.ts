@@ -34,7 +34,6 @@ const PS_TIMEOUT_MS = 1_500;
 const PS_MAX_BUFFER = 2 * 1024 * 1024;
 const MAX_LINE_BUFFER = 1024 * 1024;
 const MAX_ANCESTOR_HOPS = 64;
-const EARLY_EXIT_MS = 3_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const BACKOFF_MS = [2_000, 5_000, 15_000, 30_000];
 
@@ -489,10 +488,7 @@ export function createTccWatcher(opts: TccWatcherOptions): TccWatcher {
 			if (stopped || disabled) return;
 
 			const lifetime = now() - startedAt;
-			if (
-				!sawHeaderOrLine &&
-				(isPermanentLogStreamError(stderr) || (code !== 0 && lifetime < EARLY_EXIT_MS))
-			) {
+			if (!sawHeaderOrLine && isPermanentLogStreamError(stderr)) {
 				disabled = true;
 				const reason = stderr.trim() || `exit ${code ?? "signal"}`;
 				log(`[tcc-watch] disabled (log stream unavailable on this account): ${reason}`);

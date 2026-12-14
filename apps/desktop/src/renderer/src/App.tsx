@@ -797,6 +797,7 @@ export function App() {
 		const timer = setTimeout(() => setStarted(null), 6000);
 		return () => clearTimeout(timer);
 	}, [started, startedHeld]);
+	const macPermissionVisible = Boolean(macPermission && !error && !info);
 	useEffect(
 		() =>
 			window.ateamHost.onMacPermissionPrompt?.((notice) => {
@@ -805,8 +806,8 @@ export function App() {
 		[],
 	);
 	useEffect(() => {
-		if (macPermission?.key) setMacPermissionHeld(false);
-	}, [macPermission?.key]);
+		if (!macPermissionVisible) setMacPermissionHeld(false);
+	}, [macPermissionVisible]);
 	useEffect(() => {
 		if (!macPermission || macPermissionHeld) return;
 		const timer = setTimeout(() => setMacPermission(null), 30_000);

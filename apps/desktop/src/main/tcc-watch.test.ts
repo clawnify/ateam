@@ -399,7 +399,7 @@ describe("createTccWatcher", () => {
 		});
 	});
 
-	it("does not permanently disable when an established stream closes with transient stderr", async () => {
+	it("does not permanently disable on a transient startup logd error before any stdout", async () => {
 		let spawns = 0;
 		const watcher = createTccWatcher({
 			app: PROD_APP,
@@ -414,10 +414,10 @@ describe("createTccWatcher", () => {
 			log: () => {},
 			spawnLogStream: () => {
 				spawns += 1;
-				const { child, stdout, stderr } = fakeStreamChild();
+				const { child, stderr } = fakeStreamChild();
 				if (spawns === 1) {
 					queueMicrotask(() => {
-						stdout.write('Filtering the log data using "subsystem == \\"com.apple.TCC\\""\n');
+						// No stdout header written yet: must still retry / allow restart.
 						stderr.write("log: Unable to connect to logd\n");
 						child.emit("close", 1, null);
 					});
