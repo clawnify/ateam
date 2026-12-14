@@ -66,14 +66,20 @@ import {
 	isCodexSideThreadEvent,
 	ResumeInFlightError,
 	spawnAgentInTask,
+	spawnShellInTask,
+	writeWhenShellReady,
 } from "./sessions";
 import { PermissionBridge } from "./permissions";
 import { applyShowPage } from "./pages";
 import {
 	applyPropose,
+	applyProposeTerminal,
 	type ClearProposalRequest,
 	clearProposal,
+	dismissTerminalProposal,
 	proposalsOfTask,
+	type RunTerminalProposalRequest,
+	runTerminalProposal,
 	takeProposalNote,
 } from "./proposals";
 import { answerQuestion, applyAskUser } from "./questions";
@@ -196,6 +202,10 @@ export interface Engine {
 	}): void | Promise<void>;
 	/** Drop a task or loop the task's agent proposed, once created or dismissed (proposals.ts). */
 	clearProposal(req: ClearProposalRequest): void;
+	/** Atomically run a terminal proposal in a new or existing live shell tab (proposals.ts). */
+	runTerminalProposal(req: RunTerminalProposalRequest): { terminalId: string };
+	/** Dismiss a pending terminal proposal without running it (proposals.ts). */
+	dismissTerminalProposal(req: { taskId: string; proposalId: string }): void;
 	/** Keeps every task's git + PR facts fresh, not just the open one. The
 	 *  `CH.gitStatus` handler shares its throttle (see worktree-sweep.ts). */
 	readonly worktreeSweep: WorktreeSweep;
@@ -278,6 +288,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	// `ateam daemon` both start here, before anything below opens a connection.
 	setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_MS);
 	const emitter = new EventEmitter();
+	const pendingShellWrites = new Set<() => void>();
 	// Captured before any session of this run can exist, so the reconcile below
 	// can tell "stranded by a previous run" from "spawning right now".
 	const engineStartedAt = Date.now();
@@ -504,6 +515,18 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
 			if (!session) return { ok: false, reason: "only an agent working in a task can propose" };
 			return applyPropose(db, { taskId: session.taskId, ...req }, sendTaskUpdated);
+		},
+		proposeTerminal: async (req) => {
+			await ptyReady;
+			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
+			if (!session)
+				return { ok: false, reason: "only an agent working in a task can propose a command" };
+			return applyProposeTerminal(
+				db,
+				{ taskId: session.taskId, ...req },
+				(id) => pty.has(id),
+				sendTaskUpdated,
+			);
 		},
 	});
 
@@ -1066,6 +1089,26 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			return answerQuestion(db, (sender, r) => peers.sendFrom(sender, r), req, sendTaskUpdated);
 		},
 		clearProposal: (req) => clearProposal(db, req, sendTaskUpdated),
+		runTerminalProposal: (req) =>
+			runTerminalProposal(
+				{
+					db,
+					isLive: (id) => pty.has(id),
+					spawnShell: (task, label) =>
+						spawnShellInTask(services, sendTaskUpdated, task, { label }),
+					writeExisting: (tid, cmd) => pty.write(tid, `${cmd}\r`),
+					writeNew: (tid, cmd) => {
+						let cancel: () => void = () => {};
+						cancel = writeWhenShellReady(pty, tid, cmd, {
+							onDone: () => pendingShellWrites.delete(cancel),
+						});
+						pendingShellWrites.add(cancel);
+					},
+					notify: sendTaskUpdated,
+				},
+				req,
+			),
+		dismissTerminalProposal: (req) => dismissTerminalProposal(db, req, sendTaskUpdated),
 		async connectPty() {
 			try {
 				await pty.connect();
@@ -1098,6 +1141,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		lastInputAt: () => pty.lastInput(),
 		stop() {
+			for (const cancel of pendingShellWrites) cancel();
+			pendingShellWrites.clear();
 			pty.disconnect();
 			hooks.stop();
 			loopRunner.stop();

@@ -76,6 +76,8 @@ const ROUTES: Record<RpcChannel, Route> = {
 	[CH.peersSendFromLead]: "entity", // {taskId} — delivered by the engine that owns the task
 	[CH.tasksAnswerQuestion]: "entity", // {taskId} — the question lives on the task's engine
 	[CH.tasksClearProposal]: "entity", // {taskId} — so do the proposals
+	[CH.tasksRunTerminalProposal]: "entity", // {taskId} — runs on the task's engine, returns {task, terminalId}
+	[CH.tasksDismissTerminalProposal]: "entity", // {taskId}
 	[CH.tasksPages]: "entity", // taskId — saved artifact metadata
 	[CH.tasksPage]: "entity", // taskId — main serves the page from the engine that owns the task
 	[CH.tasksChangeSteps]: "entity", // taskId — written where the task's worktree and transcripts are

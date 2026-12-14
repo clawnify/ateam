@@ -510,6 +510,9 @@ export function createLeadTools(deps: LeadToolDeps): McpToolServer & {
 					t.proposals?.length
 						? `proposes: ${t.proposals.map((p) => `${p.kind} ${p.name}`).join("; ")}`
 						: "",
+					t.terminalProposals?.length
+						? `proposes command: ${t.terminalProposals.map((p) => p.name ?? p.command.slice(0, 60)).join("; ")}`
+						: "",
 				].filter(Boolean);
 				lines.push(
 					[t.id, t.name, t.column, agentState(t), t.agentId ?? "-", updated(t), ...extra].join(
@@ -662,6 +665,16 @@ export function createLeadTools(deps: LeadToolDeps): McpToolServer & {
 			...(task.waitingReason ? { waitingFor: task.waitingReason } : {}),
 			...(task.question ? { question: questionView(task.question) } : {}),
 			...(task.proposals?.length ? { proposes: task.proposals.map(proposalView) } : {}),
+			...(task.terminalProposals?.length
+				? {
+						proposesTerminal: task.terminalProposals.map((p) => ({
+							...(p.name ? { name: p.name } : {}),
+							...(p.reason ? { why: p.reason } : {}),
+							command: p.command,
+							...(p.terminalId ? { terminalId: p.terminalId } : {}),
+						})),
+					}
+				: {}),
 			asked: task.description,
 			...(task.summary ? { summary: task.summary } : {}),
 			lastReply: reply

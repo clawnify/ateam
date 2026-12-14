@@ -88,13 +88,16 @@ export function spawnShellInTask(
 	services: Services,
 	notifyTaskUpdated: (taskId: string) => void,
 	task: Pick<Task, "id" | "worktreePath">,
+	opts?: { label?: string | null },
 ): { terminalId: string } {
 	services.worktreeGuard.assertWritable(task.id);
 	const terminalId = randomUUID();
+	const label = opts?.label?.trim() || null;
 	repo.createSession(services.db, {
 		taskId: task.id,
 		agentId: "shell",
 		terminalId,
+		...(label ? { label } : {}),
 		cwd: task.worktreePath,
 	});
 	services.pty.spawn({
@@ -106,6 +109,78 @@ export function spawnShellInTask(
 	});
 	notifyTaskUpdated(task.id);
 	return { terminalId };
+}
+
+export interface ShellReadyPty {
+	has(terminalId: string): boolean;
+	write(terminalId: string, data: string): void;
+	on(event: "data", listener: (e: { terminalId: string; data: string }) => void): unknown;
+	on(event: "exit", listener: (e: { terminalId: string }) => void): unknown;
+	off(event: "data", listener: (e: { terminalId: string; data: string }) => void): unknown;
+	off(event: "exit", listener: (e: { terminalId: string }) => void): unknown;
+}
+
+/**
+ * Send an initial command to a freshly spawned login shell once its startup
+ * output settles (so .zshrc / .bashrc init finishes before keystrokes land),
+ * keeping the interactive shell alive so cwd, env vars, venvs and SSH sessions
+ * persist for later commands on that tab. Falls back after maxWaitMs if the
+ * shell produces no prompt bytes.
+ */
+export function writeWhenShellReady(
+	pty: ShellReadyPty,
+	terminalId: string,
+	command: string,
+	opts?: { settleMs?: number; maxWaitMs?: number; onDone?: () => void },
+): () => void {
+	const settleMs = opts?.settleMs ?? 150;
+	const maxWaitMs = opts?.maxWaitMs ?? 3000;
+	let done = false;
+	let settleTimer: ReturnType<typeof setTimeout> | null = null;
+	let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const cleanup = () => {
+		if (settleTimer) clearTimeout(settleTimer);
+		if (maxTimer) clearTimeout(maxTimer);
+		settleTimer = null;
+		maxTimer = null;
+		pty.off("data", onData);
+		pty.off("exit", onExit);
+	};
+
+	const finish = () => {
+		if (done) return false;
+		done = true;
+		cleanup();
+		opts?.onDone?.();
+		return true;
+	};
+
+	const fire = () => {
+		if (!finish()) return;
+		if (pty.has(terminalId)) {
+			pty.write(terminalId, `${command}\r`);
+		}
+	};
+
+	const onData = (e: { terminalId: string; data: string }) => {
+		if (e.terminalId !== terminalId || done) return;
+		if (settleTimer) clearTimeout(settleTimer);
+		settleTimer = setTimeout(fire, settleMs);
+	};
+
+	const onExit = (e: { terminalId: string }) => {
+		if (e.terminalId !== terminalId || done) return;
+		finish();
+	};
+
+	pty.on("data", onData);
+	pty.on("exit", onExit);
+	maxTimer = setTimeout(fire, maxWaitMs);
+
+	return () => {
+		finish();
+	};
 }
 
 // Reserve capacity while launches await their CLI/config, before their tabs appear.
