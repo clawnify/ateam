@@ -39,6 +39,18 @@ test("repeats of the same agent are numbered from the second, oldest keeping its
 	expect(tabs.map((t) => t.label)).toEqual(["Claude Code", "Shell", "Claude Code 2", "Shell 2"]);
 });
 
+test("named shells use their custom label and number duplicates independently", () => {
+	const named = (tid: string, label?: string): SessionDTO => ({
+		...session(tid, "shell"),
+		label,
+	});
+	const tabs = sessionTabs(
+		[named("a", "Dev server"), named("b"), named("c", "Dev server")],
+		AGENTS,
+	);
+	expect(tabs.map((t) => t.label)).toEqual(["Dev server", "Shell", "Dev server 2"]);
+});
+
 test("an agent the engine no longer reports falls back to its id", () => {
 	expect(sessionTabs([session("a", "gemini")], AGENTS)[0].label).toBe("gemini");
 });

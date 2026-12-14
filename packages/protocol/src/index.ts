@@ -211,7 +211,13 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // on tasks and loops (Claude, Codex, Antigravity, OpenCode), plus Antigravity effort.
 // Older engines ignore `model` on spawn/loop config and omit `models` from agents:effort,
 // so clients gate model selection on FEATURE_MIN_VERSION.agentModel.
-export const PROTOCOL_VERSION = 45;
+// v46: terminal command proposals (propose_terminal). Separate additive
+// TaskDTO.terminalProposals field + tasks:runTerminalProposal /
+// tasks:dismissTerminalProposal so older desktops do not open a broken
+// LoopForm modal (older clients and the phone still see the card in Needs You
+// until resolved on a v46+ desktop, same as proposals on the phone today).
+// Optional SessionDTO.label names shell tabs.
+export const PROTOCOL_VERSION = 46;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -302,6 +308,29 @@ export interface TaskProposalDTO {
 	dailyAt?: string;
 	/** A loop's follow-up, sent once after each run's first reply. */
 	followUp?: string;
+	proposedAt: number;
+}
+
+/**
+ * A terminal command an agent proposed for the user to run in a separate shell
+ * tab of this task (the propose_terminal board tool), for interactive or
+ * long-running commands the agent cannot run itself. Nothing runs until the
+ * user confirms via tasks:runTerminalProposal; dismissing uses
+ * tasks:dismissTerminalProposal. Separate from TaskDTO.proposals so older
+ * clients ignore it rather than opening a LoopForm modal.
+ */
+export interface TerminalProposalDTO {
+	/** Names the proposal to run or dismiss, so a click cannot hit a newer one. */
+	id: string;
+	/** The shell command to run (validated free of control bytes). */
+	command: string;
+	/** Optional short label for a new shell tab (e.g. "Dev server"). */
+	name?: string;
+	/** Why the agent proposes running it, in a line or two. */
+	reason?: string;
+	/** Existing live shell tab in this task to run the command in, when targeting
+	 *  a tab already open (follow-up command). Absent means open a new shell tab. */
+	terminalId?: string;
 	proposedAt: number;
 }
 
@@ -733,6 +762,10 @@ export interface TaskDTO {
 	 *  created or dismissed, oldest first; null or empty when none. Absent on an
 	 *  engine older than v22. */
 	proposals?: TaskProposalDTO[] | null;
+	/** Terminal commands the task's agent proposed to run in a separate shell tab
+	 *  (propose_terminal), oldest first; null or empty when none. Absent on an
+	 *  engine older than v46. */
+	terminalProposals?: TerminalProposalDTO[] | null;
 	/** A sentence or two on what the task is about and where it stands, written
 	 *  a few minutes after its agent goes quiet; null until the first one, and
 	 *  absent on an engine older than v23. */
@@ -771,6 +804,9 @@ export interface SessionDTO {
 	taskId: string;
 	agentId: string;
 	terminalId: string;
+	/** Optional custom label for a shell tab (e.g. "Dev server"). Absent on older
+	 *  engines or unnamed shells, which fall back to "Shell". */
+	label?: string | null;
 	/**
 	 * The agent harness's own conversation id, when it is known — the handle
 	 * `pty.restoreSession` resumes by. Null for a shell, and for a conversation
@@ -1332,6 +1368,24 @@ export interface PairingGrantDTO {
 	device: PairedDeviceDTO;
 }
 
+/** Why a link fails before the other box answers, as the box that dials it found
+ *  out from its own name lookup and Tailscale (links.ts). The desktop's map shows
+ *  it on the machine that can fix it: the one dialling for `lookup`, the other one
+ *  for the rest. Engines before it give only `reason`. */
+export type BoxLinkCause =
+	/** This box can't look up the other's name. */
+	| { kind: "lookup"; host: string }
+	/** Tailscale here lists no machine at that address: another tailnet, or the
+	 *  tailnet rules hide it from this box. */
+	| { kind: "unlisted" }
+	/** Tailscale says it's off the tailnet. `lastSeen`: ISO time, when known. */
+	| { kind: "offline"; lastSeen?: string }
+	/** Online on the tailnet, but its port never answers: the tailnet rules, most
+	 *  likely. Both machines' tags, so a missing one can be named. */
+	| { kind: "blocked"; port: number; tagsHere: string[]; tagsThere: string[] }
+	/** Online on the tailnet, and its port turns the connection away. */
+	| { kind: "closed"; port: number };
+
 /** One link a box holds to another box (links:list, cross-box v30). */
 export interface BoxLinkDTO {
 	/** Default browser host for new tasks on this worker. */
@@ -1347,6 +1401,8 @@ export interface BoxLinkDTO {
 	state: "connected" | "connecting" | "unreachable" | "refused";
 	/** Why it isn't connected, in a sentence. */
 	reason?: string;
+	/** Why it isn't connected, as a kind, when the box could tell. */
+	cause?: BoxLinkCause;
 	/** This link's device on the other box, when it is paired there. */
 	device: string | null;
 }
@@ -1692,6 +1748,19 @@ export interface AteamApi {
 			 *  created, when there is one. */
 			created?: { id?: string; name: string };
 		}): Promise<TaskDTO>;
+		/** Run a terminal command proposal on the task's engine: removes the
+		 *  proposal atomically, spawns a new shell tab or writes into the target
+		 *  live shell tab, and returns the updated task and shell terminalId. */
+		runTerminalProposal(input: {
+			taskId: string;
+			proposalId: string;
+			/** Edited command to run (defaults to the proposed command). */
+			command?: string;
+			/** Explicit target shell tab to run in, or null to force a new tab. */
+			terminalId?: string | null;
+		}): Promise<{ task: TaskDTO; terminalId: string }>;
+		/** Dismiss a pending terminal proposal without running it. */
+		dismissTerminalProposal(input: { taskId: string; proposalId: string }): Promise<TaskDTO>;
 		/** Preview which tasks a cleanup would remove vs keep (and why). */
 		cleanupPreview(projectId: string): Promise<CleanupReport>;
 		/** Worktrees advised for cleanup (idle/finished), with their terminals. */

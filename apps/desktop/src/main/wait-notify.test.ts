@@ -10,6 +10,7 @@ const {
 	proposalNotice,
 	questionNotice,
 	stillDue,
+	terminalProposalNotice,
 	undeliveredNotice,
 	waitNotice,
 } = await import("./wait-notify");
@@ -152,6 +153,39 @@ describe("proposalNotice", () => {
 			proposalNotice(task({ proposals: [proposal("a", NOW - FRESH_MS - 1)] }), new Set(), NOW),
 		).toBeNull();
 		expect(proposalNotice(task({ proposals: null }), new Set(), NOW)).toBeNull();
+	});
+});
+
+describe("terminalProposalNotice", () => {
+	const termProposal = (id: string, proposedAt: number) => ({
+		id,
+		name: "Dev server",
+		command: "bun run dev\necho started",
+		reason: "Needs interactive output",
+		proposedAt,
+	});
+
+	it("announces the newest terminal proposal once with its first command line and reason", () => {
+		const t = task({
+			terminalProposals: [termProposal("a", NOW - 5000), termProposal("b", NOW - 1000)],
+		});
+		expect(terminalProposalNotice(t, new Set(), NOW)).toEqual({
+			key: "t1:tp:b",
+			title: "permission rollout",
+			body: "Proposes a command (Dev server): bun run dev\nNeeds interactive output",
+		});
+		expect(terminalProposalNotice(t, new Set(["t1:tp:b"]), NOW)).toBeNull();
+	});
+
+	it("stays quiet for a stale terminal proposal, and for none", () => {
+		expect(
+			terminalProposalNotice(
+				task({ terminalProposals: [termProposal("a", NOW - FRESH_MS - 1)] }),
+				new Set(),
+				NOW,
+			),
+		).toBeNull();
+		expect(terminalProposalNotice(task({ terminalProposals: null }), new Set(), NOW)).toBeNull();
 	});
 });
 
