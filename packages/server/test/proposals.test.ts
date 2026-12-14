@@ -317,24 +317,28 @@ describe("what the agent learns of its proposals", () => {
 });
 
 describe("terminal proposals", () => {
-	it("validates command and rejects control bytes while allowing newlines and tabs", () => {
+	it("validates single-line commands and rejects newlines, control bytes, C1 and BiDi/zero-width spoofing", () => {
 		expect(validateTerminalProposal({ command: "   " }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "x".repeat(4001) }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "gh auth login\ngh pr status" }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "ls\rrm -rf /" }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "echo \x1b[31mhi" }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "echo \u009b31mhi" }).ok).toBe(false);
 		expect(validateTerminalProposal({ command: "echo\x00hi" }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "echo \u202esafe" }).ok).toBe(false);
+		expect(validateTerminalProposal({ command: "echo \u200bhi" }).ok).toBe(false);
 		expect(
 			validateTerminalProposal({
-				command: "export FOO=1\n\techo $FOO",
-				name: " Dev server ",
-				reason: " Interactive server ",
+				command: "export FOO=1 && echo $FOO",
+				name: " Setup ",
+				reason: " Interactive setup ",
 			}),
 		).toEqual({
 			ok: true,
 			proposal: {
-				command: "export FOO=1\n\techo $FOO",
-				name: "Dev server",
-				reason: "Interactive server",
+				command: "export FOO=1 && echo $FOO",
+				name: "Setup",
+				reason: "Interactive setup",
 			},
 		});
 	});
@@ -484,7 +488,7 @@ describe("terminal proposals", () => {
 		// 1. Propose and run in a new named shell tab (with user edit).
 		applyProposeTerminal(
 			db,
-			{ taskId: task.id, name: "Dev server", command: "bun run dev" },
+			{ taskId: task.id, name: "Setup", command: "gh auth login" },
 			deps.isLive,
 			notify,
 			1000,
@@ -493,11 +497,11 @@ describe("terminal proposals", () => {
 		const firstRes = runTerminalProposal(deps, {
 			taskId: task.id,
 			proposalId: firstId,
-			command: "PORT=4000 bun run dev",
+			command: "gh auth login --web",
 		});
 		expect(firstRes).toEqual({ terminalId: "sh-1" });
-		expect(spawned).toEqual([{ label: "Dev server", terminalId: "sh-1" }]);
-		expect(wroteNew).toEqual([{ terminalId: "sh-1", command: "PORT=4000 bun run dev" }]);
+		expect(spawned).toEqual([{ label: "Setup", terminalId: "sh-1" }]);
+		expect(wroteNew).toEqual([{ terminalId: "sh-1", command: "gh auth login --web" }]);
 		expect(row()?.terminalProposals).toEqual([]);
 		expect(row()?.column).toBe("running");
 
@@ -509,14 +513,14 @@ describe("terminal proposals", () => {
 
 		// Next-turn note tells the agent the terminalId to target follow-ups.
 		const note = takeProposalNote(db, task.id);
-		expect(note).toContain('Ran in tab "Dev server" (terminalId: sh-1)');
-		expect(note).toContain("PORT=4000 bun run dev");
+		expect(note).toContain('Sent to tab "Setup" (terminalId: sh-1');
+		expect(note).toContain("gh auth login --web");
 		expect(note).toContain('pass terminalId: "sh-1" to propose_terminal');
 
 		// 2. Follow-up proposal on the same live tab runs via writeExisting.
 		applyProposeTerminal(
 			db,
-			{ taskId: task.id, command: "bun run seed", terminalId: "sh-1" },
+			{ taskId: task.id, command: "gh auth status", terminalId: "sh-1" },
 			deps.isLive,
 			notify,
 			3000,
@@ -524,7 +528,7 @@ describe("terminal proposals", () => {
 		const secondId = row()!.terminalProposals![0]!.id;
 		const secondRes = runTerminalProposal(deps, { taskId: task.id, proposalId: secondId });
 		expect(secondRes).toEqual({ terminalId: "sh-1" });
-		expect(wroteExisting).toEqual([{ terminalId: "sh-1", command: "bun run seed" }]);
+		expect(wroteExisting).toEqual([{ terminalId: "sh-1", command: "gh auth status" }]);
 		expect(spawned).toHaveLength(1);
 
 		// 3. Follow-up whose tab was closed before Run falls back to a new tab keeping its label.
@@ -539,7 +543,7 @@ describe("terminal proposals", () => {
 		live.delete("sh-1");
 		const thirdRes = runTerminalProposal(deps, { taskId: task.id, proposalId: thirdId });
 		expect(thirdRes).toEqual({ terminalId: "sh-2" });
-		expect(spawned[1]).toEqual({ label: "Dev server", terminalId: "sh-2" });
+		expect(spawned[1]).toEqual({ label: "Setup", terminalId: "sh-2" });
 		expect(wroteNew[1]).toEqual({ terminalId: "sh-2", command: "bun run check" });
 
 		// 4. Dismiss records outcome and leaves Needs You.
@@ -565,11 +569,43 @@ describe("terminal proposals", () => {
 		});
 		expect(views[0]).toEqual({
 			kind: "terminal",
-			name: "Dev server",
-			command: "PORT=4000 bun run dev",
+			name: "Setup",
+			command: "gh auth login --web",
 			status: "ran",
-			created: { name: "Dev server", terminalId: "sh-1" },
+			created: { name: "Setup", terminalId: "sh-1" },
 		});
+	});
+
+	it("keeps task outcomes capped separately so many terminal proposals never break task dedup", () => {
+		propose({ kind: "task", name: "Retry budget", prompt: "x" });
+		const made = repo.createTask(db, {
+			projectId: task.projectId,
+			name: "Retry budget",
+			slug: "retry-budget",
+			branch: "retry-budget",
+			baseBranch: "main",
+			worktreePath: "/tmp/retry-budget",
+		});
+		clearProposal(
+			db,
+			{
+				taskId: task.id,
+				proposalId: row()!.proposals![0]!.id,
+				outcome: "created",
+				created: { id: made.id, name: made.name },
+			},
+			notify,
+		);
+		for (let i = 0; i < 25; i++) {
+			applyProposeTerminal(db, { taskId: task.id, command: `echo ${i}` }, () => false, notify, 1000 + i);
+			dismissTerminalProposal(
+				db,
+				{ taskId: task.id, proposalId: row()!.terminalProposals![0]!.id },
+				notify,
+				2000 + i,
+			);
+		}
+		expect(propose({ kind: "task", name: "Retry budget", prompt: "x" }).ok).toBe(false);
 	});
 
 	it("writeWhenShellReady waits for prompt settle and falls back or cancels cleanly", async () => {

@@ -70,7 +70,7 @@ export function taskFacts(task: Task): string[] {
 		facts.push(`The agent proposed a new ${p.kind}: ${p.name}.`);
 	for (const p of task.terminalProposals ?? [])
 		facts.push(
-			`The agent proposed running a terminal command${p.name ? ` (${p.name})` : ""}: ${p.command}.`,
+			`The agent proposed running a terminal command${p.name ? ` (${p.name})` : ""}.`,
 		);
 	return facts;
 }

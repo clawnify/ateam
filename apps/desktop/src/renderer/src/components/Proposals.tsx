@@ -249,9 +249,9 @@ function TerminalProposalRow({
 				aria-label="Command to run"
 				onChange={(e) => setCommand(e.target.value)}
 				onKeyDown={(e) => {
-					if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.repeat) {
+					if (e.key === "Enter") {
 						e.preventDefault();
-						void submit();
+						if ((e.metaKey || e.ctrlKey) && !e.repeat) void submit();
 					}
 				}}
 			/>

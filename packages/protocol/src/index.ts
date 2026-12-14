@@ -213,8 +213,10 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // so clients gate model selection on FEATURE_MIN_VERSION.agentModel.
 // v46: terminal command proposals (propose_terminal). Separate additive
 // TaskDTO.terminalProposals field + tasks:runTerminalProposal /
-// tasks:dismissTerminalProposal so older clients ignore them rather than
-// opening a broken LoopForm modal. Optional SessionDTO.label names shell tabs.
+// tasks:dismissTerminalProposal so older desktops do not open a broken
+// LoopForm modal (older clients and the phone still see the card in Needs You
+// until resolved on a v46+ desktop, same as proposals on the phone today).
+// Optional SessionDTO.label names shell tabs.
 export const PROTOCOL_VERSION = 46;
 
 /**

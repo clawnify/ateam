@@ -429,14 +429,14 @@ const PROPOSE_TOOLS = [
 	{
 		name: "propose_terminal",
 		description:
-			"Propose a shell command for the user to run in a separate terminal tab of this task. ONLY use this when you cannot complete the step yourself because it requires user interactivity (login, OAuth, sudo, an interactive setup wizard or TUI, a long-running dev server or watcher the user needs to view or interact with) or to propose follow-up commands on an already-open shell tab. Never use this for ordinary non-interactive commands you can run directly yourself. Nothing runs until the user clicks Run (they can edit the command or dismiss it). Omit terminalId to open a new shell tab (optionally labeled with name); pass terminalId (from list_sessions, get_board, or a previous turn's note) to propose a follow-up command on that same live shell tab, preserving its directory, environment or SSH session.",
+			"Propose a single-line shell command for the user to run in a separate terminal tab of this task. ONLY use this when you cannot complete the step yourself because it requires user interactivity (login, OAuth, sudo, an interactive setup wizard or TUI, a long-running dev server or watcher the user needs to view or interact with) or to propose a follow-up command on an open shell tab that is back at an idle prompt. Never use this for ordinary non-interactive commands you can run directly yourself. Nothing runs until the user clicks Run (they can edit the command or dismiss it). Omit terminalId to open a new shell tab (optionally labeled with name); pass terminalId (from list_sessions, get_board, or a previous turn's note) only when that shell tab is idle and not occupied by a foreground server, preserving its directory, environment or SSH session.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				command: {
 					type: "string",
 					description:
-						"The exact shell command to run (plain text and newlines only, no escape or control bytes, at most 4000 characters).",
+						"The exact single-line shell command to run (chain steps with &&; plain text only, no newlines, escape/control bytes, or hidden Unicode, at most 4000 characters).",
 				},
 				name: {
 					type: "string",

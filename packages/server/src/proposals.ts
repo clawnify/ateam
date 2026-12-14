@@ -52,14 +52,49 @@ export const MAX_PENDING = 5;
 export const MAX_OUTCOMES = 20;
 /** The longest loop interval: a month. */
 export const MAX_EVERY_MINUTES = 30 * 24 * 60;
-/** Disallow NUL, ESC, CR, and other control bytes so untrusted input cannot
- *  smuggle invisible keystrokes past what the UI displays. Tabs and LF are ok. */
-function hasControlChar(s: string): boolean {
+/** Disallow control bytes (C0 incl. LF/CR/ESC/NUL, DEL, C1 incl. 8-bit CSI),
+ *  Unicode line separators, and BiDi / zero-width spoofing characters so
+ *  untrusted input cannot smuggle hidden keystrokes or visually disguise what
+ *  the user reviews before clicking Run. */
+function hasUnsafeChar(s: string): boolean {
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
-		if ((c < 0x20 && c !== 0x09 && c !== 0x0a) || c === 0x7f) return true;
+		if (
+			(c < 0x20 && c !== 0x09) ||
+			c === 0x7f ||
+			(c >= 0x80 && c <= 0x9f) ||
+			c === 0x061c ||
+			(c >= 0x200b && c <= 0x200f) ||
+			c === 0x2028 ||
+			c === 0x2029 ||
+			(c >= 0x202a && c <= 0x202e) ||
+			(c >= 0x2066 && c <= 0x2069) ||
+			c === 0xfeff
+		) {
+			return true;
+		}
 	}
 	return false;
+}
+
+/** Cap terminal outcomes separately from task/loop outcomes so a busy shell
+ *  workflow never evicts created task/loop records needed for dedup. */
+function appendOutcome(
+	existing: ProposalOutcome[] | null | undefined,
+	next: ProposalOutcome,
+): ProposalOutcome[] {
+	const all = [...(existing ?? []), next];
+	const keepIds = new Set<string>([
+		...all
+			.filter((o) => o.kind !== "terminal")
+			.slice(-MAX_OUTCOMES)
+			.map((o) => o.id),
+		...all
+			.filter((o) => o.kind === "terminal")
+			.slice(-MAX_OUTCOMES)
+			.map((o) => o.id),
+	]);
+	return all.filter((o) => keepIds.has(o.id));
 }
 
 /** What propose_task / propose_loop hand over: the model's arguments, not yet trusted. */
@@ -252,9 +287,9 @@ function describeOutcome(db: AteamDb, o: ProposalOutcome): string {
 			return `- Dismissed the terminal command proposed for "${tab}": \`${cmd}\`.`;
 		const tid = o.created?.id;
 		const reuse = tid
-			? ` (terminalId: ${tid}). To propose another command on that tab, pass terminalId: "${tid}" to propose_terminal.`
+			? ` (terminalId: ${tid}; Ateam does not inspect whether the tab was idle or what exited). To propose another command once that tab is back at an idle prompt, pass terminalId: "${tid}" to propose_terminal.`
 			: ".";
-		return `- Ran in tab "${tab}"${reuse} Command: \`${cmd}\`.`;
+		return `- Sent to tab "${tab}"${reuse} Command: \`${cmd}\`.`;
 	}
 	const what = o.kind === "task" ? "task" : "loop";
 	if (o.outcome === "dismissed") return `- Dismissed the ${what} proposed as "${o.name}".`;
@@ -392,9 +427,7 @@ export function clearProposal(
 	const outcome = outcomeOf(gone, req, now);
 	repo.updateTask(db, task.id, {
 		proposals,
-		...(outcome
-			? { proposalOutcomes: [...(task.proposalOutcomes ?? []), outcome].slice(-MAX_OUTCOMES) }
-			: {}),
+		...(outcome ? { proposalOutcomes: appendOutcome(task.proposalOutcomes, outcome) } : {}),
 		isUnread: false,
 		// Still held there if something else waits on the user (repo.updateTask).
 		...(proposals.length === 0 &&
@@ -450,11 +483,17 @@ export function validateTerminalCommand(
 			ok: false,
 			reason: `the command is ${command.length} characters; keep it under ${MAX_COMMAND}`,
 		};
-	if (hasControlChar(command))
+	if (command.includes("\n") || command.includes("\r"))
 		return {
 			ok: false,
 			reason:
-				"the command contains control characters (such as CR or ESC); use plain text and newlines only",
+				"use a single-line command (chain steps with && or propose a follow-up command on the tab after)",
+		};
+	if (hasUnsafeChar(command))
+		return {
+			ok: false,
+			reason:
+				"the command contains disallowed control or invisible Unicode characters; use plain single-line text only",
 		};
 	return { ok: true, command };
 }
@@ -578,7 +617,12 @@ export function runTerminalProposal(
 	if (!cmdCheck.ok) throw new Error(cmdCheck.reason);
 	const command = cmdCheck.command;
 
-	const wanted = req.terminalId === undefined ? gone.terminalId : (req.terminalId ?? undefined);
+	const wanted =
+		req.terminalId === undefined
+			? gone.terminalId
+			: typeof req.terminalId === "string"
+				? req.terminalId
+				: undefined;
 	const wantedRow = wanted ? repo.getSessionByTerminal(deps.db, wanted) : undefined;
 	const targetSession =
 		wantedRow &&
@@ -613,7 +657,7 @@ export function runTerminalProposal(
 	const stillWaiting = remaining.length > 0 || (task.proposals?.length ?? 0) > 0;
 	repo.updateTask(deps.db, task.id, {
 		terminalProposals: remaining,
-		proposalOutcomes: [...(task.proposalOutcomes ?? []), outcome].slice(-MAX_OUTCOMES),
+		proposalOutcomes: appendOutcome(task.proposalOutcomes, outcome),
 		isUnread: false,
 		...(!stillWaiting && task.column === "needs_attention"
 			? { column: task.agentStatus === "running" ? "running" : "review" }
@@ -653,7 +697,7 @@ export function dismissTerminalProposal(
 	const stillWaiting = remaining.length > 0 || (task.proposals?.length ?? 0) > 0;
 	repo.updateTask(db, task.id, {
 		terminalProposals: remaining,
-		proposalOutcomes: [...(task.proposalOutcomes ?? []), outcome].slice(-MAX_OUTCOMES),
+		proposalOutcomes: appendOutcome(task.proposalOutcomes, outcome),
 		isUnread: false,
 		...(!stillWaiting && task.column === "needs_attention"
 			? { column: task.agentStatus === "running" ? "running" : "review" }
