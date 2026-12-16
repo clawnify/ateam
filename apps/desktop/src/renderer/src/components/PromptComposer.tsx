@@ -8,6 +8,7 @@ import {
 import { ArrowUp, Paperclip, Plus, X, Zap } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { HostStatus } from "../../../shared/host";
+import { defaultRunOn, RUN_ON_KEY, rememberRunOn } from "../run-on";
 import { titleFromPrompt } from "../titleFromPrompt";
 import { AgentPicker } from "./AgentPicker";
 import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
@@ -192,9 +193,9 @@ export function PromptComposer({
 		};
 	}, [session]);
 	const staying = !session && !(mods.shift && (mods.cmd || overGo));
-	// Remember the last-picked environment across tasks (and app restarts) so it isn't
-	// re-selected every time; fall back to the first runnable one (Local, unless the repo
-	// isn't here) when nothing valid is saved for this project. "__local__" = the Mac.
+	// A new task starts on a box: the last one picked across tasks (and app restarts),
+	// else the first runnable one. Local is a one-task choice, never remembered, and
+	// the default only when no box can run the project (run-on.ts).
 	const [alias, setAliasState] = useState<string | null>(() => {
 		// A session runs where its task already is; only a new task gets a choice.
 		if (session) return sessionAlias ?? null;
@@ -203,11 +204,7 @@ export function PromptComposer({
 			environments.some((e) => e.alias === initialAlias && !e.disabled)
 		)
 			return initialAlias;
-		const saved = localStorage.getItem("ateam.runOn");
-		const savedAlias = saved === "__local__" ? null : saved;
-		const usable =
-			saved !== null && environments.some((e) => e.alias === savedAlias && !e.disabled);
-		return usable ? savedAlias : (environments.find((e) => !e.disabled)?.alias ?? null);
+		return defaultRunOn(environments, localStorage.getItem(RUN_ON_KEY));
 	});
 	// A box set up from Run on is picked the moment it's connected, which can be before
 	// this list has it: that pick waits for the list rather than being moved away from.
@@ -215,7 +212,7 @@ export function PromptComposer({
 	const setAlias = (a: string | null) => {
 		justPicked.current = a;
 		setAliasState(a);
-		localStorage.setItem("ateam.runOn", a === null ? "__local__" : a);
+		rememberRunOn(a);
 	};
 	// Another project picked in the Project pill can't run where this one could
 	// (no copy on this Mac, no remote to clone onto a box): move to the first
@@ -228,8 +225,9 @@ export function PromptComposer({
 			return;
 		}
 		if (!entry && alias !== null && justPicked.current === alias) return;
-		const first = environments.find((e) => !e.disabled);
-		if (first) setAliasState(first.alias);
+		if (environments.some((e) => !e.disabled)) {
+			setAliasState(defaultRunOn(environments, localStorage.getItem(RUN_ON_KEY)));
+		}
 	}, [session, environments, alias]);
 
 	// Which agents the chosen environment actually has installed. Known only for a
