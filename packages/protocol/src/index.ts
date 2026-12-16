@@ -217,7 +217,12 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // LoopForm modal (older clients and the phone still see the card in Needs You
 // until resolved on a v46+ desktop, same as proposals on the phone today).
 // Optional SessionDTO.label names shell tabs.
-export const PROTOCOL_VERSION = 46;
+// v47: pages load files beside them (show_page's `files`, ask_user's
+// `pageFiles`): tasks:pageFile(taskId, pageId, path) answers a file of the page
+// as base64, or null. A new method only, so no gate: a v46 engine answers
+// "Unknown method", and it never kept files for a page anyway. A desktop older
+// than v47 draws such a page without its files (its page address was no folder).
+export const PROTOCOL_VERSION = 47;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent

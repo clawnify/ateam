@@ -60,10 +60,10 @@ describe("validateAsk", () => {
 });
 
 describe("asking and answering", () => {
-	it("keeps two decisions separate across tabs, failed sends and stale clicks", () => {
-		applyAskUser(db, { taskId: task.id, callerTerminalId: "tab-a", text: "Merge?" }, notify);
+	it("keeps two decisions separate across tabs, failed sends and stale clicks", async () => {
+		await applyAskUser(db, { taskId: task.id, callerTerminalId: "tab-a", text: "Merge?" }, notify);
 		const first = pending()!;
-		const next = applyAskUser(
+		const next = await applyAskUser(
 			db,
 			{ taskId: task.id, callerTerminalId: "tab-b", text: "Release?" },
 			notify,
@@ -91,9 +91,9 @@ describe("asking and answering", () => {
 		});
 	});
 
-	it("files the question in Needs You, and keeps it there when the agent's turn ends", () => {
+	it("files the question in Needs You, and keeps it there when the agent's turn ends", async () => {
 		repo.updateTask(db, task.id, { archivedAt: 1 });
-		const res = applyAskUser(
+		const res = await applyAskUser(
 			db,
 			{ taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] },
 			notify,
@@ -115,8 +115,12 @@ describe("asking and answering", () => {
 		}
 	});
 
-	it("delivers the answer as a message from the user, then clears the question", () => {
-		applyAskUser(db, { taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] }, notify);
+	it("delivers the answer as a message from the user, then clears the question", async () => {
+		await applyAskUser(
+			db,
+			{ taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] },
+			notify,
+		);
 		const id = pending()?.id as string;
 		answerQuestion(db, send, { taskId: task.id, questionId: id, answer: "Wait" }, notify);
 		expect(sent).toEqual([
@@ -130,8 +134,8 @@ describe("asking and answering", () => {
 		expect(repo.getTask(db, task.id)?.column).toBe("running");
 	});
 
-	it("refuses a stale answer, an off-menu answer, and keeps the question when delivery fails", () => {
-		applyAskUser(
+	it("refuses a stale answer, an off-menu answer, and keeps the question when delivery fails", async () => {
+		await applyAskUser(
 			db,
 			{ taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"], allowText: false },
 			notify,
@@ -150,8 +154,8 @@ describe("asking and answering", () => {
 		expect(pending()?.id).toBe(id);
 	});
 
-	it("dismisses without telling the agent", () => {
-		applyAskUser(db, { taskId: task.id, text: "Deploy?" }, notify);
+	it("dismisses without telling the agent", async () => {
+		await applyAskUser(db, { taskId: task.id, text: "Deploy?" }, notify);
 		answerQuestion(
 			db,
 			send,
@@ -231,8 +235,8 @@ describe("rich options and checklists", () => {
 		expect(validateAsk({ text: "x", options: five, select: "many" }).ok).toBe(true);
 	});
 
-	it("answers a checklist with what was ticked and what was left", () => {
-		applyAskUser(
+	it("answers a checklist with what was ticked and what was left", async () => {
+		await applyAskUser(
 			db,
 			{
 				taskId: task.id,
@@ -255,8 +259,8 @@ describe("rich options and checklists", () => {
 		);
 	});
 
-	it("refuses a checklist answer that isn't on the list", () => {
-		applyAskUser(
+	it("refuses a checklist answer that isn't on the list", async () => {
+		await applyAskUser(
 			db,
 			{ taskId: task.id, text: "Delete?", select: "many", options: ["a", "b"] },
 			notify,
@@ -269,9 +273,9 @@ describe("rich options and checklists", () => {
 });
 
 describe("answer framing and size", () => {
-	it("quotes only the question's first line, so a long question and a long answer still fit", () => {
+	it("quotes only the question's first line, so a long question and a long answer still fit", async () => {
 		const long = `Which plan?\n\n\`\`\`mermaid\nflowchart LR\n${"  A --> B\n".repeat(300)}\`\`\``;
-		applyAskUser(db, { taskId: task.id, text: long.slice(0, 4000) }, notify);
+		await applyAskUser(db, { taskId: task.id, text: long.slice(0, 4000) }, notify);
 		const answer = "x".repeat(5900);
 		answerQuestion(
 			db,
@@ -283,8 +287,12 @@ describe("answer framing and size", () => {
 		expect(sent[0]?.body.length).toBeLessThan(8000);
 	});
 
-	it("sends an answer the Lead passed on as from the Lead, not from the user's own click", () => {
-		applyAskUser(db, { taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] }, notify);
+	it("sends an answer the Lead passed on as from the Lead, not from the user's own click", async () => {
+		await applyAskUser(
+			db,
+			{ taskId: task.id, text: "Deploy?", options: ["Deploy", "Wait"] },
+			notify,
+		);
 		const id = pending()?.id as string;
 		answerQuestion(
 			db,

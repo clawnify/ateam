@@ -1,0 +1,277 @@
+/**
+ * Files a page loads by relative URL (show_page's `files`, ask_user's
+ * `pageFiles`): images, data and scripts already on disk, so their bytes never
+ * pass through the model. The desktop serves them beside the page
+ * (apps/desktop/src/main/pages.ts), and the page may fetch nothing else.
+ *
+ * Copied when the page is shown, not read from where the agent left them: a
+ * page stays as it was shown after a worktree or a scratch folder is cleaned
+ * up, and a later change on disk shows only when the agent shows the page
+ * again. A copy is a clone where the filesystem has them (APFS), so it takes no
+ * room until either side changes.
+ *
+ * Kept outside the database, which stays small: <root>/<page id>/<revision>/
+ * <path>, where the revision is the page's `at`. A revision is built in a
+ * folder of its own (unchanged files hard-linked from the last one) before the
+ * page row names it, so the page served always matches its files, and a
+ * failed or interrupted show leaves the page as it was. Folders no saved page
+ * names are swept (PageFiles.sweep).
+ */
+import { constants } from "node:fs";
+import { copyFile, link, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+
+export const MAX_PAGE_FILE_BYTES = 10_000_000;
+export const MAX_PAGE_FILES_BYTES = 50_000_000;
+export const MAX_PAGE_FILES = 1000;
+
+/** Where a revision's files are. */
+const revisionDir = (root: string, pageId: string, at: number) => join(root, pageId, String(at));
+
+const MB = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+/** A path as the page names it ("rows.json", "pages/p025.webp"), checked
+ *  before it touches a filesystem path: no absolute paths, no `..`. */
+export function servedPathError(path: string): string | null {
+	if (path.length > 512) return "is longer than 512 characters";
+	for (const seg of path.split("/")) {
+		// No dot parts either: a folder's dot files are left out (walk), and a
+		// kept file must survive the next revision's walk.
+		if (!seg || seg.startsWith("."))
+			return 'is not a relative path like "rows.json" or "pages/p025.webp" (no empty or dot parts)';
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing them is the point
+		if (/[\\\u0000-\u001f\u007f]/.test(seg)) return "has a backslash or a control character";
+	}
+	return null;
+}
+
+/** Page ids are ours (randomUUID), but the desktop sends them back: never a path. */
+const safeId = (id: string) => /^[A-Za-z0-9_-]{1,128}$/.test(id);
+
+type Source = { from: string; size: number; kept?: boolean };
+
+/** Every file under a folder, by its path inside it; dot files and folders,
+ *  names no page could load, and links to folders left out. Stops past the
+ *  page's file cap. */
+async function walk(dir: string, prefix: string, out: Map<string, Source>): Promise<string | null> {
+	const entries = await readdir(dir, { withFileTypes: true });
+	for (const e of entries) {
+		if (servedPathError(e.name)) continue;
+		const from = join(dir, e.name);
+		const path = prefix ? `${prefix}/${e.name}` : e.name;
+		if (e.isDirectory()) {
+			const err = await walk(from, path, out);
+			if (err) return err;
+			continue;
+		}
+		if (!e.isFile() && !e.isSymbolicLink()) continue;
+		const s = await stat(from).catch(() => null);
+		if (!s?.isFile()) continue;
+		out.set(path, { from, size: s.size });
+		if (out.size > MAX_PAGE_FILES) return `more than ${MAX_PAGE_FILES} files`;
+	}
+	return null;
+}
+
+/** What is in a revision already, to carry into the next. */
+async function listRevision(dir: string): Promise<Map<string, Source>> {
+	const out = new Map<string, Source>();
+	const missing = await stat(dir).then(
+		(s) => !s.isDirectory(),
+		() => true,
+	);
+	if (missing) return out;
+	await walk(dir, "", out);
+	for (const s of out.values()) s.kept = true;
+	return out;
+}
+
+export type StagedPageFiles = {
+	count: number;
+	bytes: number;
+	/** The page row now names this revision: drop the others. */
+	commit(): Promise<void>;
+	/** The page was not saved: drop this revision. */
+	abort(): Promise<void>;
+};
+
+export type StageResult = { ok: true; staged: StagedPageFiles } | { ok: false; reason: string };
+
+/** One engine's page files, under `root` (<data dir>/page-files). */
+export class PageFiles {
+	/** Pages being staged, saved and committed: one at a time each, and a
+	 *  sweep leaves them alone. */
+	private readonly busy = new Map<string, Promise<unknown>>();
+
+	constructor(readonly root: string) {}
+
+	/** Run `fn` with the page's files to itself. A revision reads the page,
+	 *  stages, saves and commits inside it, so two revisions of one page never
+	 *  build the same folder, and no sweep takes a revision not yet saved. */
+	async exclusive<T>(pageId: string, fn: () => Promise<T>): Promise<T> {
+		const before = this.busy.get(pageId) ?? Promise.resolve();
+		const run = before.then(fn, fn);
+		const held = run.catch(() => {});
+		this.busy.set(pageId, held);
+		try {
+			return await run;
+		} finally {
+			if (this.busy.get(pageId) === held) this.busy.delete(pageId);
+		}
+	}
+
+	/**
+	 * Build revision `at` of a page's files: the files of revision `previousAt`
+	 * (none for a new page), then each change in order. `{path, from}` serves a
+	 * file, or every file of a folder under `path` ("." for beside the page),
+	 * replacing what was there; `{path, remove: true}` drops a file or a folder.
+	 * Nothing the page serves changes until the caller saves the page and
+	 * commits. Call it inside exclusive().
+	 */
+	async stage(
+		pageId: string,
+		previousAt: number | undefined,
+		changes: unknown,
+		at: number,
+	): Promise<StageResult> {
+		const fail = (reason: string) => ({ ok: false as const, reason: `files: ${reason}` });
+		if (changes !== undefined && changes !== null && !Array.isArray(changes))
+			return fail('give a list like [{"path": "rows.json", "from": "/abs/rows.json"}]');
+		const list = (changes ?? []) as unknown[];
+		if (!safeId(pageId)) return fail("bad page id");
+		if (list.length > MAX_PAGE_FILES) return fail(`at most ${MAX_PAGE_FILES} entries`);
+
+		const files =
+			previousAt === undefined
+				? new Map<string, Source>()
+				: await listRevision(revisionDir(this.root, pageId, previousAt));
+
+		for (const raw of list) {
+			const entry = (raw ?? {}) as { path?: unknown; from?: unknown; remove?: unknown };
+			const path = typeof entry.path === "string" ? entry.path.trim() : "";
+			const whole = path === ".";
+			const pathError = whole ? null : servedPathError(path);
+			if (pathError) return fail(`"${path}" ${pathError}`);
+			const remove = entry.remove === true;
+			const from = typeof entry.from === "string" ? entry.from.trim() : "";
+			if (remove === !!from)
+				return fail(`"${path}" needs either from (a file or folder) or remove: true`);
+
+			// Whatever was at this path, a file or a folder of them, goes first.
+			for (const key of [...files.keys()])
+				if (whole || key === path || key.startsWith(`${path}/`)) files.delete(key);
+			if (remove) continue;
+
+			if (!isAbsolute(from)) return fail(`"${from}" is not an absolute path`);
+			const s = await stat(from).catch(() => null);
+			if (!s) return fail(`"${from}" does not exist`);
+			if (s.isFile()) {
+				if (whole) return fail(`"." takes a folder, and "${from}" is a file`);
+				files.set(path, { from, size: s.size });
+			} else if (s.isDirectory()) {
+				const found = new Map<string, Source>();
+				const err = await walk(from, "", found).catch((e: Error) => e.message);
+				if (err) return fail(`"${from}": ${err}`);
+				if (!found.size) return fail(`the folder "${from}" has no files to serve`);
+				for (const [rel, src] of found) files.set(whole ? rel : `${path}/${rel}`, src);
+			} else {
+				return fail(`"${from}" is neither a file nor a folder`);
+			}
+			if (files.size > MAX_PAGE_FILES) return fail(`a page serves at most ${MAX_PAGE_FILES} files`);
+		}
+
+		// One name per path whatever the filesystem's case rules, and no path
+		// both a file and a folder: the same page on a Mac and on a Linux box.
+		const lower = new Set<string>();
+		const folders = new Set<string>();
+		let bytes = 0;
+		for (const [path, src] of files) {
+			const bad = servedPathError(path);
+			if (bad) return fail(`"${path}" ${bad}`);
+			const key = path.toLowerCase();
+			if (lower.has(key)) return fail(`"${path}" is given twice (paths differ only in case)`);
+			lower.add(key);
+			const parts = key.split("/");
+			for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join("/"));
+			if (src.size > MAX_PAGE_FILE_BYTES)
+				return fail(
+					`"${src.from}" is ${MB(src.size)}; a file can be at most ${MB(MAX_PAGE_FILE_BYTES)} (shrink or crop it)`,
+				);
+			bytes += src.size;
+		}
+		for (const key of lower)
+			if (folders.has(key)) return fail(`"${key}" is both a file and a folder of other files`);
+		if (bytes > MAX_PAGE_FILES_BYTES)
+			return fail(
+				`the page's files come to ${MB(bytes)}; keep them under ${MB(MAX_PAGE_FILES_BYTES)} (smaller images, fewer pages)`,
+			);
+
+		const pageDir = join(this.root, pageId);
+		const dir = revisionDir(this.root, pageId, at);
+		const dropOthers = async () => {
+			if (!files.size) return rm(pageDir, { recursive: true, force: true });
+			const names = await readdir(pageDir).catch(() => [] as string[]);
+			for (const n of names)
+				if (n !== String(at)) await rm(join(pageDir, n), { recursive: true, force: true });
+		};
+		if (!files.size)
+			return {
+				ok: true,
+				staged: { count: 0, bytes: 0, commit: dropOthers, abort: async () => {} },
+			};
+
+		try {
+			await rm(dir, { recursive: true, force: true });
+			for (const [path, src] of files) {
+				const to = join(dir, path);
+				await mkdir(dirname(to), { recursive: true });
+				// A kept file is never written again, so the link is safe to share.
+				if (src.kept) await link(src.from, to).catch(() => copyFile(src.from, to));
+				else await copyFile(src.from, to, constants.COPYFILE_FICLONE);
+			}
+		} catch (e) {
+			await rm(dir, { recursive: true, force: true });
+			return fail(`could not copy them: ${e instanceof Error ? e.message : String(e)}`);
+		}
+		return {
+			ok: true,
+			staged: {
+				count: files.size,
+				bytes,
+				commit: dropOthers,
+				abort: () => rm(dir, { recursive: true, force: true }),
+			},
+		};
+	}
+
+	/** A file of revision `at` of a page, or null. */
+	async read(pageId: string, at: number, path: string): Promise<Buffer | null> {
+		if (!safeId(pageId) || servedPathError(path)) return null;
+		const file = join(revisionDir(this.root, pageId, at), path);
+		// Only what stage() wrote: plain files, never links out.
+		const s = await lstat(file).catch(() => null);
+		if (!s?.isFile() || s.size > MAX_PAGE_FILE_BYTES) return null;
+		return readFile(file);
+	}
+
+	/** Drop the files of pages no longer saved, and revisions their page has
+	 *  moved past: what a deleted task or an interrupted show leaves behind.
+	 *  `liveAt` reads a saved page's revision now (the database), since a page
+	 *  can be revised while the sweep runs. */
+	async sweep(liveAt: (pageId: string) => number | undefined): Promise<void> {
+		const pages = await readdir(this.root).catch(() => [] as string[]);
+		for (const id of pages) {
+			const revisions = await readdir(join(this.root, id)).catch(() => [] as string[]);
+			// Decided with no await between the check and the reads it rests on.
+			if (this.busy.has(id)) continue;
+			const at = liveAt(id);
+			if (at === undefined) {
+				await rm(join(this.root, id), { recursive: true, force: true });
+				continue;
+			}
+			// A revision staged from here on is newer than every name listed.
+			for (const r of revisions)
+				if (r !== String(at)) await rm(join(this.root, id, r), { recursive: true, force: true });
+		}
+	}
+}

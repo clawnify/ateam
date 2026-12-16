@@ -515,6 +515,35 @@ describe("show_page", () => {
 		]);
 	});
 
+	it("passes files on as the model sent them, for the engine to check", async () => {
+		const { board, calls } = fakeBoard();
+		const files = [
+			{ path: "pages", from: "/abs/out" },
+			{ path: "old.png", remove: true },
+		];
+		await dispatchMcp(show({ pageId: "artifact-1", files }), board, {
+			callerTerminalId: "term-1",
+			callerVerified: true,
+		});
+		expect(calls.showPage).toEqual([{ callerTerminalId: "term-1", pageId: "artifact-1", files }]);
+		const listed = await dispatchMcp(rpc("tools/list", {}), board, {
+			callerTerminalId: "term-1",
+			callerVerified: true,
+		});
+		const tools =
+			listed.kind === "json"
+				? (listed.body as { result: { tools: { name: string; inputSchema: unknown }[] } }).result
+						.tools
+				: [];
+		const schema = tools.find((t) => t.name === "show_page")?.inputSchema as {
+			required?: string[];
+			properties: Record<string, { type: string }>;
+		};
+		// html is optional: a revision can change only its files.
+		expect(schema.required ?? []).not.toContain("html");
+		expect(schema.properties.files?.type).toBe("array");
+	});
+
 	it("shows the page on the verified caller's task, and only theirs", async () => {
 		const { board, calls } = fakeBoard();
 		await dispatchMcp(show({ title: "Tests", html: "<h1>3</h1>" }), board, {

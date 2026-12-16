@@ -11,6 +11,7 @@ import type { FollowUps } from "./follow-ups";
 import type { HookServer } from "./hooks/hook-server";
 import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
+import type { PageFiles } from "./page-files";
 import type { PtyClient } from "./pty/pty-client";
 import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import type { SessionBrowsers } from "./session-browsers";
@@ -26,6 +27,8 @@ export interface Services {
 	pty: PtyClient;
 	hooks: HookServer;
 	userDataDir: string;
+	/** Files that pages load beside them (page-files.ts), one store per engine. */
+	pageFiles: PageFiles;
 	hooksDir: string;
 	notifyScriptPath: string;
 	hookPort: number;

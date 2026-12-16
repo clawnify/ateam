@@ -73,6 +73,7 @@ import { createIssueTask } from "./issue-tasks";
 import { childShellEnv, defaultShell, hasResolvedLoginEnv, refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
 import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
+import { readPageFile, sweepPageFiles } from "./pages";
 import type { ClearProposalRequest, RunTerminalProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
@@ -394,6 +395,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		[CH.projectsRemove]: async (id: string) => {
 			repo.deleteProject(db, id);
+			sweepPageFiles(db, services.pageFiles);
 		},
 
 		// ---- tasks ----
@@ -442,6 +444,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 				});
 			});
 			repo.deleteTask(db, task.id);
+			sweepPageFiles(db, services.pageFiles);
 			// Drop the card from every window (not just the caller's).
 			engine.sendTaskRemoved(task.id);
 		},
@@ -475,6 +478,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			const task = repo.getTask(db, id);
 			if (!task) throw new Error(`Task not found: ${id}`);
 			return repo.getTaskPage(db, id, pageId);
+		},
+		// A file a page loads by relative URL (page-files.ts), base64; null when
+		// the page serves none at that path.
+		[CH.tasksPageFile]: async (
+			id: string,
+			pageId: string,
+			path: string,
+		): Promise<string | null> => {
+			if (typeof pageId !== "string" || typeof path !== "string") return null;
+			return readPageFile(db, services.pageFiles, id, pageId, path);
 		},
 		// The task's diff as steps; asking starts a write when the diff moved on.
 		[CH.tasksChangeSteps]: async (id: string): Promise<ChangeStepsDTO> =>
@@ -664,6 +677,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 					kept.push({ task, reason: errorMessage(err) });
 				}
 			}
+			if (removed.length) sweepPageFiles(db, services.pageFiles);
 			return {
 				removed,
 				kept: kept.map((k) => ({

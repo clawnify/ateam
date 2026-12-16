@@ -61,7 +61,7 @@ const question = () => repo.getTask(db, task.id)?.question;
 
 describe("PermissionBridge", () => {
 	it("keeps the board question when a queued terminal prompt ends, and promotes the next live prompt", async () => {
-		applyAskUser(db, { taskId: task.id, text: "Release?" }, () => {});
+		await applyAskUser(db, { taskId: task.id, text: "Release?" }, () => {});
 		const boardId = question()!.id;
 		const expired = ask();
 		expect(question()?.id).toBe(boardId);
@@ -78,7 +78,7 @@ describe("PermissionBridge", () => {
 			() => {},
 		);
 		expect(question()?.kind).toBe("permission");
-		applyAskUser(db, { taskId: task.id, text: "Publish?" }, () => {});
+		await applyAskUser(db, { taskId: task.id, text: "Publish?" }, () => {});
 		bridge.answer(question()!.id, DENY);
 		expect(await live.result).toMatchObject({
 			hookSpecificOutput: { decision: { behavior: "deny" } },
