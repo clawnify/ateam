@@ -28,10 +28,18 @@ import type { GitStatusSnapshot, PrState } from "@ateam/protocol";
 /** How often the background pass runs. */
 export const SWEEP_MS = 90_000;
 /**
- * Floor between two probes of the SAME task, whichever trigger asks. Opening a
- * task panel re-renders often; without this, every render would shell out.
+ * Floor between two background-sweep probes of the SAME task, and between two
+ * asks about its PR (`gh`, plus the merge-commit fetch when there is no PR).
+ * Those reach the network, so no trigger bypasses this floor, forced or not:
+ * a forced refresh only skips the cooldown on the local git facts.
  */
 export const PROBE_THROTTLE_MS = 60_000;
+/**
+ * Floor between two interactive `refresh()` calls (e.g. clicking a task or
+ * tile, or regaining window focus) so rapid re-renders or double-clicks share
+ * one probe while deliberate re-clicks still feel immediate.
+ */
+export const REFRESH_THROTTLE_MS = 5_000;
 /** Worktrees probed per pass. Each costs git calls plus at most one `gh`. */
 export const SWEEP_BATCH = 12;
 /**
@@ -79,9 +87,11 @@ export interface WorktreeSweep {
 	/**
 	 * Probe one task now and persist what changed. Returns the fresh git
 	 * snapshot, or the stored one when the throttle skipped the probe (so the
-	 * RPC always has something to answer with).
+	 * RPC always has something to answer with). Pass `{ force: true }` on
+	 * state-changing events (turn end, git mutations) to recompute the local git
+	 * facts regardless of the cooldown. The PR lookup keeps its own floor.
 	 */
-	refresh(taskId: string): Promise<GitStatusSnapshot | null>;
+	refresh(taskId: string, opts?: { force?: boolean }): Promise<GitStatusSnapshot | null>;
 	/**
 	 * Bring the task's `origin/<base>` up to date before anything is counted
 	 * against it. A merge done outside Ateam (an agent's `gh pr merge`, the
@@ -96,15 +106,25 @@ export interface WorktreeSweep {
 export interface SweepDeps {
 	db: AteamDb;
 	onTaskUpdated: (taskId: string) => void;
-	/** True while a PTY is live for this task. Live tasks are refreshed by
-	 *  their own events, so the background pass skips them. */
+	/** True while a PTY is live for this task. Actively running tasks are
+	 *  skipped by the background sweep and refreshed when their turn ends. */
 	isLive: (taskId: string) => boolean;
 	sweepMs?: number;
+	/** Injected for tests; defaults to the real git + gh probe. */
+	computeGitStatus?: typeof computeGitStatus;
+	detectMerged?: typeof detectMerged;
+	fetchBase?: typeof fetchBase;
 }
 
 export function createWorktreeSweep(deps: SweepDeps): WorktreeSweep {
 	const { db, onTaskUpdated, isLive } = deps;
+	const runGitStatus = deps.computeGitStatus ?? computeGitStatus;
+	const runDetectMerged = deps.detectMerged ?? detectMerged;
+	const runFetchBase = deps.fetchBase ?? fetchBase;
 	const probedAt = new Map<string, number>();
+	const probing = new Map<string, Promise<GitStatusSnapshot | null>>();
+	/** Last PR lookup per task: the network half of a probe, throttled apart from the local half. */
+	const prProbedAt = new Map<string, number>();
 	let timer: ReturnType<typeof setInterval> | null = null;
 	/** Round-robin cursor, so a project with more tasks than SWEEP_BATCH still
 	 *  gets every one of them refreshed, just over several passes. */
@@ -119,7 +139,9 @@ export function createWorktreeSweep(deps: SweepDeps): WorktreeSweep {
 		if (inFlight) return inFlight;
 		if (Date.now() - (fetchedAt.get(key) ?? 0) < FETCH_THROTTLE_MS) return Promise.resolve();
 		fetchedAt.set(key, Date.now());
-		const run = fetchBase(task.worktreePath, task.baseBranch).finally(() => fetching.delete(key));
+		const run = runFetchBase(task.worktreePath, task.baseBranch).finally(() =>
+			fetching.delete(key),
+		);
 		fetching.set(key, run);
 		return run;
 	}
@@ -164,55 +186,84 @@ export function createWorktreeSweep(deps: SweepDeps): WorktreeSweep {
 		return true;
 	}
 
-	async function probe(task: Task): Promise<GitStatusSnapshot | null> {
-		let changed = false;
-		let snapshot: GitStatusSnapshot | null = null;
-		try {
-			await freshenBase(task);
-			snapshot = await computeGitStatus(task.worktreePath, task.baseBranch);
-			repo.updateTask(db, task.id, { gitStatus: snapshot });
-			changed = true;
-		} catch {
-			/* worktree gone or git unavailable — keep the last known snapshot */
-		}
-		// A merged task is terminal: no PR fact can change what it says.
-		if (task.column !== "merged") {
-			try {
-				const res = await detectMerged({
-					worktreePath: task.worktreePath,
-					branch: task.branch,
-					baseBranch: task.baseBranch,
-				});
-				// Re-read: computeGitStatus above already wrote, and the merge probe
-				// is slow enough that the row may have moved under us.
-				const fresh = repo.getTask(db, task.id);
-				if (fresh && applyPrFacts(fresh, res)) changed = true;
-			} catch {
-				/* offline or gh unavailable — retried on a later pass */
-			}
-		}
-		if (changed) onTaskUpdated(task.id);
-		return snapshot;
+	function prLookupDue(taskId: string): boolean {
+		if (Date.now() - (prProbedAt.get(taskId) ?? 0) < PROBE_THROTTLE_MS) return false;
+		prProbedAt.set(taskId, Date.now());
+		return true;
 	}
 
-	async function refresh(taskId: string): Promise<GitStatusSnapshot | null> {
+	async function probe(task: Task): Promise<GitStatusSnapshot | null> {
+		const inFlight = probing.get(task.id);
+		if (inFlight) return inFlight;
+		const run = (async (): Promise<GitStatusSnapshot | null> => {
+			let changed = false;
+			let snapshot: GitStatusSnapshot | null = null;
+			try {
+				await freshenBase(task);
+				snapshot = await runGitStatus(task.worktreePath, task.baseBranch);
+				repo.updateTask(db, task.id, { gitStatus: snapshot });
+				changed = true;
+			} catch {
+				/* worktree gone or git unavailable — keep the last known snapshot */
+			}
+			// A merged task is terminal: no PR fact can change what it says. The
+			// lookup reaches GitHub (and fetches when there is no PR), so it keeps its
+			// own floor: a turn ending every few seconds must not ask every time.
+			if (task.column !== "merged" && prLookupDue(task.id)) {
+				try {
+					const res = await runDetectMerged({
+						worktreePath: task.worktreePath,
+						branch: task.branch,
+						baseBranch: task.baseBranch,
+					});
+					// Re-read: computeGitStatus above already wrote, and the merge probe
+					// is slow enough that the row may have moved under us.
+					const fresh = repo.getTask(db, task.id);
+					if (fresh && applyPrFacts(fresh, res)) changed = true;
+				} catch {
+					/* offline or gh unavailable — retried on a later pass */
+				}
+			}
+			if (changed) onTaskUpdated(task.id);
+			return snapshot;
+		})().finally(() => {
+			probing.delete(task.id);
+		});
+		probing.set(task.id, run);
+		return run;
+	}
+
+	async function refresh(
+		taskId: string,
+		opts?: { force?: boolean },
+	): Promise<GitStatusSnapshot | null> {
 		const task = repo.getTask(db, taskId);
 		if (!task) return null;
-		if (Date.now() - (probedAt.get(taskId) ?? 0) < PROBE_THROTTLE_MS) {
+		const inFlight = probing.get(taskId);
+		if (inFlight) {
+			if (!opts?.force) return inFlight;
+			// A state change landed while a probe was already reading git, so that
+			// probe may predate it. Probe once more when it ends; several forced
+			// calls in the window share that one trailing probe (probe() dedupes).
+			return inFlight.then(() => probe(repo.getTask(db, taskId) ?? task));
+		}
+		if (!opts?.force && Date.now() - (probedAt.get(taskId) ?? 0) < REFRESH_THROTTLE_MS) {
 			return task.gitStatus ?? null;
 		}
 		probedAt.set(taskId, Date.now());
 		return probe(task);
 	}
 
-	/** One pass: the next few stale, not-live tasks across every project. */
+	/** One pass: the next few stale, not-actively-running tasks across every project. */
 	async function sweep(): Promise<void> {
 		const all: Task[] = [];
 		for (const project of repo.listProjects(db)) all.push(...repo.listTasks(db, project.id));
 		if (all.length === 0) return;
 		const now = Date.now();
 		const due = all.filter(
-			(t) => !isLive(t.id) && now - (probedAt.get(t.id) ?? 0) >= PROBE_THROTTLE_MS,
+			(t) =>
+				!(isLive(t.id) && t.agentStatus === "running") &&
+				now - (probedAt.get(t.id) ?? 0) >= PROBE_THROTTLE_MS,
 		);
 		if (due.length === 0) return;
 		if (cursor >= due.length) cursor = 0;

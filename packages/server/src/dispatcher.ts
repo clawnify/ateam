@@ -678,34 +678,41 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// ---- git ----
 		[CH.gitCommit]: async (taskId: string, message: string) => {
 			const task = requireTask(services, taskId);
-			return commit({ worktreePath: task.worktreePath, message });
+			const res = await commit({ worktreePath: task.worktreePath, message });
+			void engine.worktreeSweep.refresh(task.id, { force: true });
+			return res;
 		},
 		[CH.gitPush]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
 			await push({ worktreePath: task.worktreePath, branch: task.branch });
+			void engine.worktreeSweep.refresh(task.id, { force: true });
 		},
 		[CH.gitUpdate]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
-			const { engine } = readSettings().settings;
-			return updateFromBase({
+			const { engine: engineSettings } = readSettings().settings;
+			const res = await updateFromBase({
 				worktreePath: task.worktreePath,
 				baseBranch: task.baseBranch,
-				strategy: engine.defaultUpdateStrategy,
+				strategy: engineSettings.defaultUpdateStrategy,
 			});
+			void engine.worktreeSweep.refresh(task.id, { force: true });
+			return res;
 		},
 		[CH.gitMerge]: async (taskId: string, strategy: MergeStrategy) => {
 			const task = requireTask(services, taskId);
 			const project = requireProjectFor(services, task.projectId);
-			const { engine } = readSettings().settings;
+			const { engine: engineSettings } = readSettings().settings;
 			// Serialize through the merge queue: two branches targeting the same
 			// base never race; each absorbs the freshly-merged base before merging.
-			return mergeQueue.enqueue({
+			const res = await mergeQueue.enqueue({
 				task,
 				repoPath: project.repoPath,
 				strategy,
-				updateStrategy: engine.defaultUpdateStrategy,
-				deleteRemoteBranch: engine.deleteRemoteBranchOnMerge,
+				updateStrategy: engineSettings.defaultUpdateStrategy,
+				deleteRemoteBranch: engineSettings.deleteRemoteBranchOnMerge,
 			});
+			void engine.worktreeSweep.refresh(task.id, { force: true });
+			return res;
 		},
 		[CH.gitDiff]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
