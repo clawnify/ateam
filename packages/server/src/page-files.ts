@@ -8,7 +8,9 @@
  * page stays as it was shown after a worktree or a scratch folder is cleaned
  * up, and a later change on disk shows only when the agent shows the page
  * again. A copy is a clone where the filesystem has them (APFS), so it takes no
- * room until either side changes.
+ * room until either side changes or the original goes: when a worktree is
+ * cleaned up, its bytes become the copy's. (macOS copies with `cp -c`: the
+ * Node inside Electron 34 never clones, measured; bun does.)
  *
  * Kept outside the database, which stays small: <root>/<page id>/<revision>/
  * <path>, where the revision is the page's `at`. A revision is built in a
@@ -17,9 +19,11 @@
  * failed or interrupted show leaves the page as it was. Folders no saved page
  * names are swept (PageFiles.sweep).
  */
+import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 
 export const MAX_PAGE_FILE_BYTES = 10_000_000;
 export const MAX_PAGE_FILES_BYTES = 50_000_000;
@@ -29,6 +33,24 @@ export const MAX_PAGE_FILES = 1000;
 const revisionDir = (root: string, pageId: string, at: number) => join(root, pageId, String(at));
 
 const MB = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+const run = promisify(execFile);
+
+/** Copy a file. On macOS `cp -c` clones it on APFS and copies it anywhere else (a
+ *  volume that cannot clone: exit 0, a real copy, measured); the runtime's own
+ *  copyFile does not clone there. If cp is not usable, copyFile does the work and
+ *  names what is wrong with the file. */
+async function copyOne(from: string, to: string): Promise<void> {
+	if (process.platform === "darwin") {
+		try {
+			await run("/bin/cp", ["-c", "--", from, to]);
+			return;
+		} catch {
+			// fall through: copyFile reports a missing or unreadable file itself
+		}
+	}
+	await copyFile(from, to, constants.COPYFILE_FICLONE);
+}
 
 /** A path as the page names it ("rows.json", "pages/p025.webp"), checked
  *  before it touches a filesystem path: no absolute paths, no `..`. */
@@ -227,7 +249,7 @@ export class PageFiles {
 				await mkdir(dirname(to), { recursive: true });
 				// A kept file is never written again, so the link is safe to share.
 				if (src.kept) await link(src.from, to).catch(() => copyFile(src.from, to));
-				else await copyFile(src.from, to, constants.COPYFILE_FICLONE);
+				else await copyOne(src.from, to);
 			}
 		} catch (e) {
 			await rm(dir, { recursive: true, force: true });

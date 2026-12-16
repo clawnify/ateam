@@ -29,6 +29,7 @@ import { CH, type TaskPageContentDTO } from "@ateam/protocol";
 import { protocol } from "electron";
 import { PAGE_SCHEME, pageUrl } from "../shared/pages";
 import type { Router } from "./backend";
+import { fileResponse, PageFileCache } from "./page-media";
 
 /** A page's policy: `own` is its folder (pageUrl), where its files are. */
 const pageCsp = (own: string) =>
@@ -110,37 +111,51 @@ export function registerPageScheme(): void {
 	]);
 }
 
-/** A file beside a page, from the engine that owns its task. */
+/** The files read in the last moments, so a player that reads a video in ranges
+ *  costs the engine one fetch, and a page that redraws costs it none. 20 MB holds
+ *  two of the largest file a page may carry (the engine caps it at 10 MB). */
+const FILE_CACHE_BYTES = 20 * 1024 * 1024;
+
+/** A file beside a page, from the engine that owns its task. `at` is the
+ *  revision the page was loaded at: a revised page is a new key, never stale bytes. */
 async function serveFile(
 	router: Router,
+	cache: PageFileCache,
+	at: number | undefined,
 	taskId: string,
 	pageId: string,
 	path: string,
+	range: string | null,
 ): Promise<Response> {
-	let data: string | null = null;
-	try {
-		data = (await router.handle(CH.tasksPageFile, [taskId, pageId, path])) as string | null;
-	} catch {
-		// An engine older than page files answers "Unknown method": it has none.
-	}
+	const key = at === undefined ? null : `${taskId}/${pageId}/${at}/${path}`;
+	const body = await cache.get(key, async () => {
+		try {
+			const data = (await router.handle(CH.tasksPageFile, [taskId, pageId, path])) as string | null;
+			return typeof data === "string" ? Buffer.from(data, "base64") : null;
+		} catch {
+			// An engine older than page files answers "Unknown method": it has none.
+			return null;
+		}
+	});
 	const headers = {
 		"content-security-policy": FILE_CSP,
 		"x-content-type-options": "nosniff",
 		"cache-control": "no-store",
 	};
-	if (typeof data !== "string")
+	if (!body)
 		return new Response("Not found", {
 			status: 404,
 			headers: { ...headers, "content-type": "text/plain; charset=utf-8" },
 		});
-	return new Response(Buffer.from(data, "base64"), {
-		headers: { ...headers, "content-type": typeOf(path) },
-	});
+	return fileResponse(body, range, { ...headers, "content-type": typeOf(path) });
 }
 
 /** After app ready: serve each page, and the files beside it, from the engine
  *  that owns its task: ateam-page://page/<task>/<page>/ and .../<path>. */
 export function servePages(router: Router): void {
+	const cache = new PageFileCache(FILE_CACHE_BYTES);
+	// The revision each page was last loaded at, which its files are cached under.
+	const loadedAt = new Map<string, number>();
 	protocol.handle(PAGE_SCHEME, async (req) => {
 		let parts: string[];
 		try {
@@ -150,17 +165,30 @@ export function servePages(router: Router): void {
 		}
 		const [taskId = "", pageId = "", ...rest] = parts;
 		// The engine checks the path again (no dot parts) before it reads a thing.
-		if (rest.length) return serveFile(router, taskId, pageId, rest.join("/"));
+		if (rest.length)
+			return serveFile(
+				router,
+				cache,
+				loadedAt.get(`${taskId}/${pageId}`),
+				taskId,
+				pageId,
+				rest.join("/"),
+				req.headers.get("range"),
+			);
 		let body: string;
 		try {
 			const page = (await router.handle(CH.tasksPage, [
 				taskId,
 				pageId,
 			])) as TaskPageContentDTO | null;
-			body =
-				page && page.id === pageId
-					? PRELUDE + page.html
-					: note("This page is no longer available.");
+			if (page && page.id === pageId) {
+				// A revised page is loaded again (the panel re-keys on `at`): its old files go.
+				if (loadedAt.get(`${taskId}/${pageId}`) !== page.at) {
+					cache.dropPrefix(`${taskId}/${pageId}/`);
+					loadedAt.set(`${taskId}/${pageId}`, page.at);
+				}
+				body = PRELUDE + page.html;
+			} else body = note("This page is no longer available.");
 		} catch (e) {
 			body = note(`Could not load this page: ${e instanceof Error ? e.message : String(e)}`);
 		}
