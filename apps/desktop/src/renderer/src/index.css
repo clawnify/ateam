@@ -47,6 +47,8 @@
 	--toast-err-fg: #ffd7dc;
 	--toast-info-bg: #14201a;
 	--toast-info-fg: #d7ffe6;
+	--toast-warn-bg: #261e12;
+	--toast-warn-fg: #ffe8c7;
 	--diagram-line: #8e8e8e;
 	--diagram-surface-alt: #1c1c1c;
 	--diagram-border: #484848;
@@ -88,6 +90,8 @@
 	--toast-err-fg: #7a0f2c;
 	--toast-info-bg: #e6f2ec;
 	--toast-info-fg: #004d2d;
+	--toast-warn-bg: #fdf5e6;
+	--toast-warn-fg: #6b4300;
 	--diagram-line: #8a8a8a;
 	--diagram-surface-alt: #f7f7f7;
 	--diagram-border: #c8c8c8;
@@ -127,6 +131,8 @@
 	--toast-err-fg: #ffd7d7;
 	--toast-info-bg: #14201a;
 	--toast-info-fg: #d7ffe6;
+	--toast-warn-bg: #261e12;
+	--toast-warn-fg: #ffe8c7;
 	--diagram-line: #8a8a96;
 	--diagram-surface-alt: #18181d;
 	--diagram-border: #44444f;
@@ -2419,6 +2425,11 @@ input {
 	background: var(--toast-info-bg);
 	border-color: var(--green);
 	color: var(--toast-info-fg);
+}
+.toast.warn {
+	background: var(--toast-warn-bg);
+	border-color: var(--amber);
+	color: var(--toast-warn-fg);
 }
 .toast-action {
 	margin-left: 14px;

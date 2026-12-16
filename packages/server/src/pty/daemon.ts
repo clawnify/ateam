@@ -229,6 +229,7 @@ function handleMessage(sock: net.Socket, m: Record<string, unknown>): void {
 						terminalId: s.id,
 						cwd: s.cwd,
 						agentId: s.agentId,
+						pid: s.proc.pid,
 					})),
 				})}\n`,
 			);
@@ -258,6 +259,7 @@ function startServer(): void {
 					terminalId: s.id,
 					cwd: s.cwd,
 					agentId: s.agentId,
+					pid: s.proc.pid,
 				})),
 			})}\n`,
 		);
