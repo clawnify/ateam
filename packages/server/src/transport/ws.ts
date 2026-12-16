@@ -42,9 +42,9 @@ export function wsServerTransport(
 	let behindSince: number | null = null;
 	let cut = false;
 	const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
-	const cutOff = (why: string) => {
+	const cutOff = (why: string | null) => {
 		cut = true;
-		opts.log?.(`[ateam] ws client ${why}: reset`);
+		if (why) opts.log?.(`[ateam] ws client ${why}: reset`);
 		reset(socket);
 	};
 	return {
@@ -53,9 +53,12 @@ export function wsServerTransport(
 			// It asked to close (a phone reconnecting for the latest, say) and the box
 			// still has things to send it: what is queued is thrown away, not streamed
 			// to it ahead of the close. bufferedAmount can't see what the kernel holds,
-			// which can be megabytes, so this doesn't wait for it to look large.
+			// which can be megabytes, so this doesn't wait for it to look large. No
+			// client reads the close code, so the reset costs an ordinary close nothing;
+			// it is logged only when something was queued.
 			if (socket.readyState !== socket.OPEN) {
-				cutOff(`closing with ${mb(socket.bufferedAmount)} MB queued past the kernel`);
+				const queued = socket.bufferedAmount;
+				cutOff(queued > 0 ? `closing with ${mb(queued)} MB queued past the kernel` : null);
 				return;
 			}
 			socket.send(JSON.stringify(frame));

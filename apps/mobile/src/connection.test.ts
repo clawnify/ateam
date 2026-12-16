@@ -307,6 +307,21 @@ describe("held in the background", () => {
 		c.close();
 	});
 
+	test("a reply while held first hands over the events that came before it", async () => {
+		const c = await dial();
+		const seen: string[] = [];
+		c.api.pty.onData((e) => seen.push(`evt ${e.seq}`));
+		c.hold();
+		box?.push(1);
+		const reply = c.rpc.call("tasks:list").then(() => seen.push("reply"));
+		await reply;
+		box?.push(2);
+		expect(seen).toEqual(["evt 1", "reply"]);
+		expect(c.release()).toBe(true);
+		expect(seen).toEqual(["evt 1", "reply", "evt 2"]);
+		c.close();
+	});
+
 	test("past what it keeps, release says to reconnect and hands nothing over", async () => {
 		const c = await dial();
 		const seen: number[] = [];

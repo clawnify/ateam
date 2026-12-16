@@ -163,7 +163,12 @@ function killable(t: ClientTransport): {
 	t.onClose?.(kill);
 	t.onFrame((frame) => {
 		if (gone) return;
-		if (!held || frame.t !== "evt") return deliver?.(frame);
+		if (!held || frame.t !== "evt") {
+			// A reply goes through, but not ahead of the events that came before it: a
+			// board read answered now must not be undone by older events on release.
+			if (held && !overflowed) for (const kept of held.splice(0)) deliver?.(kept);
+			return deliver?.(frame);
+		}
 		if (overflowed) return;
 		if (held.length < MAX_HELD_FRAMES) held.push(frame);
 		else {

@@ -292,11 +292,20 @@ describe("a client that falls behind", () => {
 	it("one that asked to close is reset rather than sent what was still queued for it", () => {
 		const { socket, transport, lines } = behind();
 		socket.readyState = 2;
+		socket.bufferedAmount = 500;
 		const sent = socket.sent;
 		transport.send(frame);
 		transport.send(frame);
 		expect(socket.sent).toBe(sent);
 		expect(socket.terminated).toBe(1);
 		expect(lines).toEqual(["[ateam] ws client closing with 0.0 MB queued past the kernel: reset"]);
+	});
+
+	it("one that closes with nothing queued is reset without a log line", () => {
+		const { socket, transport, lines } = behind();
+		socket.readyState = 2;
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([]);
 	});
 });
