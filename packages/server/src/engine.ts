@@ -869,7 +869,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			followUps.discard(e.terminalId);
 			const taskId = applyAgentQuit(db, pty, session);
 			emitter.emit("agentQuit", { terminalId: e.terminalId });
-			if (taskId) sendTaskUpdated(taskId);
+			if (taskId) {
+				sendTaskUpdated(taskId);
+				void worktreeSweep.refresh(taskId, { force: true });
+			}
 			peers.kick(session.taskId);
 			return;
 		}
@@ -967,8 +970,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// A task whose words could not name it is named from this reply (task-labels.ts).
 			if (e.eventType === "Stop" && task.nameAuto && e.lastAssistantMessage)
 				void labelFromReply(labelDeps, task.id, e.lastAssistantMessage);
-			// A turn ending is when a message held for a busy agent can go in.
-			if (e.eventType === "Stop") peers.kick(task.id);
+			// A turn ending is when a message held for a busy agent can go in, and
+			// when this turn's edits/commits/PR state are ready to measure.
+			if (e.eventType === "Stop") {
+				peers.kick(task.id);
+				void worktreeSweep.refresh(task.id, { force: true });
+			}
 		}
 	});
 
