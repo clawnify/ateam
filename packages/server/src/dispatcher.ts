@@ -678,9 +678,12 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// ---- git ----
 		[CH.gitCommit]: async (taskId: string, message: string) => {
 			const task = requireTask(services, taskId);
-			const res = await commit({ worktreePath: task.worktreePath, message });
-			void engine.worktreeSweep.refresh(task.id, { force: true });
-			return res;
+			try {
+				return await commit({ worktreePath: task.worktreePath, message });
+			} finally {
+				// A failed commit can still have staged files or run hooks.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitPush]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
@@ -690,13 +693,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		[CH.gitUpdate]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
 			const { engine: engineSettings } = readSettings().settings;
-			const res = await updateFromBase({
-				worktreePath: task.worktreePath,
-				baseBranch: task.baseBranch,
-				strategy: engineSettings.defaultUpdateStrategy,
-			});
-			void engine.worktreeSweep.refresh(task.id, { force: true });
-			return res;
+			try {
+				return await updateFromBase({
+					worktreePath: task.worktreePath,
+					baseBranch: task.baseBranch,
+					strategy: engineSettings.defaultUpdateStrategy,
+				});
+			} finally {
+				// A conflicted rebase or merge throws but leaves the tree changed.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitMerge]: async (taskId: string, strategy: MergeStrategy) => {
 			const task = requireTask(services, taskId);
@@ -704,15 +710,18 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			const { engine: engineSettings } = readSettings().settings;
 			// Serialize through the merge queue: two branches targeting the same
 			// base never race; each absorbs the freshly-merged base before merging.
-			const res = await mergeQueue.enqueue({
-				task,
-				repoPath: project.repoPath,
-				strategy,
-				updateStrategy: engineSettings.defaultUpdateStrategy,
-				deleteRemoteBranch: engineSettings.deleteRemoteBranchOnMerge,
-			});
-			void engine.worktreeSweep.refresh(task.id, { force: true });
-			return res;
+			try {
+				return await mergeQueue.enqueue({
+					task,
+					repoPath: project.repoPath,
+					strategy,
+					updateStrategy: engineSettings.defaultUpdateStrategy,
+					deleteRemoteBranch: engineSettings.deleteRemoteBranchOnMerge,
+				});
+			} finally {
+				// The queue's absorb-base step can fail after changing the tree.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitDiff]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
