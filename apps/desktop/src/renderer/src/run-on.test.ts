@@ -52,6 +52,32 @@ test("a project with no copy on this Mac starts on a box", () => {
 	expect(defaultRunOn([{ alias: null, disabled: true }, sprite], null)).toBe("sprite");
 });
 
+test("a box never connected to is not the default while Local can run the project", () => {
+	const unreached = { alias: "old-host", disabled: false, needsSetup: true };
+	expect(defaultRunOn([local, unreached], null)).toBeNull();
+});
+
+test("a box whose last connect failed is not the default while Local can run the project", () => {
+	const failed = { alias: "hetzner", disabled: false, error: "timed out" };
+	expect(defaultRunOn([local, failed], null)).toBeNull();
+});
+
+test("a ready box ahead of or behind an unreached one is the default", () => {
+	const unreached = { alias: "old-host", disabled: false, needsSetup: true };
+	expect(defaultRunOn([local, unreached, hetzner], null)).toBe("hetzner");
+	expect(defaultRunOn([local, hetzner, unreached], null)).toBe("hetzner");
+});
+
+test("a box picked on purpose stays the default even if its last connect failed", () => {
+	const failed = { alias: "hetzner", disabled: false, error: "timed out" };
+	expect(defaultRunOn([local, failed, sprite], "hetzner")).toBe("hetzner");
+});
+
+test("an unreached box is the default only when nothing else can run the project", () => {
+	const unreached = { alias: "old-host", disabled: false, needsSetup: true };
+	expect(defaultRunOn([{ alias: null, disabled: true }, unreached], null)).toBe("old-host");
+});
+
 test("picking a box is remembered", () => {
 	rememberRunOn("hetzner");
 	expect(store.get(RUN_ON_KEY)).toBe("hetzner");
