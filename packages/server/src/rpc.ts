@@ -13,6 +13,7 @@ import {
 	NEEDS_PAIRING,
 	type PairingState,
 	type ProviderReport,
+	type PtyDataEvent,
 	type ServerFrame,
 	type SystemInfo,
 } from "@ateam/protocol";
@@ -235,6 +236,16 @@ export function serveRpc(
 	const supportsLeadRole = extensions.some((ext) => ext.methods.includes(LEAD_ROLE.status));
 	const forward = (event: string) => (payload: unknown) =>
 		transport.send({ t: "evt", event, payload });
+	// A client that said it shows only some terminals (hello `ptyScoped`, v47) is
+	// sent the output of the ones it asked for (pty:watch) and no others: before,
+	// every terminal on a box went to every phone, which dropped what it did not
+	// show. Counted, so two views of one terminal can each let go.
+	let ptyScoped = false;
+	const ptyWatched = new Map<string, number>();
+	const forwardPtyData = (payload: unknown) => {
+		if (ptyScoped && !ptyWatched.has((payload as PtyDataEvent).terminalId)) return;
+		transport.send({ t: "evt", event: "ptyData", payload });
+	};
 	const unsubscribe: (() => void)[] = [];
 	// One id per connection: the dispatcher tells viewers of the same terminal
 	// apart by it (whose size the PTY follows), and forgets them when they go.
@@ -260,7 +271,8 @@ export function serveRpc(
 	let engineSubs: (() => void)[] = [];
 	const subscribeEngine = () => {
 		const events = link ? BOX_EVENTS : (Object.keys(FORWARDED) as (keyof EngineEventMap)[]);
-		for (const event of events) engineSubs.push(engine.on(event, forward(event)));
+		for (const event of events)
+			engineSubs.push(engine.on(event, event === "ptyData" ? forwardPtyData : forward(event)));
 	};
 	const subscribed = new Set<RpcExtension>();
 	const subOff = new Map<RpcExtension, () => void>();
@@ -389,9 +401,12 @@ export function serveRpc(
 	const call = async (method: string, args: unknown[]): Promise<unknown> => {
 		if (method === CH.systemHello) {
 			const hello = args[0] as
-				| { token?: unknown; link?: unknown; timeZone?: unknown }
+				| { token?: unknown; link?: unknown; timeZone?: unknown; ptyScoped?: unknown }
 				| undefined;
 			if (hello?.link === true) narrow();
+			// Before the token admits it, so the first event it is sent is already
+			// scoped. Only ever narrows: a probe that leaves it out does not undo it.
+			if (hello?.ptyScoped === true) ptyScoped = true;
 			const token = hello?.token;
 			if (guard && opts.trusted && token !== undefined) {
 				const paired = guard.store.verify(token);
@@ -540,6 +555,18 @@ export function serveRpc(
 					`rate limit: at most ${MAX_FROM_LINK} messages from one box per ${LINK_WINDOW_MS / 60000} minutes`,
 				);
 			return dispatcher.handle(method, args, { client, linkName });
+		}
+		if (method === CH.ptyWatch || method === CH.ptyUnwatch) {
+			// This connection's own state, so it isn't the dispatcher's. A client that
+			// never scoped itself is sent every terminal anyway, and the count is
+			// harmless there. An unwatch for what was never watched (the watch went
+			// to a connection that has since dropped) leaves the others alone.
+			const id = args[0];
+			if (typeof id !== "string" || !id) throw new Error(`${method} takes a terminal id.`);
+			const n = (ptyWatched.get(id) ?? 0) + (method === CH.ptyWatch ? 1 : -1);
+			if (n > 0) ptyWatched.set(id, n);
+			else ptyWatched.delete(id);
+			return;
 		}
 		if (guard && PAIRING_METHODS.has(method)) return pairingCall(guard, method, args);
 		const ext = extensions.find((x) => x.methods.includes(method));

@@ -121,6 +121,8 @@ const ROUTES: Record<RpcChannel, Route> = {
 	[CH.ptyResize]: "entity",
 	[CH.ptyKill]: "entity",
 	[CH.ptySnapshot]: "entity",
+	[CH.ptyWatch]: "entity", // terminalId: asked of the box whose terminal it is
+	[CH.ptyUnwatch]: "entity",
 
 	// ---- fallback (local-only, box-addressed, handleFor, or client-native) ----
 	[CH.projectsPick]: "fallback",
