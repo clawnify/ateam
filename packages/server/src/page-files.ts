@@ -63,21 +63,34 @@ const revisionDir = (root: string, pageId: string, at: number) => join(root, pag
 const MB = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
 /**
- * Copy a file the caller checked lies where a page may copy from (src.dev and
- * src.ino are the file it checked), as that same file. The path is opened
- * without following a link and the open file is compared with what was checked,
- * so a path swapped for a link, or for another file, after the check is refused
- * rather than followed. It reads the file from the open handle and writes the
- * copy: a clone (cp -c, copyFile) takes a path again, which is the swap this
- * closes. A file is at most MAX_PAGE_FILE_BYTES, so it is held whole, and read no
- * further than the size it was checked at.
+ * Copy a file the caller found where a page may copy from (src.from, a path with
+ * no link in it, src.dev and src.ino as it was found). Checking a path and then
+ * copying from it are two steps, and a process the agent started can swap the
+ * path between them (the file, a folder above it) for a link out. So the file is
+ * pinned first: opened without following a link, and only then is the path
+ * resolved again, which must give the same path, inside `roots`, naming the file
+ * that is open. A path swapped before the open now leads somewhere else than
+ * src.from says, and one swapped after cannot change the file already open.
+ * The copy is read from that handle and written: a clone takes a path again. A
+ * file is at most MAX_PAGE_FILE_BYTES, so it is held whole, and read no further
+ * than the size it was found at.
+ *
+ * Not airtight: swapping out, back and out again inside the few calls between
+ * the open and the last check still passes, and only a walk by directory handles
+ * (openat), which Node does not offer, closes that. It takes a process built to
+ * time it against this code, and a Linux box can read the open file's own path
+ * (/proc/self/fd) if that is ever worth adding.
  */
-export async function copyChecked(src: Source, to: string): Promise<void> {
+export async function copyChecked(src: Source, to: string, roots: string[]): Promise<void> {
+	const changed = () => new Error(`"${src.from}" changed while it was being copied`);
 	const fh = await open(src.from, constants.O_RDONLY | constants.O_NOFOLLOW);
 	try {
 		const s = await fh.stat();
-		if (!s.isFile() || s.dev !== src.dev || s.ino !== src.ino)
-			throw new Error(`"${src.from}" changed while it was being copied`);
+		if (!s.isFile() || s.dev !== src.dev || s.ino !== src.ino) throw changed();
+		const real = await realpath(src.from).catch(() => null);
+		if (real !== src.from || !within(real, roots)) throw changed();
+		const named = await lstat(real).catch(() => null);
+		if (!named || named.dev !== s.dev || named.ino !== s.ino) throw changed();
 		const buf = Buffer.alloc(src.size);
 		let got = 0;
 		while (got < src.size) {
@@ -361,7 +374,8 @@ export class PageFiles {
 				await mkdir(dirname(to), { recursive: true });
 				// A kept file is never written again, so the link is safe to share.
 				if (src.kept) await link(src.from, to).catch(() => copyFile(src.from, to));
-				else if (src.dev !== undefined && src.ino !== undefined) await copyChecked(src, to);
+				else if (src.dev !== undefined && src.ino !== undefined)
+					await copyChecked(src, to, realFrom);
 				else await copyFile(src.from, to);
 			}
 		} catch (e) {

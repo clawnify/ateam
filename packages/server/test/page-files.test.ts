@@ -7,6 +7,7 @@ import {
 	mkdtemp,
 	readdir,
 	readFile,
+	realpath,
 	rename,
 	rm,
 	stat,
@@ -507,11 +508,14 @@ describe("where a page may copy from", () => {
 });
 
 describe("copying what was checked", () => {
-	/** The file as stage checked it. */
+	/** The file as stage found it: by its real path, with the identity it had then. */
 	const checked = async (from: string): Promise<Source> => {
-		const s = await stat(from);
-		return { from, size: s.size, dev: s.dev, ino: s.ino };
+		const real = await realpath(from);
+		const s = await stat(real);
+		return { from: real, size: s.size, dev: s.dev, ino: s.ino };
 	};
+	/** Where a page may copy from, as stage resolves them. */
+	const roots = () => realpath(tmp).then((r) => [r]);
 
 	it("copies the file it checked, and no more than the size it checked", async () => {
 		const from = join(src, "a.txt");
@@ -519,7 +523,7 @@ describe("copying what was checked", () => {
 		await writeFile(from, "hello");
 		const source = await checked(from);
 		await appendFile(from, " and then some, after the check");
-		await copyChecked(source, join(tmp, "out.txt"));
+		await copyChecked(source, join(tmp, "out.txt"), await roots());
 		expect(await readFile(join(tmp, "out.txt"), "utf8")).toBe("hello");
 	});
 
@@ -527,7 +531,7 @@ describe("copying what was checked", () => {
 		const from = join(src, "empty.txt");
 		await mkdir(src, { recursive: true });
 		await writeFile(from, "");
-		await copyChecked(await checked(from), join(tmp, "empty.out"));
+		await copyChecked(await checked(from), join(tmp, "empty.out"), await roots());
 		expect(await readFile(join(tmp, "empty.out"), "utf8")).toBe("");
 	});
 
@@ -539,7 +543,7 @@ describe("copying what was checked", () => {
 		// The swap an agent's background process makes between the check and the copy.
 		await rm(from);
 		await symlink(import.meta.path, from);
-		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow();
+		await expect(copyChecked(source, join(tmp, "out.txt"), await roots())).rejects.toThrow();
 		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
 	});
 
@@ -550,7 +554,9 @@ describe("copying what was checked", () => {
 		await writeFile(join(src, "other.txt"), "somewhere else");
 		const source = await checked(from);
 		await rename(join(src, "other.txt"), from);
-		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow(/changed while/);
+		await expect(copyChecked(source, join(tmp, "out.txt"), await roots())).rejects.toThrow(
+			/changed while/,
+		);
 		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
 	});
 
@@ -563,8 +569,39 @@ describe("copying what was checked", () => {
 		await writeFile(join(tmp, "elsewhere", "f.txt"), "not for the page");
 		await rename(join(src, "d"), join(src, "gone"));
 		await symlink(join(tmp, "elsewhere"), join(src, "d"));
-		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow(/changed while/);
+		await expect(copyChecked(source, join(tmp, "out.txt"), await roots())).rejects.toThrow(
+			/changed while/,
+		);
 		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
+	it("refuses a file found through a folder that was already swapped for a link", async () => {
+		// The walk lists d as a folder, d is swapped for a link, and the walk then
+		// records the files it finds through the link with the identity they have there.
+		await mkdir(join(src, "d"), { recursive: true });
+		await writeFile(join(src, "d", "f.txt"), "inside");
+		await mkdir(join(tmp, "elsewhere"), { recursive: true });
+		await writeFile(join(tmp, "elsewhere", "f.txt"), "not for the page");
+		await rename(join(src, "d"), join(src, "gone"));
+		await symlink(join(tmp, "elsewhere"), join(src, "d"));
+		const through = join(await realpath(src), "d", "f.txt");
+		const s = await stat(through);
+		const found: Source = { from: through, size: s.size, dev: s.dev, ino: s.ino };
+		// Only the folder it leads to is allowed: the link's own target is not.
+		const allowed = [await realpath(src)];
+		await expect(copyChecked(found, join(tmp, "out.txt"), allowed)).rejects.toThrow(
+			/changed while/,
+		);
+		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
+	it("refuses a file that is no longer inside the places a page may copy from", async () => {
+		await mkdir(src, { recursive: true });
+		await writeFile(join(src, "a.txt"), "inside");
+		const source = await checked(join(src, "a.txt"));
+		await expect(copyChecked(source, join(tmp, "out.txt"), [join(tmp, "nowhere")])).rejects.toThrow(
+			/changed while/,
+		);
 	});
 
 	it("shows pages built from copies the same as before", async () => {
