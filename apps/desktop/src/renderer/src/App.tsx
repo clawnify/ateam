@@ -140,6 +140,7 @@ import {
 import { QuestionCard } from "./components/QuestionCard";
 import { RailTile } from "./components/RailTile";
 import { type SectionId, type SettingsJump, SettingsPanel } from "./components/SettingsPanel";
+import { LoopsViewMenu } from "./components/LoopsViewMenu";
 import { SidebarViewMenu } from "./components/SidebarViewMenu";
 import { TaskPeek, TaskPeekProvider } from "./components/TaskPeek";
 import { TaskSearch } from "./components/TaskSearch";
@@ -165,6 +166,14 @@ import {
 	readLoopsMaxHeight,
 	saveLoopsMaxHeight,
 } from "./loops-height";
+import {
+	type LoopSortMode,
+	type LoopsView,
+	parseLoopSort,
+	parseLoopsView,
+	passesLoopFilters,
+	sortLoops,
+} from "./loops-view";
 import {
 	bestMcShape,
 	fixedMcShape,
@@ -743,6 +752,22 @@ export function App() {
 	const setSideView = (v: SidebarView) => {
 		setSideViewState(v);
 		localStorage.setItem("ateam.sidebarView", JSON.stringify(v));
+	};
+	// The LOOPS list's ordering and filters (loops-view.ts). The order reaches
+	// every place loops are listed; the filters only the sidebar and rail.
+	const [loopSort, setLoopSortState] = useState<LoopSortMode>(() =>
+		parseLoopSort(localStorage.getItem("ateam.loopSort")),
+	);
+	const setLoopSort = (s: LoopSortMode) => {
+		setLoopSortState(s);
+		localStorage.setItem("ateam.loopSort", s);
+	};
+	const [loopsView, setLoopsViewState] = useState<LoopsView>(() =>
+		parseLoopsView(localStorage.getItem("ateam.loopsView")),
+	);
+	const setLoopsView = (v: LoopsView) => {
+		setLoopsViewState(v);
+		localStorage.setItem("ateam.loopsView", JSON.stringify(v));
 	};
 	const [cleanupOpen, setCleanupOpen] = useState(false);
 	const [archivedCount, setArchivedCount] = useState(0);
@@ -1487,11 +1512,33 @@ export function App() {
 	useEffect(() => {
 		if (loopDialog?.editId && !editingLoop) setLoopDialog(null);
 	}, [loopDialog, editingLoop]);
-	// Sidebar LOOPS rows and the Loops tab: the active (enabled) loops first,
-	// paused ones after, so what is actually running is always at the top.
+	// A loop's own task, by id: what its status and "last updated" read from.
+	const loopTaskById = useMemo(() => new Map(activeTasks.map((t) => [t.id, t])), [activeTasks]);
+	const loopTaskOf = useCallback(
+		(l: LoopDTO) => (l.taskId ? (loopTaskById.get(l.taskId) ?? null) : null),
+		[loopTaskById],
+	);
+	// Every place loops are listed (sidebar, rail, Loops tab, Mission Control's
+	// Loops mode): the order from the LOOPS view menu, the latest loop on top.
 	const sortedLoops = useMemo(
-		() => [...activeLoops].sort((a, b) => Number(b.enabled) - Number(a.enabled)),
-		[activeLoops],
+		() => sortLoops(activeLoops, loopTaskOf, loopSort),
+		[activeLoops, loopTaskOf, loopSort],
+	);
+	// What the filters let through, for the sidebar and rail. The Loops tab lists
+	// every loop, like the Board does every task.
+	const shownLoops = useMemo(
+		() =>
+			sortedLoops.filter((l) =>
+				passesLoopFilters(l, loopTaskOf(l), loopsView, originOf(l.projectId ?? "")),
+			),
+		[sortedLoops, loopTaskOf, loopsView, originOf],
+	);
+	const loopMachines = useMemo(
+		() =>
+			[...new Set(activeLoops.map((l) => originOf(l.projectId ?? "")))].sort((a, b) =>
+				a === null ? -1 : b === null ? 1 : a.localeCompare(b),
+			),
+		[activeLoops, originOf],
 	);
 	const loopTaskIds = useMemo(() => {
 		const ids = new Set<string>();
@@ -2508,10 +2555,10 @@ export function App() {
 						>
 							<Plus size={16} strokeWidth={1.75} />
 						</RailTile>
-						{sortedLoops.map((l) => {
+						{shownLoops.map((l) => {
 							// Same row as the LOOPS section: the loop's own task, or the
 							// Loops tab before its first run.
-							const task = l.taskId ? (activeTasks.find((t) => t.id === l.taskId) ?? null) : null;
+							const task = loopTaskOf(l);
 							return (
 								<RailTile
 									key={l.id}
@@ -2714,22 +2761,32 @@ export function App() {
 									)}
 									<span>Loops</span>
 								</button>
-								<IconButton
-									icon={Plus}
-									label="New loop"
-									onClick={() => setLoopDialog({ editId: null })}
-									disabled={!activeProjectId}
-								/>
+								<span style={{ display: "flex", gap: 2 }}>
+									<LoopsViewMenu
+										view={loopsView}
+										onView={setLoopsView}
+										sort={loopSort}
+										onSort={setLoopSort}
+										statuses={COLUMNS}
+										machines={loopMachines}
+									/>
+									<IconButton
+										icon={Plus}
+										label="New loop"
+										onClick={() => setLoopDialog({ editId: null })}
+										disabled={!activeProjectId}
+									/>
+								</span>
 							</div>
 							{!loopsCollapsed && (
 								<div className="side-list">
-									{sortedLoops.length === 0 ? (
-										<div className="tree-empty">No loops</div>
+									{shownLoops.length === 0 ? (
+										<div className="tree-empty">
+											{sortedLoops.length === 0 ? "No loops" : "No loops match the filters"}
+										</div>
 									) : (
-										sortedLoops.map((l) => {
-											const task = l.taskId
-												? (activeTasks.find((t) => t.id === l.taskId) ?? null)
-												: null;
+										shownLoops.map((l) => {
+											const task = loopTaskOf(l);
 											return (
 												<LoopRow
 													key={l.id}
