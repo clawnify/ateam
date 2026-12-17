@@ -527,6 +527,18 @@ describe("copying what was checked", () => {
 		expect(await readFile(join(tmp, "out.txt"), "utf8")).toBe("hello");
 	});
 
+	it("refuses a file cut short after the check, rather than keeping half of it", async () => {
+		const from = join(src, "a.txt");
+		await mkdir(src, { recursive: true });
+		await writeFile(from, "hello world");
+		const source = await checked(from);
+		await truncate(from, 5);
+		await expect(copyChecked(source, join(tmp, "out.txt"), await roots())).rejects.toThrow(
+			/changed while/,
+		);
+		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
 	it("copies an empty file", async () => {
 		const from = join(src, "empty.txt");
 		await mkdir(src, { recursive: true });

@@ -98,7 +98,9 @@ export async function copyChecked(src: Source, to: string, roots: string[]): Pro
 			if (!bytesRead) break;
 			got += bytesRead;
 		}
-		await writeFile(to, buf.subarray(0, got), { flag: "wx", mode: 0o600 });
+		// Shorter than it was found: it was cut while copying, and half a file is no copy.
+		if (got < src.size) throw changed();
+		await writeFile(to, buf, { flag: "wx", mode: 0o600 });
 	} finally {
 		await fh.close();
 	}
