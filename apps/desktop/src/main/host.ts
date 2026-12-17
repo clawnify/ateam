@@ -149,7 +149,7 @@ const WS_DEFAULT_PORT = 8787;
 // git identity: once the box is signed into GitHub, derive name+email from the account
 // — `gh auth login` authenticates but does NOT set the commit identity. `\\(` becomes
 // `\(` in the string so jq gets its interpolation syntax.
-const READINESS_PROBE = `GH=$(command -v gh || true)
+const READINESS_PROBE = `GH=$(command -v gh || DISABLE_AUTO_UPDATE=true bash -ilc 'p=$(command -v gh 2>/dev/null) && printf "\\n__ATEAM_BIN__%s\\n" "$p"' </dev/null 2>/dev/null | sed -n 's/^__ATEAM_BIN__//p' | tail -n 1 || true)
 SIGNED=0; LOGIN=""
 if [ -n "$GH" ] && "$GH" auth status >/dev/null 2>&1; then
 	SIGNED=1
@@ -180,6 +180,9 @@ const CONNECT_TIMEOUT_MS = 20_000;
 // SSH needs none of this — a dead ssh child exits and closes the pipe for real.
 const WS_PING_INTERVAL_MS = 15_000;
 const WS_PING_TIMEOUT_MS = 10_000;
+// Shorter than MERGE_TIMEOUT_MS (10s) so half-open sockets caught on wake swap
+// to their offline stand-in before a merged projects:list read times out.
+const WS_RESUME_PING_TIMEOUT_MS = 5_000;
 // A held box's board is re-read this long after its first change, so a burst of
 // updates costs one read and what is kept for its sleep is at most this stale.
 const SNAPSHOT_DELAY_MS = 10_000;
@@ -272,6 +275,8 @@ export interface Host {
 	boxLink(alias: string): BoxLink | null;
 	/** Every box held right now, by alias (this Mac's own engine isn't one). */
 	heldBoxes(): string[];
+	/** Ping held WebSocket boxes now (e.g. on system resume) to drop dead sockets promptly. */
+	probeConnections(): void;
 	/** Told when a box comes to be held, stops being held, or is forgotten. */
 	onBoxChange(cb: (alias: string, change: BoxChange) => void): () => void;
 	/** Told when this Mac locks a box (pairing:lock), so links to it can pair. */
@@ -334,7 +339,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	const unbinders = new Map<string | null, () => void>();
 	// Per-alias health probes (ws only) — cleared on disconnect so a dropped box
 	// stops pinging a socket nobody is listening to.
-	const probes = new Map<string, ReturnType<typeof setInterval>>();
+	const probes = new Map<
+		string,
+		{ stop: () => void; check: (timeoutMs?: number) => void }
+	>();
 	// alias → the SystemInfo learned at handshake. A held engine's identity doesn't
 	// change while it's held (its agent list can, and installAgent refreshes it), so
 	// every status read answers from here instead of asking the box again. Asking was
@@ -773,7 +781,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		client.transport.onClose?.(() => {
 			if (backends.get(alias) === backend) lose(alias);
 		});
-		if (wire === "ws") probes.set(alias, startHealthProbe(alias, rpc));
+		if (wire === "ws") probes.set(alias, startHealthProbe(alias, backend, rpc));
 		broadcastConnections();
 		tellBox(alias, "held");
 		return { mode: "remote", alias, info };
@@ -897,15 +905,62 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	 * dead engine, and telling the renderer. A visible disconnect beats a board that
 	 * quietly stops working.
 	 */
-	function startHealthProbe(alias: string, rpc: RpcClient): ReturnType<typeof setInterval> {
-		const timer = setInterval(() => {
-			void withTimeout(rpc.call(CH.systemHello), WS_PING_TIMEOUT_MS).catch(() => {
-				if (backends.has(alias)) lose(alias);
-			});
-		}, WS_PING_INTERVAL_MS);
+	function startHealthProbe(
+		alias: string,
+		backend: Backend,
+		rpc: RpcClient,
+	): { stop: () => void; check: (timeoutMs?: number) => void } {
+		let inFlight = false;
+		let deadlineAt = 0;
+		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+		const clearDeadline = () => {
+			if (deadlineTimer) {
+				clearTimeout(deadlineTimer);
+				deadlineTimer = null;
+			}
+			deadlineAt = 0;
+		};
+		const armDeadline = (timeoutMs: number) => {
+			clearDeadline();
+			deadlineAt = performance.now() + timeoutMs;
+			deadlineTimer = setTimeout(() => {
+				deadlineTimer = null;
+				deadlineAt = 0;
+				if (backends.get(alias) === backend) lose(alias);
+			}, timeoutMs);
+			deadlineTimer.unref?.();
+		};
+		const check = (timeoutMs = WS_PING_TIMEOUT_MS) => {
+			if (inFlight) {
+				if (performance.now() + timeoutMs < deadlineAt) armDeadline(timeoutMs);
+				return;
+			}
+			inFlight = true;
+			armDeadline(timeoutMs);
+			void rpc.call(CH.systemHello).then(
+				() => {
+					inFlight = false;
+					clearDeadline();
+				},
+				() => {
+					inFlight = false;
+					clearDeadline();
+					if (backends.get(alias) === backend) lose(alias);
+				},
+			);
+		};
+		const timer = setInterval(() => check(), WS_PING_INTERVAL_MS);
 		// Never hold the app open just to ping a box.
 		timer.unref?.();
-		return timer;
+		const stop = () => {
+			clearInterval(timer);
+			clearDeadline();
+		};
+		return { stop, check };
+	}
+
+	function probeConnections(): void {
+		for (const p of probes.values()) p.check(WS_RESUME_PING_TIMEOUT_MS);
 	}
 
 	/** The user let go of a box: drop it and leave it be until they connect again. */
@@ -931,7 +986,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		if (!backend) return; // unknown alias / already gone (null never routes here — it's not a key)
 		const probe = probes.get(alias);
 		if (probe) {
-			clearInterval(probe);
+			probe.stop();
 			probes.delete(alias);
 		}
 		const pending = snapshotTimers.get(alias);
@@ -1454,9 +1509,10 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		const agent = getAgent(agentId);
 		if (!agent?.install) throw new Error(`Don't know how to install "${agentId}".`);
 		if (!backends.has(alias)) throw new Error(`Not connected to "${alias}".`);
-		// Run the official installer in a login shell (PATH/profile set up), then confirm
-		// the binary is on the login PATH the daemon will actually spawn it from.
-		const remote = `bash -lc '${agent.install} && command -v ${agent.bin}'`;
+		// Run the official installer in a login shell, then confirm the binary
+		// resolves on either the login or interactive-login PATH (the engine
+		// adopts ~/.bashrc via -ilc on startup and refresh).
+		const remote = `bash -lc '${agent.install} && { command -v ${agent.bin} || DISABLE_AUTO_UPDATE=true bash -ilc "command -v ${agent.bin}" </dev/null 2>/dev/null; }'`;
 		const result = await sshExec(alias, remote, {
 			onData: (chunk) =>
 				broadcast(HOST_CH.evtInstallLog, { dest: alias, chunk } satisfies InstallLogEvent),
@@ -1824,6 +1880,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		judgeGrammar,
 		boxLink: (alias) => links.get(alias) ?? null,
 		heldBoxes: () => [...links.keys()],
+		probeConnections,
 		pairingStatus,
 		pairingInvite,
 		pairingRevoke,

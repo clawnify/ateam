@@ -62,7 +62,9 @@ export interface TaskQuestion {
 	askedAt: number;
 	choices?: QuestionChoice[];
 	select?: "one" | "many";
-	kind?: "permission" | "askUserQuestion";
+	kind?: "permission" | "askUserQuestion" | "handoff";
+	/** handoff: the tab whose agent hit its usage limit, and what it said. */
+	handoff?: { terminalId: string; agentId: string; message: string };
 	pageId?: string;
 }
 
@@ -92,23 +94,36 @@ export interface TaskProposal {
 	proposedAt: number;
 }
 
+/** A terminal command an agent proposed (propose_terminal); mirrors
+ *  @ateam/protocol's TerminalProposalDTO. */
+export interface TerminalProposal {
+	id: string;
+	command: string;
+	name?: string;
+	reason?: string;
+	terminalId?: string;
+	proposedAt: number;
+}
+
 /**
- * What the user did with a proposal once it left `proposals`: created from it,
- * or dismissed. Kept on the proposing task for its agent (proposals.ts), which
- * is not woken for it: the next turn's hook carries it in (`told` after that),
- * get_board lists it, and propose_task refuses to repeat a created one.
+ * What the user did with a proposal once it left `proposals` or
+ * `terminalProposals`: created/ran from it, or dismissed. Kept on the proposing
+ * task for its agent (proposals.ts), which is not woken for it: the next turn's
+ * hook carries it in (`told` after that), get_board lists it, and propose_task
+ * refuses to repeat a created one.
  */
 export interface ProposalOutcome {
 	/** The proposal's id. */
 	id: string;
-	kind: "task" | "loop";
+	kind: "task" | "loop" | "terminal";
 	/** The proposal's name, as the agent gave it. */
 	name: string;
-	outcome: "created" | "dismissed";
-	/** What the user created from it, named as they saved it (they may have
-	 *  edited the dialog). `id` is a task's, when the client knew it; the task
-	 *  can live on another engine. */
+	outcome: "created" | "ran" | "dismissed";
+	/** What the user created or ran in, named as saved. For a task, `id` is the
+	 *  task id; for a terminal proposal, `id` is the shell tab's terminalId. */
 	created?: { id?: string; name: string };
+	/** For a terminal proposal: the command that ran (or was dismissed). */
+	command?: string;
 	at: number;
 	/** The agent has been told: a turn's note, get_board, or a refusal. */
 	told?: boolean;
@@ -248,6 +263,9 @@ export const tasks = sqliteTable(
 		/** Tasks and loops the agent proposed for the user to start; null or
 		 *  empty when none is pending. Oldest first, a few at most. */
 		proposals: text("proposals", { mode: "json" }).$type<TaskProposal[]>(),
+		/** Terminal commands the agent proposed to run in a separate shell tab
+		 *  (propose_terminal); null or empty when none is pending. */
+		terminalProposals: text("terminal_proposals", { mode: "json" }).$type<TerminalProposal[]>(),
 		/** What became of this task's decided proposals, newest last; server-side
 		 *  only (not in TaskDTO). */
 		proposalOutcomes: text("proposal_outcomes", { mode: "json" }).$type<ProposalOutcome[]>(),
@@ -283,6 +301,8 @@ export const agentSessions = sqliteTable(
 			.references(() => tasks.id, { onDelete: "cascade" }),
 		agentId: text("agent_id").notNull(),
 		terminalId: text("terminal_id").notNull().unique(),
+		/** Optional custom label for a shell tab (e.g. "Dev server"). */
+		label: text("label"),
 		/**
 		 * The HARNESS's own conversation id — the handle its resume command takes.
 		 * Equal to `terminalId` when we minted it (see `sessionIdFlag`), and

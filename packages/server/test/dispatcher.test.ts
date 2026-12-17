@@ -6,7 +6,13 @@ import { join } from "node:path";
 import type { BinaryPresence } from "@ateam/agents";
 import { type AteamDb, repo } from "@ateam/db";
 import { gitFor } from "@ateam/git-core";
-import { CH, TASK_REMOVING_ERROR, type TaskDTO, taskGlyphs } from "@ateam/protocol";
+import {
+	CH,
+	createAggregate,
+	TASK_REMOVING_ERROR,
+	type TaskDTO,
+	taskGlyphs,
+} from "@ateam/protocol";
 // Reuse the db package's in-memory bun:sqlite test db (better-sqlite3 can't load
 // under Bun). Cross-package test helper — the DRY source of a test AteamDb.
 import { createTestDb } from "../../db/test/helpers/test-db";
@@ -87,6 +93,8 @@ describe("createDispatcher", () => {
 		const d = createDispatcher(engine);
 		// Representative engine methods are routed…
 		expect(d.methods).toContain(CH.tasksList);
+		expect(d.methods).toContain(CH.tasksRunTerminalProposal);
+		expect(d.methods).toContain(CH.tasksDismissTerminalProposal);
 		expect(d.methods).toContain(CH.gitCommit);
 		expect(d.methods).toContain(CH.ptyWrite);
 		// …and the Electron-only handlers are NOT (they live in the desktop shell).
@@ -359,6 +367,57 @@ describe("createDispatcher", () => {
 		};
 		expect(cleared.waitingUntil).toBeNull();
 		expect(taskUpdated).toEqual([task.id, task.id]);
+	});
+
+	// End-to-end against two real dispatchers: a box task's wait must reach the
+	// box's engine instead of falling back to the Mac's ("Task not found").
+	it("tasks:setWaiting routes through createAggregate to the box that owns the task", async () => {
+		const localDb = createTestDb();
+		const boxDb = createTestDb();
+		const localDisp = createDispatcher(makeEngine(localDb).engine);
+		const box = makeEngine(boxDb);
+		const boxDisp = createDispatcher(box.engine);
+		const project = repo.upsertProject(boxDb, {
+			repoPath: "/home/ateam/elevenlabs",
+			name: "ElevenLabs",
+			defaultBranch: "main",
+		});
+		if (!project) throw new Error("expected project");
+		const task = repo.createTask(boxDb, {
+			projectId: project.id,
+			name: "elevenlabs task",
+			slug: "elevenlabs-task",
+			branch: "elevenlabs-task",
+			baseBranch: "main",
+			worktreePath: "/home/ateam/elevenlabs/.ateam/worktrees/elevenlabs-task",
+		});
+		const localBackend = {
+			kind: "local" as const,
+			handle: (m: string, a: unknown[]) => localDisp.handle(m, a),
+		};
+		const boxBackend = {
+			kind: "remote" as const,
+			handle: (m: string, a: unknown[]) => boxDisp.handle(m, a),
+		};
+		const agg = createAggregate([localBackend, boxBackend], localBackend);
+		await agg.handle(CH.projectsList, []);
+		await agg.handle(CH.tasksList, [project.id]);
+
+		const until = Date.now() + 3_600_000;
+		const parked = (await agg.handle(CH.tasksSetWaiting, [
+			task.id,
+			{ reason: "ElevenLabs reply", until },
+		])) as { waitingReason: string | null; waitingUntil: number | null };
+		expect(parked).toMatchObject({ waitingReason: "ElevenLabs reply", waitingUntil: until });
+		expect(repo.getTask(boxDb, task.id)?.waitingReason).toBe("ElevenLabs reply");
+		expect(box.taskUpdated).toEqual([task.id]);
+
+		const cleared = (await agg.handle(CH.tasksSetWaiting, [task.id, null])) as {
+			waitingUntil: number | null;
+		};
+		expect(cleared.waitingUntil).toBeNull();
+		expect(repo.getTask(boxDb, task.id)?.waitingUntil).toBeNull();
+		expect(box.taskUpdated).toEqual([task.id, task.id]);
 	});
 
 	// --- tabs a restart took away ---------------------------------------------
@@ -1144,6 +1203,56 @@ describe("createDispatcher", () => {
 			await rm(base, { recursive: true, force: true });
 		}
 	});
+
+	// A conflicted rebase, a hook that rejects the commit, a merge that fails after
+	// absorbing the base: each throws but can leave the tree changed. The card's diff
+	// and git status must still be re-read, or they show the state from before.
+	it("refreshes a task's git status even when commit, update or merge fails", async () => {
+		const db = createTestDb();
+		const { engine } = makeEngine(db);
+		const refreshed: { id: string; force?: boolean }[] = [];
+		const wired = engine as unknown as {
+			worktreeSweep: unknown;
+			services: { mergeQueue: unknown };
+		};
+		wired.worktreeSweep = {
+			refresh: async (id: string, opts?: { force?: boolean }) => {
+				refreshed.push({ id, force: opts?.force });
+				return null;
+			},
+		};
+		wired.services.mergeQueue = {
+			enqueue: async () => {
+				throw new Error("merge failed after absorbing the base");
+			},
+		};
+		const d = createDispatcher(engine);
+		const project = repo.upsertProject(db, {
+			repoPath: "/r/never-exists",
+			name: "N",
+			defaultBranch: "main",
+		});
+		if (!project) throw new Error("project was not created");
+		const task = repo.createTask(db, {
+			projectId: project.id,
+			name: "fails",
+			slug: "fails",
+			branch: "fails",
+			baseBranch: "main",
+			// No such folder: commit and update both throw from git.
+			worktreePath: "/r/never-exists/.ateam/worktrees/fails",
+		});
+
+		for (const [channel, args] of [
+			[CH.gitCommit, [task.id, "msg"]],
+			[CH.gitUpdate, [task.id]],
+			[CH.gitMerge, [task.id, "squash"]],
+		] as const) {
+			refreshed.length = 0;
+			await expect(d.handle(channel, [...args])).rejects.toThrow();
+			expect(refreshed).toEqual([{ id: task.id, force: true }]);
+		}
+	});
 });
 
 // One terminal, two clients (the desktop and the phone on a box). Each serveRpc
@@ -1440,5 +1549,39 @@ describe("a call made before the PTY daemon has attached", () => {
 		live.add("still-running");
 		attach();
 		expect((await listing).map((s) => s.terminalId)).toEqual(["still-running"]);
+	});
+
+	it("restores a stranded named shell tab keeping its label", async () => {
+		const db = createTestDb();
+		const { engine } = makeEngine(db);
+		const d = createDispatcher(engine);
+		const dir = "/tmp/ateam-shell-label-restore";
+		const project = repo.upsertProject(db, { repoPath: dir, name: "R", defaultBranch: "main" });
+		const task = repo.createTask(db, {
+			projectId: project!.id,
+			name: "dev",
+			slug: "dev",
+			branch: "dev",
+			baseBranch: "main",
+			worktreePath: dir,
+		});
+		const stranded = repo.createSession(db, {
+			taskId: task.id,
+			agentId: "shell",
+			terminalId: "old-shell",
+			label: "Dev server",
+			cwd: dir,
+		});
+		repo.updateSession(db, stranded.id, { exitedAt: 2, exitReason: "stranded" });
+
+		const restored = (await d.handle(CH.ptyRestoreSession, [
+			{ taskId: task.id, terminalId: "old-shell" },
+		])) as { terminalId: string };
+		expect(restored.terminalId).not.toBe("old-shell");
+		const live = (await d.handle(CH.ptyListForTask, [task.id])) as {
+			terminalId: string;
+			label?: string | null;
+		}[];
+		expect(live).toEqual([expect.objectContaining({ terminalId: restored.terminalId, label: "Dev server" })]);
 	});
 });

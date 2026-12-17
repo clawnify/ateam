@@ -76,11 +76,22 @@ export function serverHandshake(
 	rpc: RpcClient,
 	token?: string,
 	timeZone?: string,
+	scopePty?: boolean,
 ): Promise<SystemInfo> {
 	// The device token for a locked box (v29); an open box ignores it. The user's
 	// time zone (v44), from their own app only: the engine reads reminders in it.
-	const hello = { ...(token && { token }), ...(timeZone && { timeZone }) };
-	return rpc.call(CH.systemHello, token || timeZone ? [hello] : []) as Promise<SystemInfo>;
+	// `scopePty` (v47) is a client that shows only some terminals asking not to be
+	// sent the rest: it then asks for each one it shows (AteamApi.pty.watch). Sticky
+	// on the box's side, so a later probe that leaves it out does not undo it.
+	const hello = {
+		...(token && { token }),
+		...(timeZone && { timeZone }),
+		...(scopePty && { ptyScoped: true }),
+	};
+	return rpc.call(
+		CH.systemHello,
+		Object.keys(hello).length > 0 ? [hello] : [],
+	) as Promise<SystemInfo>;
 }
 
 /** A box's lock (v29), for a client on its own wire. */
@@ -191,7 +202,7 @@ export interface NativeClientApi {
 	 *  an editor surface omits it and AteamApi.editor.open rejects with guidance. */
 	editorOpen?(taskId: string): Promise<{ url: string } | { needsInstall: true }>;
 	/** Resolve a task's box browser URL, for the same reason as editorOpen. */
-	browserView?(taskId: string): Promise<{ url: string }>;
+	browserView?(taskId: string, terminalId?: string): Promise<{ url: string }>;
 	/** Pick a skill folder or SKILL.md. Optional: a client with no file dialog
 	 *  omits it and skills.pick resolves null. */
 	pickSkill?(): Promise<string | null>;
@@ -226,6 +237,10 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			setWaiting: (id, wait) => call<TaskDTO>(CH.tasksSetWaiting, [id, wait]),
 			answerQuestion: (input) => call<TaskDTO>(CH.tasksAnswerQuestion, [input]),
 			clearProposal: (input) => call<TaskDTO>(CH.tasksClearProposal, [input]),
+			runTerminalProposal: (input) =>
+				call<{ task: TaskDTO; terminalId: string }>(CH.tasksRunTerminalProposal, [input]),
+			dismissTerminalProposal: (input) =>
+				call<TaskDTO>(CH.tasksDismissTerminalProposal, [input]),
 			cleanupPreview: (projectId) => call<CleanupReport>(CH.tasksCleanupPreview, [projectId]),
 			cleanupCandidates: (projectId) =>
 				call<CleanupCandidate[]>(CH.tasksCleanupCandidates, [projectId]),
@@ -310,6 +325,24 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			resize: (terminalId, cols, rows) => void call<void>(CH.ptyResize, [terminalId, cols, rows]),
 			kill: (terminalId) => void call<void>(CH.ptyKill, [terminalId]),
 			snapshot: (terminalId) => call<PtySnapshot>(CH.ptySnapshot, [terminalId]),
+			watch: async (terminalId) => {
+				try {
+					await call<void>(CH.ptyWatch, [terminalId]);
+				} catch (err) {
+					// A box before v47 has no such method and sends every terminal to
+					// every client, so there is nothing to ask for: the output comes.
+					// Matched loosely, as lead/tools.ts does: the reply may arrive wrapped.
+					if (!/Unknown method/.test(err instanceof Error ? err.message : String(err))) throw err;
+					return () => {};
+				}
+				let released = false;
+				return () => {
+					if (released) return;
+					released = true;
+					// Best effort: a socket that is gone has dropped its watches already.
+					call<void>(CH.ptyUnwatch, [terminalId]).catch(() => {});
+				};
+			},
 			listForTask: (taskId) => call<SessionDTO[]>(CH.ptyListForTask, [taskId]),
 			listRestorable: (taskId) => call<SessionDTO[]>(CH.ptyListRestorable, [taskId]),
 			restoreSession: (input) => call<{ terminalId: string }>(CH.ptyRestoreSession, [input]),

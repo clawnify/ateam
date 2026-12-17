@@ -28,6 +28,7 @@ import {
 	CH,
 	clientBelowFloor,
 	effortLabel,
+	modelLabel,
 	filled,
 	type InputValues,
 	type InstallableAgent,
@@ -1055,6 +1056,7 @@ function Shell({
 	onOpenTask,
 	onCreate,
 	effortProjectId,
+	modelSupported,
 	launchEffortNotice,
 	onAddProject,
 	notice,
@@ -1136,6 +1138,7 @@ function Shell({
 	onOpenTask: (task: TaskDTO) => void;
 	onCreate: (input: ComposerSubmit) => Promise<string | null>;
 	effortProjectId?: string;
+	modelSupported?: boolean;
 	launchEffortNotice?: string;
 	onAddProject: () => void;
 	/** A box that runs another Ateam than this app; null when none does. */
@@ -1939,6 +1942,7 @@ function Shell({
 									agents={agents}
 									api={api}
 									effortProjectId={effortProjectId}
+									modelSupported={modelSupported}
 									busy={creating}
 									onSubmit={onCreate}
 									snack={snack}
@@ -2481,18 +2485,29 @@ export default function App() {
 
 	// Back to the iOS foreground, the #1 case (app-switching): each box's socket is
 	// probed and every box that isn't up tried again (src/links.ts foreground).
-	// Going to the background keeps each box's share of the board for next launch.
+	// Going to the background keeps each box's share of the board for next launch,
+	// and holds what the boxes send meanwhile: back after a while, the app reads them
+	// afresh rather than replaying it. Not during a call with the Lead, which goes on
+	// in the background and needs its box's answers there: from when it ends.
 	useEffect(() => {
 		const sub = AppState.addEventListener("change", (s) => {
 			if (demo.current) return;
 			connLog.add(null, `app ${s}`);
 			if (s === "background") {
 				for (const key of link.liveKeys()) keepBoard(key, boardRef.current);
+				if (leadCall.state === "off") link.background();
 				return;
 			}
 			if (s === "active") link.foreground();
 		});
-		return () => sub.remove();
+		const offCall = leadCall.subscribe(() => {
+			if (demo.current || leadCall.state !== "off") return;
+			if (AppState.currentState === "background") link.background();
+		});
+		return () => {
+			sub.remove();
+			offCall();
+		};
 	}, [link, keepBoard]);
 
 	// A popup React Native closed but left on screen takes every touch while the
@@ -3488,6 +3503,7 @@ export default function App() {
 				const started = await board.pty.spawnAgent({
 					taskId: task.id,
 					agentId,
+					model: input.model,
 					effort: input.effort,
 					yolo: input.yolo,
 					agentMode: input.agentMode,
@@ -3496,10 +3512,14 @@ export default function App() {
 				});
 				// Task events from launch already carry newer status and agent data.
 				setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
-				const fallback =
-					input.effort && input.effort !== started.effort
-						? effortLabel(started.effort ?? null)
-						: undefined;
+				const notes: string[] = [];
+				if (input.model && input.model !== started.model) {
+					notes.push(`Model: ${modelLabel(started.model ?? null)}`);
+				}
+				if (input.effort && input.effort !== started.effort) {
+					notes.push(`Effort: ${effortLabel(started.effort ?? null)}`);
+				}
+				const fallback = notes.length > 0 ? notes.join(" · ") : undefined;
 				if (input.open) setOpenTask(task);
 				if (!input.open || fallback) setStartedTask({ task, fallback });
 				return null;
@@ -4078,6 +4098,9 @@ export default function App() {
 							? runOnMember.projectId
 							: undefined
 					}
+					modelSupported={Boolean(
+						runOnMember && boxSupports("agentModel", linkOf(runOnKey).version ?? 0),
+					)}
 					tasks={tasks}
 					shown={shown}
 					placeOf={placeOf}
@@ -4088,12 +4111,12 @@ export default function App() {
 					onTaskGone={dropTask}
 					launchEffortNotice={
 						startedTask?.fallback && startedTask.task.id === openTask?.id
-							? `Effort: ${startedTask.fallback}`
+							? startedTask.fallback
 							: undefined
 					}
 					snack={
 						startedTask
-							? `Started ${startedTask.task.name}${startedTask.fallback ? ` · Effort: ${startedTask.fallback}` : ""}`
+							? `Started ${startedTask.task.name}${startedTask.fallback ? ` · ${startedTask.fallback}` : ""}`
 							: leadSent
 								? "Sent to the Lead"
 								: asked
@@ -4295,6 +4318,7 @@ export default function App() {
 						item={proposalSheet}
 						api={board}
 						agents={agentsByBox[proposalSheet.source] ?? []}
+						modelSupported={boxSupports("agentModel", linkOf(proposalSheet.source).version ?? 0)}
 						onClose={() => setProposalSheet(null)}
 						onStart={async (input) => {
 							const c = link.conn(proposalSheet.source);
@@ -4325,13 +4349,21 @@ export default function App() {
 							const started = await board.pty.spawnAgent({
 								taskId: task.id,
 								agentId,
+								model: input.model,
 								effort: input.effort,
 								yolo: input.yolo,
 								prompt: input.prompt,
 								...(input.files.length ? { files: input.files } : {}),
 							});
+							const notes: string[] = [];
+							if (input.model && input.model !== started.model) {
+								notes.push(`Model: ${modelLabel(started.model ?? null)}`);
+							}
 							if (input.effort && input.effort !== started.effort) {
-								setStartedTask({ task, fallback: effortLabel(started.effort ?? null) });
+								notes.push(`Effort: ${effortLabel(started.effort ?? null)}`);
+							}
+							if (notes.length > 0) {
+								setStartedTask({ task, fallback: notes.join(" · ") });
 							}
 							if (proposalSheet.relayId) {
 								const liveRelay = proposalSheet.relaySource

@@ -505,6 +505,7 @@ describe("Codex hooks on the launch line", () => {
 				},
 			],
 			UserPromptSubmit: hook("UserReply"),
+			PostModelRequest: hook("Limit"),
 		});
 	});
 

@@ -70,10 +70,10 @@ import type { Engine } from "./engine";
 import { checkRepoAccess, connectGithubToken, githubAccessStatus } from "./github-access";
 import { GithubIssues } from "./github-issues";
 import { createIssueTask } from "./issue-tasks";
-import { refreshLoginPath } from "./login-env";
+import { childShellEnv, defaultShell, hasResolvedLoginEnv, refreshLoginPath } from "./login-env";
 import { nextCronRun } from "./loops/runner";
 import { LOOP_TEMPLATES, loopTaskId, readLoopNotes } from "./loops/templates";
-import type { ClearProposalRequest } from "./proposals";
+import type { ClearProposalRequest, RunTerminalProposalRequest } from "./proposals";
 import { createSizeArbiter } from "./pty/size-arbiter";
 import { ENGINE_RELEASE } from "./release";
 import {
@@ -90,7 +90,6 @@ import {
 	liveTabOn,
 	resumesSettled,
 	type SpawnAgentInput,
-	shell,
 	spawnAgentInTask,
 	spawnShellInTask,
 } from "./sessions";
@@ -266,7 +265,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		const terminalId = randomUUID();
 		services.pty.spawn({
 			terminalId,
-			shell,
+			shell: defaultShell(),
 			args: ["-l"],
 			cwd: homedir(),
 			env: { ...process.env },
@@ -508,7 +507,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			answer: string | string[] | null;
 			via?: "lead";
 		}) => {
-			engine.answerQuestion(req);
+			await engine.answerQuestion(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
@@ -519,6 +518,28 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// The user created a proposed task or loop, or dismissed it (proposals.ts).
 		[CH.tasksClearProposal]: async (req: ClearProposalRequest) => {
 			engine.clearProposal(req);
+			return toTaskDTO(
+				repo.getTask(db, req.taskId)!,
+				false,
+				taskSessionAgents(db, services.pty, req.taskId),
+				boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+			);
+		},
+		// The user confirmed a terminal command proposal: runs atomically on this engine.
+		[CH.tasksRunTerminalProposal]: async (req: RunTerminalProposalRequest) => {
+			const { terminalId } = engine.runTerminalProposal(req);
+			return {
+				task: toTaskDTO(
+					repo.getTask(db, req.taskId)!,
+					false,
+					taskSessionAgents(db, services.pty, req.taskId),
+					boardToolsMissing(services.pty, services.boardConnections, req.taskId),
+				),
+				terminalId,
+			};
+		},
+		[CH.tasksDismissTerminalProposal]: async (req: { taskId: string; proposalId: string }) => {
+			engine.dismissTerminalProposal(req);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
@@ -657,34 +678,50 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		// ---- git ----
 		[CH.gitCommit]: async (taskId: string, message: string) => {
 			const task = requireTask(services, taskId);
-			return commit({ worktreePath: task.worktreePath, message });
+			try {
+				return await commit({ worktreePath: task.worktreePath, message });
+			} finally {
+				// A failed commit can still have staged files or run hooks.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitPush]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
 			await push({ worktreePath: task.worktreePath, branch: task.branch });
+			void engine.worktreeSweep.refresh(task.id, { force: true });
 		},
 		[CH.gitUpdate]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
-			const { engine } = readSettings().settings;
-			return updateFromBase({
-				worktreePath: task.worktreePath,
-				baseBranch: task.baseBranch,
-				strategy: engine.defaultUpdateStrategy,
-			});
+			const { engine: engineSettings } = readSettings().settings;
+			try {
+				return await updateFromBase({
+					worktreePath: task.worktreePath,
+					baseBranch: task.baseBranch,
+					strategy: engineSettings.defaultUpdateStrategy,
+				});
+			} finally {
+				// A conflicted rebase or merge throws but leaves the tree changed.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitMerge]: async (taskId: string, strategy: MergeStrategy) => {
 			const task = requireTask(services, taskId);
 			const project = requireProjectFor(services, task.projectId);
-			const { engine } = readSettings().settings;
+			const { engine: engineSettings } = readSettings().settings;
 			// Serialize through the merge queue: two branches targeting the same
 			// base never race; each absorbs the freshly-merged base before merging.
-			return mergeQueue.enqueue({
-				task,
-				repoPath: project.repoPath,
-				strategy,
-				updateStrategy: engine.defaultUpdateStrategy,
-				deleteRemoteBranch: engine.deleteRemoteBranchOnMerge,
-			});
+			try {
+				return await mergeQueue.enqueue({
+					task,
+					repoPath: project.repoPath,
+					strategy,
+					updateStrategy: engineSettings.defaultUpdateStrategy,
+					deleteRemoteBranch: engineSettings.deleteRemoteBranchOnMerge,
+				});
+			} finally {
+				// The queue's absorb-base step can fail after changing the tree.
+				void engine.worktreeSweep.refresh(task.id, { force: true });
+			}
 		},
 		[CH.gitDiff]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
@@ -704,13 +741,19 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 
 		// ---- agents ----
-		[CH.agentsEffort]: (input: { projectId: string; agentId: string; loopId?: string }) => {
+		[CH.agentsEffort]: (input: {
+			projectId: string;
+			agentId: string;
+			loopId?: string;
+			taskId?: string;
+		}) => {
 			const project = requireProjectFor(services, input.projectId);
 			const loop = input.loopId && repo.getLoop(db, input.loopId);
 			const taskId =
-				loop && loop.projectId === project.id
+				input.taskId ??
+				(loop && loop.projectId === project.id
 					? (loop.config?.taskId ?? loop.config?.lastTaskId)
-					: undefined;
+					: undefined);
 			const task = typeof taskId === "string" ? repo.getTask(db, taskId) : undefined;
 			return readAgentEffort(
 				input.agentId,
@@ -724,7 +767,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// stays greyed out — and greyed out means unselectable, so no launch can
 			// ever be attempted to discover otherwise. Rate-limited inside.
 			await refreshPath();
-			const agents = await listAgents();
+			const agents = await listAgents({
+				loginShell: !hasResolvedLoginEnv(),
+				env: childShellEnv(),
+			});
 			return agents.map((a) => ({
 				id: a.id,
 				label: a.label,
@@ -745,7 +791,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			requireProjectFor(services, input.projectId);
 			const agent = getAgent(input.agentId);
 			if (!agent) throw new Error(`Unknown agent: ${input.agentId}`);
-			await installAgentCli(agent);
+			await installAgentCli(agent, undefined, { env: childShellEnv() });
 			// The installer very likely edited a shell profile, so this process's
 			// PATH is now stale in the one way that matters. Force past the rate
 			// limit: something definitely changed, and the answer below is the
@@ -753,7 +799,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			await refreshPath({ force: true });
 			return {
 				agentId: agent.id,
-				available: await isAgentAvailable(agent.bin),
+				available: await isAgentAvailable(agent.bin, undefined, {
+					loginShell: !hasResolvedLoginEnv(),
+					env: childShellEnv(),
+				}),
 				...(agent.loginCommand ? { loginCommand: agent.loginCommand } : {}),
 			};
 		},
@@ -796,7 +845,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 				repo.updateSettings(db, { userTimeZone: timeZone });
 			}
 			await refreshPath();
-			const agents = await listAgents();
+			const agents = await listAgents({
+				loginShell: !hasResolvedLoginEnv(),
+				env: childShellEnv(),
+			});
 			return {
 				protocolVersion: PROTOCOL_VERSION,
 				installationId: repo.getSettings(db).installationId,
@@ -1099,7 +1151,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// shell where it stood, which is all it ever was.
 			if (dead.agentId === "shell") {
 				repo.updateSession(db, dead.id, { exitReason: "restored" });
-				return spawnShellInTask(services, engine.sendTaskUpdated, task);
+				return spawnShellInTask(services, engine.sendTaskUpdated, task, { label: dead.label });
 			}
 			// With a known conversation, resume THAT one. Without (a harness that
 			// mints its own ids, or a tab that started life as a `--continue`),

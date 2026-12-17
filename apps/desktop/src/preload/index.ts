@@ -22,6 +22,7 @@ import {
 	HOST_CH,
 	type HostStatus,
 	type InstallLogEvent,
+	type MacPermissionNotice,
 } from "../shared/host";
 import { type AteamTheme, THEME_CH, themeOrDefault } from "../shared/theme";
 
@@ -56,6 +57,9 @@ const api: AteamApi = {
 		setWaiting: (id, wait) => ipcRenderer.invoke(CH.tasksSetWaiting, id, wait),
 		answerQuestion: (input) => ipcRenderer.invoke(CH.tasksAnswerQuestion, input),
 		clearProposal: (input) => ipcRenderer.invoke(CH.tasksClearProposal, input),
+		runTerminalProposal: (input) => ipcRenderer.invoke(CH.tasksRunTerminalProposal, input),
+		dismissTerminalProposal: (input) =>
+			ipcRenderer.invoke(CH.tasksDismissTerminalProposal, input),
 		cleanupPreview: (projectId) => ipcRenderer.invoke(CH.tasksCleanupPreview, projectId),
 		cleanup: (projectId) => ipcRenderer.invoke(CH.tasksCleanup, projectId),
 		cleanupCandidates: (projectId) => ipcRenderer.invoke(CH.tasksCleanupCandidates, projectId),
@@ -136,6 +140,9 @@ const api: AteamApi = {
 		resize: (terminalId, cols, rows) => ipcRenderer.send(CH.ptyResize, terminalId, cols, rows),
 		kill: (terminalId) => ipcRenderer.invoke(CH.ptyKill, terminalId),
 		snapshot: (terminalId) => ipcRenderer.invoke(CH.ptySnapshot, terminalId),
+		// The desktop's connections are never scoped (v47): every terminal's output
+		// reaches it, which its panes and Mission Control already take.
+		watch: async () => () => {},
 		listForTask: (taskId) => ipcRenderer.invoke(CH.ptyListForTask, taskId),
 		listRestorable: (taskId) => ipcRenderer.invoke(CH.ptyListRestorable, taskId),
 		restoreSession: (input) => ipcRenderer.invoke(CH.ptyRestoreSession, input),
@@ -290,6 +297,13 @@ const host: AteamHost = {
 		ipcRenderer.on(HOST_CH.evtConnectProgress, handler);
 		return () => ipcRenderer.off(HOST_CH.evtConnectProgress, handler);
 	},
+	onMacPermissionPrompt: (cb: (notice: MacPermissionNotice) => void) => {
+		const handler = (_: unknown, notice: MacPermissionNotice) => cb(notice);
+		ipcRenderer.on(HOST_CH.evtMacPermissionPrompt, handler);
+		return () => ipcRenderer.off(HOST_CH.evtMacPermissionPrompt, handler);
+	},
+	openMacPermissionTask: (taskId: string) =>
+		ipcRenderer.invoke(HOST_CH.macPermissionOpenTask, taskId),
 };
 
 contextBridge.exposeInMainWorld("ateamHost", host);

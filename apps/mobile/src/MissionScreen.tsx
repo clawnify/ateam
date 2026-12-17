@@ -49,6 +49,7 @@ import {
 	SwiftTermView,
 } from "../modules/expo-swiftterm/src/ExpoSwifttermView";
 import { chooseAttachments, escapeShellPath, filesToBox } from "./attach";
+import { BrowserSessionChoice } from "./BrowserSessionChoice";
 import { GlassPill } from "./GlassPill";
 import { KeyBar, KeyboardIcon, keyStyles } from "./KeyBar";
 import type { LeadBadge } from "./lead-badge";
@@ -168,10 +169,9 @@ function Tile({
 				place={place}
 				expanded={false}
 				onToggle={() => {
-					const session = sessions.find((s) => s.terminalId === shown);
-					if (session) {
-						memory.sessions[task.id] = session.terminalId;
-						onExpand(session);
+					if (shownSession) {
+						memory.sessions[task.id] = shownSession.terminalId;
+						onExpand(shownSession);
 					}
 				}}
 			/>
@@ -196,6 +196,15 @@ function Tile({
 						</Pressable>
 					))}
 				</ScrollView>
+			)}
+			{shownSession?.browserRoute && (
+				<BrowserSessionChoice
+					key={shownSession.terminalId}
+					api={api}
+					taskId={task.id}
+					terminalId={shownSession.terminalId}
+					route={shownSession.browserRoute}
+				/>
 			)}
 			<Pressable
 				style={styles.terminalHit}

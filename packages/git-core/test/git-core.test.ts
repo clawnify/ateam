@@ -5,6 +5,7 @@ import { join } from "node:path";
 import simpleGit from "simple-git";
 import { GitCoreError } from "../src/errors";
 import {
+	branchState,
 	cloneRepo,
 	commit,
 	createTask,
@@ -716,6 +717,37 @@ describe("a task folder that is no longer a worktree", () => {
 		await writeFile(join(task.worktreePath, "y.txt"), "y\n");
 		expect(await uncommittedCount(task.worktreePath)).toBe(1);
 		expect(await uncommittedCount(repo.work)).toBe(0);
+	});
+});
+
+describe("branchState", () => {
+	it("lists the branch's own commits and what is not committed", async () => {
+		const task = await createTask({ repoPath: repo.work, name: "handoff state" });
+		const empty = await branchState(task.worktreePath, "main");
+		expect(empty).toEqual({
+			commits: [],
+			moreCommits: false,
+			uncommitted: [],
+			moreUncommitted: false,
+		});
+
+		await commitFile(task.worktreePath, "a.txt", "a\n", "add a");
+		await commitFile(task.worktreePath, "b.txt", "b\n", "add b");
+		await writeFile(join(task.worktreePath, "c.txt"), "c\n");
+		const state = await branchState(task.worktreePath, "main");
+		expect(state.commits?.map((c) => c.replace(/^[0-9a-f]+ /, ""))).toEqual(["add b", "add a"]);
+		expect(state.uncommitted).toEqual(["?? c.txt"]);
+
+		const capped = await branchState(task.worktreePath, "main", 1);
+		expect(capped.commits?.length).toBe(1);
+		expect(capped.moreCommits).toBe(true);
+	});
+
+	it("says null for commits when the base is unknown", async () => {
+		const task = await createTask({ repoPath: repo.work, name: "no base" });
+		const state = await branchState(task.worktreePath, "no-such-branch");
+		expect(state.commits).toBeNull();
+		expect(state.uncommitted).toEqual([]);
 	});
 });
 

@@ -16,7 +16,9 @@ function fakeBoard() {
 		askUser: unknown[];
 		showPage: unknown[];
 		propose: unknown[];
+		proposeTerminal: unknown[];
 		listPeers: unknown[];
+		getHandoff: unknown[];
 	} = {
 		setStatus: [],
 		createSession: [],
@@ -25,11 +27,17 @@ function fakeBoard() {
 		askUser: [],
 		showPage: [],
 		propose: [],
+		proposeTerminal: [],
 		listPeers: [],
+		getHandoff: [],
 	};
 	const board: BoardHandlers = {
 		get: async () => ({ tasks: [{ taskId: "t1" }] }),
 		listSessions: async (caller) => [{ terminalId: caller, you: true }],
+		getHandoff: async (caller, before) => {
+			calls.getHandoff.push({ caller, before });
+			return { turns: [], earlier: null };
+		},
 		createSession: async (req) => {
 			calls.createSession.push(req);
 			return { taskId: "t1", terminalId: "new-terminal", agent: req.agent };
@@ -61,6 +69,10 @@ function fakeBoard() {
 		propose: async (req) => {
 			calls.propose.push(req);
 			return { ok: true, reason: "proposed" };
+		},
+		proposeTerminal: async (req) => {
+			calls.proposeTerminal.push(req);
+			return { ok: true, reason: "proposed terminal" };
 		},
 	};
 	return { board, calls };
@@ -103,6 +115,7 @@ describe("dispatchMcp", () => {
 			expect(names).toEqual([
 				"get_board",
 				"list_sessions",
+				"get_handoff",
 				"create_session",
 				"set_status",
 				"set_waiting",
@@ -112,6 +125,7 @@ describe("dispatchMcp", () => {
 				"show_page",
 				"propose_task",
 				"propose_loop",
+				"propose_terminal",
 			]);
 		}
 	});
@@ -192,6 +206,34 @@ describe("dispatchMcp", () => {
 		if (r.kind === "json") {
 			expect((r.body as { error: { code: number } }).error.code).toBe(-32602);
 		}
+	});
+});
+
+describe("get_handoff", () => {
+	const call = (args: unknown) => rpc("tools/call", { name: "get_handoff", arguments: args });
+	const verified = { callerTerminalId: "term-1", callerVerified: true };
+	const result = (r: Awaited<ReturnType<typeof dispatchMcp>>) => {
+		if (r.kind !== "json") throw new Error("expected JSON");
+		return (r.body as { result: { content: { text: string }[]; isError: boolean } }).result;
+	};
+
+	it("reads the caller's own task, paging back with before", async () => {
+		const { board, calls } = fakeBoard();
+		expect(result(await dispatchMcp(call({}), board, verified)).isError).toBe(false);
+		const before = "2026-12-08T09:00:00.000Z";
+		expect(result(await dispatchMcp(call({ before }), board, verified)).isError).toBe(false);
+		expect(calls.getHandoff).toEqual([
+			{ caller: "term-1", before: undefined },
+			{ caller: "term-1", before: Date.parse(before) },
+		]);
+	});
+
+	it("refuses another task, a bad cursor and an unverified caller", async () => {
+		const { board, calls } = fakeBoard();
+		for (const args of [{ taskId: "other" }, { before: "yesterday-ish" }, { before: 5 }])
+			expect(result(await dispatchMcp(call(args), board, verified)).isError).toBe(true);
+		expect(result(await dispatchMcp(call({}), board, { callerTerminalId: "term-1" })).isError).toBe(true);
+		expect(calls.getHandoff).toHaveLength(0);
 	});
 });
 
@@ -535,5 +577,45 @@ describe("propose_task and propose_loop", () => {
 			true,
 		);
 		expect(calls.propose).toHaveLength(0);
+	});
+
+	it("propose_terminal forwards command, name, reason and terminalId for verified callers only", async () => {
+		const { board, calls } = fakeBoard();
+		const ok = await dispatchMcp(
+			propose("propose_terminal", {
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			}),
+			board,
+			verified,
+		);
+		expect(ok.kind === "json" && (ok.body as { result: { isError: boolean } }).result.isError).toBe(
+			false,
+		);
+		expect(calls.proposeTerminal).toEqual([
+			{
+				callerTerminalId: "term-1",
+				command: "gh auth login",
+				name: "Auth",
+				reason: "Interactive OAuth",
+				terminalId: "sh-1",
+			},
+		]);
+		const unverified = await dispatchMcp(
+			propose("propose_terminal", { command: "ls" }),
+			board,
+			{ callerTerminalId: "term-1" },
+		);
+		expect(
+			unverified.kind === "json" &&
+				(unverified.body as { result: { isError: boolean } }).result.isError,
+		).toBe(true);
+		expect(calls.proposeTerminal).toHaveLength(1);
+	});
+
+	it("BOARD_INSTRUCTIONS stays free of quotes and backslashes for Codex TOML quoting", () => {
+		expect(BOARD_INSTRUCTIONS).not.toMatch(/['"\\]/);
 	});
 });

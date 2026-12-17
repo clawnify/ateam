@@ -262,6 +262,7 @@ export function agentCommand(
 		/** Working dir to scope agent mode to (the task's worktree). */
 		cwd?: string;
 		prompt?: string;
+		model?: string | null;
 		effort?: Effort | null;
 		/** Id to pin a FRESH conversation to, so this tab can be resumed by name. */
 		sessionId?: string;
@@ -293,10 +294,23 @@ export function agentCommand(
 	// agy 1.5.19 uses --add-dir for the agent's workspace roots even when its
 	// terminal already starts in that directory. Without it hooks can be absent.
 	if (agent.id === "antigravity" && opts.cwd) cmd += " --add-dir " + sq(opts.cwd);
-	if (opts.effort && agent.id === "codex") {
-		cmd = `${cmd} -c model_reasoning_effort=${sq(JSON.stringify(opts.effort))}`;
-	} else if (opts.effort && agent.id === "claude") {
-		cmd = `${cmd} --effort ${sq(opts.effort)}`;
+	// Per-launch model and effort overrides apply only to fresh conversations;
+	// resumed sessions keep the conversation's own settings.
+	if (!resumeOne && !opts.resume) {
+		if (
+			opts.model &&
+			(agent.id === "claude" ||
+				agent.id === "codex" ||
+				agent.id === "opencode" ||
+				agent.id === "antigravity")
+		) {
+			cmd = `${cmd} --model ${sq(opts.model)}`;
+		}
+		if (opts.effort && agent.id === "codex") {
+			cmd = `${cmd} -c model_reasoning_effort=${sq(JSON.stringify(opts.effort))}`;
+		} else if (opts.effort && (agent.id === "claude" || agent.id === "antigravity")) {
+			cmd = `${cmd} --effort ${sq(opts.effort)}`;
+		}
 	}
 	// Only a fresh launch takes an id: a resumed conversation already has one,
 	// and handing it a second would either be refused or fork it in two.
@@ -323,8 +337,13 @@ export function getAgent(id: string): AgentDefinition | undefined {
  */
 export type BinaryPresence = "present" | "absent" | "unknown";
 
-/** The login shell a launch would use, when the caller doesn't name one. */
-const defaultShell = (): string => process.env.SHELL || "/bin/zsh";
+/** The user's shell, when the caller doesn't name one. */
+export function defaultShell(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return env.SHELL || (platform === "darwin" ? "/bin/zsh" : "/bin/bash");
+}
 
 /**
  * Generous next to a measured ~0.14s (`zsh -lc` on a Mac with a real
@@ -333,17 +352,25 @@ const defaultShell = (): string => process.env.SHELL || "/bin/zsh";
  */
 const PROBE_TIMEOUT_MS = 5_000;
 
+export interface ShellExecOptions {
+	/**
+	 * Run the shell as a login shell (`-lc`) instead of plain `-c`. Defaults to
+	 * true so standalone callers without `ensureLoginEnv` still read profile
+	 * files; engines that already resolved the user's interactive login env pass
+	 * `false` + that `env` so `/etc/profile` or macOS `path_helper` can't wipe
+	 * or reorder `PATH`.
+	 */
+	loginShell?: boolean;
+	env?: NodeJS.ProcessEnv;
+}
+
 /**
- * Ask the LOGIN SHELL whether `bin` resolves.
+ * Ask the shell whether `bin` resolves on PATH.
  *
- * Deliberately the same shell and flags a launch uses — sessions.ts spawns
- * `$SHELL -l -c '<agent>; exec $SHELL -l'`, and the box installer verifies with
- * `bash -lc '<install> && command -v <bin>'`. Probing `/bin/sh` with this
- * process's own PATH instead would answer a different question: a GUI app on a
- * Mac inherits launchd's PATH, and when the boot-time probe misses (see the
- * three-layer fallback in login-env.ts) the dirs that `.zprofile` adds are
- * exactly the ones missing here. That gap produces a FALSE ABSENT, and a false
- * absent is what refuses a launch that would have worked.
+ * Defaults to a login shell (`-lc`) for standalone callers; an engine that has
+ * already resolved the user's interactive login shell environment (login-env.ts)
+ * passes `loginShell: false` with its resolved `env` so login startup scripts
+ * (`/etc/profile`, macOS `path_helper`) can't clobber or reorder `PATH`.
  *
  * `bin` comes from this registry, never from user input, so it goes into the
  * command line as-is.
@@ -351,16 +378,23 @@ const PROBE_TIMEOUT_MS = 5_000;
 export async function probeAgentBinary(
 	bin: string,
 	shell: string = defaultShell(),
+	opts: ShellExecOptions = {},
 ): Promise<BinaryPresence> {
+	const flag = opts.loginShell === false ? "-c" : "-lc";
 	try {
-		await pexec(shell, ["-lc", `command -v ${bin}`], { timeout: PROBE_TIMEOUT_MS });
+		await pexec(shell, [flag, `command -v ${bin}`], {
+			timeout: PROBE_TIMEOUT_MS,
+			...(opts.env ? { env: opts.env } : {}),
+		});
 		return "present";
 	} catch (err) {
-		// Exit 1 is the shell answering "no such command" (POSIX `command -v`,
-		// verified on zsh, bash and sh). Every other ending is the probe itself
-		// failing: a timeout arrives as code null + killed, a missing shell as
-		// ENOENT, neither of which knows anything about the binary.
-		return (err as { code?: unknown }).code === 1 ? "absent" : "unknown";
+		const code = (err as { code?: unknown }).code;
+		// Exit 1 (bash, zsh, fish) or 127 (dash, Debian/Ubuntu /bin/sh) is the
+		// shell answering "no such command" (POSIX `command -v`). Every other
+		// ending is the probe itself failing: a timeout arrives as code null +
+		// killed, a missing shell as ENOENT, neither of which knows anything
+		// about the binary.
+		return code === 1 || code === 127 ? "absent" : "unknown";
 	}
 }
 
@@ -408,15 +442,18 @@ export async function latestSessionInDir(
 	agent: AgentDefinition,
 	cwd: string,
 	shell: string = defaultShell(),
+	opts: ShellExecOptions = {},
 ): Promise<SessionScan> {
 	if (!agent.sessionListArgs) return { ok: false, id: null };
 	let out: string;
+	const flag = opts.loginShell === false ? "-c" : "-lc";
 	try {
 		const cmd = `${agent.bin} ${agent.sessionListArgs.join(" ")}`;
-		({ stdout: out } = await pexec(shell, ["-lc", cmd], {
+		({ stdout: out } = await pexec(shell, [flag, cmd], {
 			cwd,
 			timeout: SESSION_SCAN_TIMEOUT_MS,
 			maxBuffer: 8 * 1024 * 1024,
+			...(opts.env ? { env: opts.env } : {}),
 		}));
 	} catch {
 		return { ok: false, id: null };
@@ -460,19 +497,25 @@ const INSTALL_TIMEOUT_MS = 10 * 60_000;
 export function installAgentCli(
 	agent: AgentDefinition,
 	shell: string = defaultShell(),
+	opts: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<void> {
 	if (!agent.install) {
 		return Promise.reject(new Error(`Don't know how to install ${agent.label}.`));
 	}
 	const cmd = `${agent.install} && command -v ${agent.bin}`;
 	return new Promise((resolve, reject) => {
-		execFile(shell, ["-lc", cmd], { timeout: INSTALL_TIMEOUT_MS }, (err, _out, stderr) => {
-			if (!err) return resolve();
-			// The installer's own last words are the only useful diagnostic here,
-			// and they are what the user needs to see in the picker.
-			const tail = (stderr ?? "").trim().split("\n").slice(-3).join(" ");
-			reject(new Error(`Installing ${agent.label} failed${tail ? `: ${tail}` : ""}`));
-		});
+		execFile(
+			shell,
+			["-lc", cmd],
+			{ timeout: INSTALL_TIMEOUT_MS, ...(opts.env ? { env: opts.env } : {}) },
+			(err, _out, stderr) => {
+				if (!err) return resolve();
+				// The installer's own last words are the only useful diagnostic here,
+				// and they are what the user needs to see in the picker.
+				const tail = (stderr ?? "").trim().split("\n").slice(-3).join(" ");
+				reject(new Error(`Installing ${agent.label} failed${tail ? `: ${tail}` : ""}`));
+			},
+		);
 	});
 }
 
@@ -482,8 +525,12 @@ export function installAgentCli(
  * advertise something that may not run. The guard that REFUSES a launch asks
  * `probeAgentBinary` directly, so it can tell "no" apart from "don't know".
  */
-export async function isAgentAvailable(bin: string, shell?: string): Promise<boolean> {
-	return (await probeAgentBinary(bin, shell)) === "present";
+export async function isAgentAvailable(
+	bin: string,
+	shell?: string,
+	opts?: ShellExecOptions,
+): Promise<boolean> {
+	return (await probeAgentBinary(bin, shell, opts)) === "present";
 }
 
 export interface AvailableAgent extends AgentDefinition {
@@ -491,11 +538,11 @@ export interface AvailableAgent extends AgentDefinition {
 }
 
 /** The registry annotated with which binaries are actually installed. */
-export async function listAgents(): Promise<AvailableAgent[]> {
+export async function listAgents(opts?: ShellExecOptions): Promise<AvailableAgent[]> {
 	return Promise.all(
 		AGENTS.map(async (a) => ({
 			...a,
-			available: await isAgentAvailable(a.bin),
+			available: await isAgentAvailable(a.bin, undefined, opts),
 		})),
 	);
 }

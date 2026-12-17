@@ -195,6 +195,7 @@ export function usePty({
 		setDetail("resolving session…");
 		let offData = () => {};
 		let offExit = () => {};
+		let unwatch = () => {};
 		// Restoring also probes the CLI and may scan conversation history.
 		const withTimeout = <T>(p: Promise<T>): Promise<T> =>
 			new Promise((resolve, reject) => {
@@ -237,6 +238,15 @@ export function usePty({
 				offExit = api.pty.onExit((e) => {
 					if (e.terminalId === id) setDetail(`session exited (code ${e.exitCode})`);
 				});
+				// The box sends this phone the output of the terminals it asks for only
+				// (v47). Asked after listening, and before the snapshot below, so what it
+				// sends from here on is buffered behind that snapshot's seq, never missed.
+				const release = await api.pty.watch(id);
+				if (cancelled) {
+					release();
+					return;
+				}
+				unwatch = release;
 				setMounted(true);
 				setTerminalId(id);
 				setStatus("live");
@@ -258,6 +268,7 @@ export function usePty({
 			generation.current++;
 			offData();
 			offExit();
+			unwatch();
 		};
 	}, [api, open, feed, applySnapshot]);
 

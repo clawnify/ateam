@@ -923,13 +923,26 @@ fi
 # Everything below needs a human (a name, a browser login), so it is reported,
 # never guessed at.
 step "readiness"
-have() { bash -lc "command -v $1" >/dev/null 2>&1; }
+# Probe the interactive login shell first (loads ~/.bashrc / nvm), falling back
+# to non-interactive -lc. Marker isolates the resolved path from rc output.
+shell_which() {
+	local out
+	out="$(DISABLE_AUTO_UPDATE=true ZSH_TMUX_AUTOSTART=false ZSH_TMUX_AUTOSTARTED=true \
+		bash -ilc 'p=$(command -v -- "$1" 2>/dev/null) && printf "\n__ATEAM_BIN__%s\n" "$p"' _ "$1" </dev/null 2>/dev/null |
+		sed -n 's/^__ATEAM_BIN__//p' | tail -n 1)"
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+		return 0
+	fi
+	bash -lc 'command -v -- "$1"' _ "$1" </dev/null 2>/dev/null || true
+}
+have() { [ -n "$(shell_which "$1")" ]; }
 mark() { [ "$1" = ok ] && printf '    [ok] %s\n' "$2" || printf '    [--] %s\n' "$2"; }
 
 # gh auth does NOT set your commit identity, so derive it from the authenticated
 # GitHub account — one `gh auth login` then covers BOTH clone/push access and the
 # commit author. Runs on any re-run after you've signed in.
-GH_BIN="$(bash -lc 'command -v gh' 2>/dev/null || true)"
+GH_BIN="$(shell_which gh)"
 # A box image's own stand-in identity counts as unset: commits made under it are
 # credited to no one. Sprites ship `Sprite <noreply@sprites.dev>` (as github-access.ts).
 placeholder_identity() { [ "$(git config --global user.email || true)" = noreply@sprites.dev ]; }

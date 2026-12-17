@@ -146,6 +146,13 @@ export async function readClaudeTurns(path: string): Promise<TurnEntry[]> {
 		const at = typeof ev.timestamp === "string" ? Date.parse(ev.timestamp) || 0 : 0;
 		const content = (ev.message as { content?: unknown } | undefined)?.content;
 		if (ev.type === "assistant") {
+			// Claude Code's own line for a turn an API error ended ("You've hit
+			// your weekly limit"), not the agent's words: the turn stopped at what
+			// the agent said before it.
+			if (ev.isApiErrorMessage) {
+				if (reply) reply.unfinished = true;
+				continue;
+			}
 			const text = Array.isArray(content)
 				? content
 						.filter((b) => (b as { type?: unknown })?.type === "text")

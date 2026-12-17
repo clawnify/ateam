@@ -28,6 +28,7 @@ export {
 } from "./project";
 export { SerialQueue } from "./serial-queue";
 export type {
+	BranchState,
 	CommitInput,
 	PushInput,
 	TrackingStatus,
@@ -35,6 +36,7 @@ export type {
 	UpdateResult,
 } from "./sync";
 export {
+	branchState,
 	commit,
 	hasBranchCommits,
 	push,

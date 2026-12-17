@@ -52,6 +52,61 @@ export async function hasBranchCommits(
 	}
 }
 
+export interface BranchState {
+	/** The branch's own commits (not on its base), newest first: "<short sha> <subject>".
+	 *  Null when the base can't be found. */
+	commits: string[] | null;
+	/** More commits than `limit` were left out. */
+	moreCommits: boolean;
+	/** `git status --porcelain` lines: what exists only in the worktree. Null when git failed. */
+	uncommitted: string[] | null;
+	/** More entries than `limit` were left out. */
+	moreUncommitted: boolean;
+}
+
+/**
+ * Where a task's branch stands, for an agent picking the work up from another
+ * (the board's get_handoff): its own commits and what is not committed yet.
+ * Best-effort reads: a part git can't answer is null, never an error.
+ */
+export async function branchState(
+	worktreePath: string,
+	baseBranch: string,
+	limit = 30,
+): Promise<BranchState> {
+	const git = worktreeGit(worktreePath);
+	const base = await baseRef(git, baseBranch);
+	let commits: string[] | null = null;
+	if (base) {
+		try {
+			const out = await git.raw([
+				"log",
+				"--format=%h %s",
+				`-n${limit + 1}`,
+				"HEAD",
+				`^${base}`,
+				"--",
+			]);
+			commits = out.split("\n").filter(Boolean);
+		} catch {
+			commits = null;
+		}
+	}
+	let uncommitted: string[] | null = null;
+	try {
+		const out = await git.raw(["status", "--porcelain"]);
+		uncommitted = out.split("\n").filter(Boolean);
+	} catch {
+		uncommitted = null;
+	}
+	return {
+		commits: commits?.slice(0, limit) ?? null,
+		moreCommits: (commits?.length ?? 0) > limit,
+		uncommitted: uncommitted?.slice(0, limit) ?? null,
+		moreUncommitted: (uncommitted?.length ?? 0) > limit,
+	};
+}
+
 export interface TrackingStatus {
 	ahead: number;
 	behind: number;

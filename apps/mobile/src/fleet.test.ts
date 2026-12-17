@@ -186,3 +186,75 @@ test("one repo on two boxes is one project, and the pick survives the move to ca
 	expect(pickProject(cards, null, null)).toBe("gh:acme/site");
 	expect(pickProject([], "x", "y")).toBeNull();
 });
+
+// A box sends a scoped connection the terminals it was asked for (v47), and the
+// board outlives its connections: a reconnected box is asked again.
+async function watchingTermA() {
+	const { a, b, fleet } = twoBoxes();
+	await fleet.rpc.call(CH.projectsList, []);
+	await fleet.rpc.call(CH.tasksList, ["pA"]);
+	await fleet.rpc.call(CH.ptyListForTask, ["tA"]); // learns termA -> a:8787
+	await fleet.rpc.call(CH.ptyWatch, ["termA"]);
+	return { a, b, fleet };
+}
+
+test("a terminal the board watches is watched again on the box's next connection", async () => {
+	const { a, b, fleet } = await watchingTermA();
+	expect(a.calls.filter((m) => m === CH.ptyWatch)).toHaveLength(1);
+
+	const again = box({});
+	fleet.attach("a:8787", again.rpc); // the socket dropped and came back
+	expect(again.calls).toEqual([CH.ptyWatch]);
+	// Another box is not asked about a terminal that is not its own.
+	const other = box({});
+	fleet.attach("b:8787", other.rpc);
+	expect(other.calls).toEqual([]);
+	expect(b.calls).not.toContain(CH.ptyWatch);
+});
+
+test("a terminal the board let go of is not watched on the next connection", async () => {
+	const { fleet } = await watchingTermA();
+	await fleet.rpc.call(CH.ptyUnwatch, ["termA"]);
+	const again = box({});
+	fleet.attach("a:8787", again.rpc);
+	expect(again.calls).toEqual([]);
+});
+
+test("two screens on one terminal are two watches, replayed as two, until both let go", async () => {
+	const { fleet } = await watchingTermA();
+	await fleet.rpc.call(CH.ptyWatch, ["termA"]);
+	await fleet.rpc.call(CH.ptyUnwatch, ["termA"]);
+	const again = box({});
+	fleet.attach("a:8787", again.rpc);
+	expect(again.calls).toEqual([CH.ptyWatch]);
+
+	await fleet.rpc.call(CH.ptyUnwatch, ["termA"]);
+	const last = box({});
+	fleet.attach("a:8787", last.rpc);
+	expect(last.calls).toEqual([]);
+});
+
+test("a watch the box refused is not kept, so a reconnect does not ask for it again", async () => {
+	const { fleet } = twoBoxesRefusingWatch();
+	await fleet.rpc.call(CH.projectsList, []);
+	await fleet.rpc.call(CH.tasksList, ["pA"]);
+	await fleet.rpc.call(CH.ptyListForTask, ["tA"]);
+	await expect(fleet.rpc.call(CH.ptyWatch, ["termA"])).rejects.toThrow("closed");
+	const again = box({});
+	fleet.attach("a:8787", again.rpc);
+	expect(again.calls).toEqual([]);
+});
+
+function twoBoxesRefusingWatch() {
+	const a = box({
+		[CH.projectsList]: () => [project("pA")],
+		[CH.tasksList]: () => [task("tA", "pA")],
+		[CH.ptyListForTask]: () => [{ terminalId: "termA" }],
+		[CH.ptyWatch]: () => {
+			throw new Error("RPC connection closed");
+		},
+	});
+	const fleet = createFleet();
+	fleet.attach("a:8787", a.rpc);
+	return { a, fleet };
+}

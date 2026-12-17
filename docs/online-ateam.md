@@ -235,12 +235,16 @@ ssh my-ateam-box "bash -lc 'ateam'"
    keeps its tasks on the board as they were last seen, dimmed and marked asleep or
    offline. Opening one wakes the box. The rest of the board never waits for it.
 
-**Reasoning effort.** On desktop and phone, **Effort** appears in the task and
-loop forms when the selected Claude Code or Codex model offers effort levels.
-**Default** uses the CLI's settings. If a chosen level is unavailable at launch,
-Ateam uses the highest supported level at or below it, or the CLI default if
-none qualifies. Loops save the requested level, check it on each run, and let
-you change it in **Edit loop**.
+**Model and reasoning effort.** On desktop and phone, **Model** appears in the
+task, session, and loop forms when the target engine (v45+) reports selectable
+models from the agent's own CLI (Claude Code, Codex, Antigravity, and OpenCode,
+with Favorites/Recent and search for large catalogs). **Effort** appears when
+the selected model offers effort levels (Claude Code, Codex, and Antigravity).
+**Default** uses the CLI's settings. If a saved model is unavailable at launch,
+Ateam falls back to the CLI default; if a chosen effort is unavailable for the
+active model, Ateam uses the highest supported level at or below it, or the CLI
+default if none qualifies. Loops save the requested model and effort, validate
+both on each run, and let you change them in **Edit loop**.
 
 **Moving a loop to another machine.** In **Edit loop**, pick another environment
 (this Mac or a box that has the repo) and save. The loop is created there and
@@ -393,8 +397,8 @@ land on the host. Open the task’s Browser panel from a desktop or phone connec
 to that host to watch or take over.
 
 If the preferred browser is unavailable, the task reports the outage and can
-retry later. In the desktop app, open the affected session and choose **Retry
-Mac Chrome** or **Retry shared browser** to check the connection. Retry only
+retry later. In the desktop app or Ateam Go, open the affected session and choose
+**Retry Mac Chrome** or **Retry shared browser** to check the connection. Retry only
 checks readiness. If a click or submission lost its reply, inspect the page
 before repeating it.
 
@@ -844,7 +848,7 @@ The connection menu surfaces the real error inline. Common ones:
 | Board is empty after connecting | The box has no registered projects yet — add one from the box's filesystem via **Add project** (or register a repo path on the box). |
 | Agents run but commits fail | The box has no git identity — `git config --global user.name/user.email` (step 0). |
 | Antigravity says the board tools are unavailable | Ateam gives Antigravity its board tools through one plugin in `~/.gemini/config/plugins/ateam-board`, written when an Antigravity tab starts. It starts its tool servers with the CLI so they are ready for the first prompt; in an `agy` you start yourself it does nothing. Check that folder exists and that `agy plugin list` shows `ateam-board (enabled)`. A folder of that name Ateam did not write stops the launch with "Antigravity configuration already exists": move it aside. If the CLI asks for permission to call a board tool, approve that call in the terminal. |
-| The agent picker is empty | The agent CLI isn't on the box's **login** PATH: `ssh <box> "bash -lc 'command -v claude'"`. |
+| The agent picker is empty | The agent CLI isn't on the box's interactive login PATH: `ssh <box> "bash -ilc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |
 | The iOS app won't connect | In order: is Tailscale's VPN toggle on on the phone (green only proves the path, not that anything is listening); is a daemon running at all (`systemctl status ateam`, or `--user` for a user unit); does it say `also listening on ws://…` (if not, it started before the address was set: check `~/.ateam/ws-addr` and restart it); does `sudo ufw status` allow the **tailscale0 interface**, not just port 22. |
@@ -870,3 +874,9 @@ The connection menu surfaces the real error inline. Common ones:
   once its provider says it's up. Reconnecting re-attaches to whatever kept running.
   SSH connections are held open with keepalives so an unreachable box is noticed in
   ~45s instead of never.
+- **A client that stops reading starts again from the latest.** A box stops queueing
+  updates for a WebSocket client that has stayed more than 1 MB behind for a minute, or
+  fallen 16 MB behind at once, and resets it; the client reconnects and gets the
+  current state. The iOS app holds updates while it is in the background: back within
+  30 seconds, it applies them; back later, it reconnects for the latest instead of
+  replaying everything it missed.

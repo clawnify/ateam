@@ -1,3 +1,4 @@
+import type { MacPermissionNotice } from "../../shared/host";
 import type { PinEdit } from "../../shared/task-pins";
 import {
 	BrowserSessionChoice,
@@ -29,9 +30,12 @@ import {
 	byLatestActivity,
 	describeMergeResult,
 	effortLabel,
+	modelLabel,
 	type EngineMember,
 	FEATURE_MIN_VERSION,
+	handoffPrompt,
 	PROTOCOL_VERSION,
+	runsAgent,
 	TASK_REMOVING_ERROR,
 	undeliveredText,
 	unifyProjects,
@@ -52,6 +56,7 @@ import {
 	EllipsisVertical,
 	ExternalLink,
 	FileText,
+	Forward,
 	FolderPlus,
 	GitBranch,
 	GitCommitVertical,
@@ -101,6 +106,13 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	type ActiveProjectSelection,
+	readActiveProject,
+	resolveActiveProject,
+	type SavedActiveProject,
+	saveActiveProject,
+} from "./active-project";
 import { BoxNameContext, boxName, useBoxName } from "./box-name";
 import { SessionGlyphs, SessionIcon } from "./components/AgentIcon";
 import { ChangesPane } from "./components/ChangeSteps";
@@ -119,10 +131,16 @@ import { PageFrame } from "./components/PageFrame";
 import { PanelRightFilled } from "./components/PanelRightFilled";
 import { ProjectPicker, ProjectSwitcher, ProjectTitle } from "./components/ProjectSwitcher";
 import { PromptComposer } from "./components/PromptComposer";
-import { ProposalNote, ProposalStrip, proposalLabel } from "./components/Proposals";
+import {
+	ProposalNote,
+	ProposalStrip,
+	proposalLabel,
+	TerminalProposalStrip,
+} from "./components/Proposals";
 import { QuestionCard } from "./components/QuestionCard";
 import { RailTile } from "./components/RailTile";
 import { type SectionId, type SettingsJump, SettingsPanel } from "./components/SettingsPanel";
+import { LoopsViewMenu } from "./components/LoopsViewMenu";
 import { SidebarViewMenu } from "./components/SidebarViewMenu";
 import { TaskPeek, TaskPeekProvider } from "./components/TaskPeek";
 import { TaskSearch } from "./components/TaskSearch";
@@ -148,6 +166,14 @@ import {
 	readLoopsMaxHeight,
 	saveLoopsMaxHeight,
 } from "./loops-height";
+import {
+	type LoopSortMode,
+	type LoopsView,
+	parseLoopSort,
+	parseLoopsView,
+	passesLoopFilters,
+	sortLoops,
+} from "./loops-view";
 import {
 	bestMcShape,
 	fixedMcShape,
@@ -330,6 +356,7 @@ interface ComposeInput {
 	nameAuto: boolean;
 	prompt: string;
 	agentId: string;
+	model?: string;
 	effort?: Effort;
 	yolo: boolean;
 	files: string[];
@@ -376,7 +403,17 @@ export function App() {
 	// The active repo's `origin` remote URL (null = local-only). A task can go remote
 	// only if there's a remote to clone the project from onto the box.
 	const [activeRepoRemote, setActiveRepoRemote] = useState<string | null>(null);
-	const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+	const [activeSelection, setActiveSelection] = useState<ActiveProjectSelection>(() => ({
+		id: null,
+		pending: boundProjectId ? null : readActiveProject(),
+	}));
+	const activeProjectId = activeSelection.id;
+	// Explicit selections clear any pending recovery target so a box reconnecting
+	// later never pulls the user back away from a project they chose.
+	const setActiveProjectId = useCallback(
+		(id: string | null) => setActiveSelection({ id, pending: null }),
+		[],
+	);
 	// Every project at once: the sidebar, the board, Mission Control and the
 	// Loops tab list all of them. activeProjectId stays the project new work
 	// goes to (the dialogs' Project pill), following the task last opened. A
@@ -398,6 +435,15 @@ export function App() {
 		return map;
 	}, [unifiedProjects]);
 	const activeCard = activeProjectId ? (cardByProject.get(activeProjectId) ?? null) : null;
+	// Kept as a ref paired with its projectId so loadProjects only matches a
+	// dropped box project's repo card when the ref corresponds to `cur`, without
+	// re-subscribing IPC listeners on every project switch.
+	const activeCardRef = useRef<SavedActiveProject | null>(null);
+	activeCardRef.current =
+		activeProjectId && activeCard
+			? { projectId: activeProjectId, cardKey: activeCard.key }
+			: null;
+	const loadProjectsSeq = useRef(0);
 	const viewKey = allProjects ? "all" : (activeCard?.key ?? "none");
 	// Window-local navigation belongs to the switcher entry, including all copies of its repo.
 	const [views, setViews] = useState<Record<string, ProjectView>>({});
@@ -707,6 +753,22 @@ export function App() {
 		setSideViewState(v);
 		localStorage.setItem("ateam.sidebarView", JSON.stringify(v));
 	};
+	// The LOOPS list's ordering and filters (loops-view.ts). The order reaches
+	// every place loops are listed; the filters only the sidebar and rail.
+	const [loopSort, setLoopSortState] = useState<LoopSortMode>(() =>
+		parseLoopSort(localStorage.getItem("ateam.loopSort")),
+	);
+	const setLoopSort = (s: LoopSortMode) => {
+		setLoopSortState(s);
+		localStorage.setItem("ateam.loopSort", s);
+	};
+	const [loopsView, setLoopsViewState] = useState<LoopsView>(() =>
+		parseLoopsView(localStorage.getItem("ateam.loopsView")),
+	);
+	const setLoopsView = (v: LoopsView) => {
+		setLoopsViewState(v);
+		localStorage.setItem("ateam.loopsView", JSON.stringify(v));
+	};
 	const [cleanupOpen, setCleanupOpen] = useState(false);
 	const [archivedCount, setArchivedCount] = useState(0);
 	// Bumped whenever a card leaves a board, which is also what an archive looks
@@ -748,6 +810,8 @@ export function App() {
 	// so you can see where it landed. Hovering the toast holds it open.
 	const [started, setStarted] = useState<{ taskId: string; text: string } | null>(null);
 	const [startedHeld, setStartedHeld] = useState(false);
+	const [macPermission, setMacPermission] = useState<MacPermissionNotice | null>(null);
+	const [macPermissionHeld, setMacPermissionHeld] = useState(false);
 	const [pulseId, setPulseId] = useState<string | null>(null);
 	const announceStarted = (taskId: string, text: string) => {
 		setStartedHeld(false);
@@ -758,6 +822,22 @@ export function App() {
 		const timer = setTimeout(() => setStarted(null), 6000);
 		return () => clearTimeout(timer);
 	}, [started, startedHeld]);
+	const macPermissionVisible = Boolean(macPermission && !error && !info);
+	useEffect(
+		() =>
+			window.ateamHost.onMacPermissionPrompt?.((notice) => {
+				setMacPermission(notice);
+			}),
+		[],
+	);
+	useEffect(() => {
+		if (!macPermissionVisible) setMacPermissionHeld(false);
+	}, [macPermissionVisible]);
+	useEffect(() => {
+		if (!macPermission || macPermissionHeld) return;
+		const timer = setTimeout(() => setMacPermission(null), 30_000);
+		return () => clearTimeout(timer);
+	}, [macPermission, macPermissionHeld]);
 	useEffect(() => {
 		if (!pulseId) return;
 		const timer = setTimeout(() => setPulseId(null), 1700);
@@ -810,19 +890,28 @@ export function App() {
 	}, []);
 
 	const loadProjects = useCallback(async () => {
+		const seq = ++loadProjectsSeq.current;
 		// projects.list() merges every connected engine's projects (main/aggregate.ts);
 		// origins() then reports which engine owns each, learned during that same read.
 		const list = await window.ateam.projects.list();
 		const scoped = boundProjectId ? list.filter((p) => p.id === boundProjectId) : list;
 		const nextOrigins = await window.ateamHost.origins();
+		// Discard stale reloads (e.g. an earlier read that hung 10s on a dying box)
+		// so they never overwrite a newer snapshot-backed list and drop activeProjectId.
+		if (seq !== loadProjectsSeq.current) return;
 		setProjects(scoped);
 		setOrigins(nextOrigins);
-		setActiveProjectId((cur) => {
-			if (boundProjectId) return boundProjectId;
-			// Keep the current project only if it still exists (a box may have dropped).
-			if (cur && scoped.some((p) => p.id === cur)) return cur;
-			return scoped[0]?.id ?? null;
-		});
+		setActiveSelection((cur) =>
+			resolveActiveProject({
+				boundProjectId,
+				current: cur,
+				currentCardKey:
+					activeCardRef.current?.projectId === cur.id ? activeCardRef.current.cardKey : null,
+				projects: scoped,
+				origins: nextOrigins,
+				projectOrder: projectOrderRef.current,
+			}),
+		);
 		// With the active project, in one render: loaded and no active project
 		// then means no project at all.
 		setProjectsLoaded(true);
@@ -970,6 +1059,13 @@ export function App() {
 	// `switchedTo` holds a switch until its card is on the board: a project just
 	// added arrives a render after it is selected.
 	const [projectOrder, setProjectOrder] = useState(readProjectOrder);
+	const projectOrderRef = useRef(projectOrder);
+	projectOrderRef.current = projectOrder;
+	useEffect(() => {
+		if (!projectsLoaded || boundProjectId || activeSelection.pending) return;
+		if (!activeProjectId) saveActiveProject(null);
+		else if (activeCard) saveActiveProject({ projectId: activeProjectId, cardKey: activeCard.key });
+	}, [projectsLoaded, boundProjectId, activeSelection.pending, activeProjectId, activeCard]);
 	const [switchedTo, setSwitchedTo] = useState<string | null>(null);
 	const switcherCards = useMemo(
 		() => orderProjects(unifiedProjects, projectOrder),
@@ -1416,11 +1512,33 @@ export function App() {
 	useEffect(() => {
 		if (loopDialog?.editId && !editingLoop) setLoopDialog(null);
 	}, [loopDialog, editingLoop]);
-	// Sidebar LOOPS rows and the Loops tab: the active (enabled) loops first,
-	// paused ones after, so what is actually running is always at the top.
+	// A loop's own task, by id: what its status and "last updated" read from.
+	const loopTaskById = useMemo(() => new Map(activeTasks.map((t) => [t.id, t])), [activeTasks]);
+	const loopTaskOf = useCallback(
+		(l: LoopDTO) => (l.taskId ? (loopTaskById.get(l.taskId) ?? null) : null),
+		[loopTaskById],
+	);
+	// Every place loops are listed (sidebar, rail, Loops tab, Mission Control's
+	// Loops mode): the order from the LOOPS view menu, the latest loop on top.
 	const sortedLoops = useMemo(
-		() => [...activeLoops].sort((a, b) => Number(b.enabled) - Number(a.enabled)),
-		[activeLoops],
+		() => sortLoops(activeLoops, loopTaskOf, loopSort),
+		[activeLoops, loopTaskOf, loopSort],
+	);
+	// What the filters let through, for the sidebar and rail. The Loops tab lists
+	// every loop, like the Board does every task.
+	const shownLoops = useMemo(
+		() =>
+			sortedLoops.filter((l) =>
+				passesLoopFilters(l, loopTaskOf(l), loopsView, originOf(l.projectId ?? "")),
+			),
+		[sortedLoops, loopTaskOf, loopsView, originOf],
+	);
+	const loopMachines = useMemo(
+		() =>
+			[...new Set(activeLoops.map((l) => originOf(l.projectId ?? "")))].sort((a, b) =>
+				a === null ? -1 : b === null ? 1 : a.localeCompare(b),
+			),
+		[activeLoops, originOf],
 	);
 	const loopTaskIds = useMemo(() => {
 		const ids = new Set<string>();
@@ -1651,7 +1769,7 @@ export function App() {
 		});
 	};
 	const selectProject = (id: string, tab?: View, key = cardByProject.get(id)?.key) => {
-		if (id === activeProjectId && !allProjects) return;
+		if (id === activeProjectId && !allProjects && !activeSelection.pending) return;
 		if (key) visit(key, tab);
 		setAllProjects(false);
 		setActiveProjectId(id);
@@ -1725,6 +1843,7 @@ export function App() {
 		if (!key) return;
 		if (!allProjects && t.projectId !== activeProjectId) setSwitchedTo(t.projectId);
 		setActiveProjectId(t.projectId);
+		if (selectedTask?.id === t.id) void window.ateam.git.status(t.id).catch(() => {});
 		changeView({ taskId: t.id, mode: "full", view }, key);
 		markRead(t.id);
 		wakeIfOffline(t);
@@ -1833,6 +1952,26 @@ export function App() {
 				setMcShownByTask((m) => ({ ...m, [task.id]: { terminalId, pinned: true } }));
 		}
 		openFromSidebar(task);
+		revealInSidebar(task.id);
+	};
+	// A task opened from the topbar search: bring its sidebar row (or rail tile)
+	// into view, the way a click there would have found it. "nearest" scrolls the
+	// least that shows the whole row, so one below the fold comes up to the
+	// bottom edge, one above it down to the top edge, and one already in view
+	// stays put. After the frame, so the open's own re-render has landed. A row
+	// that isn't listed (filtered out, its group folded) is left alone.
+	const sidebarRef = useRef<HTMLElement>(null);
+	const revealInSidebar = (taskId: string) => {
+		requestAnimationFrame(() => {
+			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			sidebarRef.current
+				?.querySelector(`[data-task-id="${CSS.escape(taskId)}"]`)
+				?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+		});
+	};
+	const openFromSearch = (t: TaskDTO) => {
+		openFromSidebar(t);
+		revealInSidebar(t.id);
 	};
 	// Collapsing the focused task. Only the Board has somewhere to shrink *to*
 	// (its side panel); Mission Control and Loops are single-column, so there
@@ -1954,6 +2093,12 @@ export function App() {
 				return next;
 			});
 			setLoops((prev) => prev.filter((loop) => loop.projectId !== member.projectId));
+			if (!card || card.members.length <= 1) {
+				setActiveSelection((cur) => ({
+					id: cur.id === member.projectId ? null : cur.id,
+					pending: cur.pending?.projectId === member.projectId ? null : cur.pending,
+				}));
+			}
 			await loadProjects();
 		});
 
@@ -2202,9 +2347,10 @@ export function App() {
 				if (!input.open) announceStarted(task.id, `${task.name} already has a task`);
 				return;
 			}
-			const { terminalId, effort } = await window.ateam.pty.spawnAgent({
+			const { terminalId, effort, model } = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
 				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
@@ -2213,8 +2359,15 @@ export function App() {
 			});
 			setTermByTask((m) => ({ ...m, [task.id]: terminalId }));
 			// Only once the agent is really up: a failed launch shows its error instead.
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
 			if (input.effort && effort !== input.effort) {
-				announceStarted(task.id, `Started ${task.name} · Effort: ${effortLabel(effort ?? null)}`);
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				announceStarted(task.id, `Started ${task.name} · ${notes.join(" · ")}`);
 			} else if (!input.open) announceStarted(task.id, `Started ${task.name}`);
 		});
 
@@ -2253,7 +2406,7 @@ export function App() {
 			className={`app ${rail ? "rail" : ""} ${leadShown ? "lead-open" : ""}`}
 			style={{ "--sidebar-w": `${sidebarWidth}px`, "--lead-w": `${leadWidth}px` } as CSSProperties}
 		>
-			<aside className={`sidebar ${rail ? "rail" : ""}`}>
+			<aside className={`sidebar ${rail ? "rail" : ""}`} ref={sidebarRef}>
 				<div className="side-header">
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
@@ -2378,6 +2531,7 @@ export function App() {
 									label={t.name}
 									active={t.id === sidebarSelectedId}
 									className={t.id === pulseId ? "just-started" : undefined}
+									data-task-id={t.id}
 									onClick={() => openRow(t)}
 								>
 									{glyph ? (
@@ -2401,10 +2555,10 @@ export function App() {
 						>
 							<Plus size={16} strokeWidth={1.75} />
 						</RailTile>
-						{sortedLoops.map((l) => {
+						{shownLoops.map((l) => {
 							// Same row as the LOOPS section: the loop's own task, or the
 							// Loops tab before its first run.
-							const task = l.taskId ? (activeTasks.find((t) => t.id === l.taskId) ?? null) : null;
+							const task = loopTaskOf(l);
 							return (
 								<RailTile
 									key={l.id}
@@ -2412,6 +2566,7 @@ export function App() {
 									hint={l.enabled ? undefined : "Paused"}
 									active={task != null && task.id === sidebarSelectedId}
 									className={l.enabled ? undefined : "loop-paused"}
+									data-task-id={task?.id}
 									onClick={() => (task ? openFromSidebar(task) : goToView("loops"))}
 								>
 									<Repeat size={16} strokeWidth={1.75} />
@@ -2606,22 +2761,32 @@ export function App() {
 									)}
 									<span>Loops</span>
 								</button>
-								<IconButton
-									icon={Plus}
-									label="New loop"
-									onClick={() => setLoopDialog({ editId: null })}
-									disabled={!activeProjectId}
-								/>
+								<span style={{ display: "flex", gap: 2 }}>
+									<LoopsViewMenu
+										view={loopsView}
+										onView={setLoopsView}
+										sort={loopSort}
+										onSort={setLoopSort}
+										statuses={COLUMNS}
+										machines={loopMachines}
+									/>
+									<IconButton
+										icon={Plus}
+										label="New loop"
+										onClick={() => setLoopDialog({ editId: null })}
+										disabled={!activeProjectId}
+									/>
+								</span>
 							</div>
 							{!loopsCollapsed && (
 								<div className="side-list">
-									{sortedLoops.length === 0 ? (
-										<div className="tree-empty">No loops</div>
+									{shownLoops.length === 0 ? (
+										<div className="tree-empty">
+											{sortedLoops.length === 0 ? "No loops" : "No loops match the filters"}
+										</div>
 									) : (
-										sortedLoops.map((l) => {
-											const task = l.taskId
-												? (activeTasks.find((t) => t.id === l.taskId) ?? null)
-												: null;
+										shownLoops.map((l) => {
+											const task = loopTaskOf(l);
 											return (
 												<LoopRow
 													key={l.id}
@@ -2736,7 +2901,7 @@ export function App() {
 								.filter(Boolean)
 								.join(" · ");
 						}}
-						onOpenTask={openFromSidebar}
+						onOpenTask={openFromSearch}
 						onOpenSession={openSessionHit}
 					/>
 					<div className="topbar-right">
@@ -2884,6 +3049,10 @@ export function App() {
 							agents={agents}
 							envAgents={envAgents}
 							alias={originOf(selectedTask.projectId)}
+							engineProtocol={(() => {
+								const a = originOf(selectedTask.projectId);
+								return a ? envProtocol[a] : undefined;
+							})()}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 							waitActions={waitActions(selectedTask)}
@@ -2897,6 +3066,7 @@ export function App() {
 							confirm={confirm}
 							pinAction={selectedPinAction}
 							onDelete={() => deleteTask(selectedTask)}
+							onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 							onClose={closeTask}
 						/>
 					) : (view === "board" || view === "lead") && showGetStarted ? (
@@ -3013,6 +3183,10 @@ export function App() {
 									agents={agents}
 									envAgents={envAgents}
 									alias={originOf(selectedTask.projectId)}
+									engineProtocol={(() => {
+										const a = originOf(selectedTask.projectId);
+										return a ? envProtocol[a] : undefined;
+									})()}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 									waitActions={waitActions(selectedTask)}
@@ -3025,6 +3199,7 @@ export function App() {
 									confirm={confirm}
 									pinAction={selectedPinAction}
 									onDelete={() => deleteTask(selectedTask)}
+									onAnnounce={(text) => announceStarted(selectedTask.id, text)}
 									onClose={closeTask}
 								/>
 							) : null}
@@ -3171,6 +3346,7 @@ export function App() {
 					initialFiles={composerSeed?.files ?? composerFiles}
 					defaultAgentId={composerSeed?.agentId}
 					initialYolo={composerSeed?.yolo}
+					initialModel={composerSeed?.model}
 					initialEffort={composerSeed?.effort}
 					effortMembers={activeMembers}
 					initialAlias={composerSeed?.alias}
@@ -3443,9 +3619,33 @@ export function App() {
 					{error}
 				</div>
 			)}
+			{macPermission && !error && !info && (
+				<output
+					className="toast warn"
+					onClick={() => setMacPermission(null)}
+					onMouseEnter={() => setMacPermissionHeld(true)}
+					onMouseLeave={() => setMacPermissionHeld(false)}
+				>
+					<strong>{macPermission.title}:</strong> {macPermission.body}
+					{macPermission.taskId && (
+						<button
+							type="button"
+							className="toast-action"
+							onClick={(e) => {
+								e.stopPropagation();
+								const targetId = macPermission.taskId;
+								setMacPermission(null);
+								if (targetId) void window.ateamHost.openMacPermissionTask(targetId).catch(() => {});
+							}}
+						>
+							Open
+						</button>
+					)}
+				</output>
+			)}
 			{/* Box progress outranks it: the two share the toast's spot. Gone with the task
 			    (deleted) or with the project (switched away), it has nothing to open. */}
-			{started && !info && activeTasks.some((t) => t.id === started.taskId) && (
+			{started && !info && !macPermission && activeTasks.some((t) => t.id === started.taskId) && (
 				<output
 					className="toast info"
 					onClick={() => setStarted(null)}
@@ -3701,7 +3901,7 @@ function TaskRow({
 	// Grey while it waits, amber (the Needs You pill's colour) once it is due.
 	const wait = waitState(t, Date.now());
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={t.id}>
 			<TaskPeek
 				task={t}
 				machine={machine}
@@ -3805,7 +4005,7 @@ function LoopRow({
 		void onRunNow().finally(() => setStarting(false));
 	};
 	return (
-		<div className="tasknode-row">
+		<div className="tasknode-row" data-task-id={task?.id}>
 			<button
 				type="button"
 				className={`tasknode ${selected ? "selected" : ""} ${loop.enabled ? "" : "loop-paused"}`}
@@ -4174,6 +4374,7 @@ export function TaskPanel({
 	agents,
 	envAgents,
 	alias,
+	engineProtocol,
 	onInstallAgent,
 	onOpenProposal,
 	waitActions,
@@ -4187,6 +4388,7 @@ export function TaskPanel({
 	confirm,
 	pinAction,
 	onDelete,
+	onAnnounce,
 	onClose,
 }: {
 	task: TaskDTO;
@@ -4196,6 +4398,8 @@ export function TaskPanel({
 	envAgents: Record<string, string[]>;
 	/** The engine this task runs on; null = this Mac. */
 	alias: Alias;
+	/** Protocol version of the box this task runs on; undefined for this Mac. */
+	engineProtocol?: number;
 	/** Install a coding agent's CLI on this task's environment (the picker's flow). */
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
@@ -4214,6 +4418,8 @@ export function TaskPanel({
 	pinAction?: MenuItem;
 	/** Delete this task and its worktree (App's deleteTask). */
 	onDelete: () => void;
+	/** Show a launch fallback notice (e.g. unavailable model or stepped-down effort). */
+	onAnnounce?: (text: string) => void;
 	onClose: () => void;
 }) {
 	// Which agent a relaunch uses when nothing is chosen: the one already on this
@@ -4246,6 +4452,9 @@ export function TaskPanel({
 			if (ok) await window.ateam.skills.link({ path });
 		});
 	const [sessionComposerOpen, setSessionComposerOpen] = useState(false);
+	// "+ → Continue with another agent…": the session composer, filled in with
+	// the handoff prompt and an agent other than the one the work comes from.
+	const [handoff, setHandoff] = useState<{ prompt: string; agentId: string } | null>(null);
 	const [diff, setDiff] = useState<DiffResultDTO | null>(null);
 	const [changesOpen, setChangesOpen] = useState(false);
 	// The in-app editor (VS Code on the task's machine). Once loaded, the iframe
@@ -4448,13 +4657,54 @@ export function TaskPanel({
 		};
 	}, [task.id, refreshSessions]);
 
-	const refreshDiff = useCallback(() => {
-		void window.ateam.git.diff(task.id).then(setDiff);
-		void window.ateam.git.status(task.id);
+	const diffSeqRef = useRef(0);
+	const fetchDiff = useCallback(() => {
+		const seq = ++diffSeqRef.current;
+		void window.ateam.git.diff(task.id).then(
+			(d) => {
+				if (diffSeqRef.current === seq) setDiff(d);
+			},
+			() => {},
+		);
 	}, [task.id]);
 
+	const refreshDiff = useCallback(() => {
+		fetchDiff();
+		void window.ateam.git.status(task.id).catch(() => {});
+	}, [task.id, fetchDiff]);
+
 	useEffect(() => {
+		setDiff(null);
 		refreshDiff();
+	}, [refreshDiff]);
+
+	// Keep the focused panel's diff fresh while staying on the task: re-fetch
+	// when the agent finishes a turn, when the server writes a newer gitStatus
+	// snapshot (Stop, background sweep, external merge, another window's git
+	// action), or when the app window regains focus.
+	const prevDiffSignalRef = useRef<{
+		taskId: string;
+		busy: boolean;
+		gitUpdatedAt: number | undefined;
+	}>({
+		taskId: task.id,
+		busy: task.agentStatus === "running",
+		gitUpdatedAt: task.gitStatus?.updatedAt,
+	});
+	useEffect(() => {
+		const prev = prevDiffSignalRef.current;
+		const busy = task.agentStatus === "running";
+		const gitUpdatedAt = task.gitStatus?.updatedAt;
+		prevDiffSignalRef.current = { taskId: task.id, busy, gitUpdatedAt };
+		if (prev.taskId !== task.id) return;
+		if ((prev.busy && !busy) || (gitUpdatedAt !== undefined && gitUpdatedAt !== prev.gitUpdatedAt)) {
+			fetchDiff();
+		}
+	}, [task.id, task.agentStatus, task.gitStatus?.updatedAt, fetchDiff]);
+
+	useEffect(() => {
+		window.addEventListener("focus", refreshDiff);
+		return () => window.removeEventListener("focus", refreshDiff);
 	}, [refreshDiff]);
 
 	const launch = useCallback(
@@ -4570,26 +4820,59 @@ export function TaskPanel({
 		refreshSessions,
 	]);
 
+	// The agent the work comes from: the selected tab's, else the newest agent tab's.
+	const continueWithAnother = () => {
+		const tabs = (sessions ?? []).filter((s) => runsAgent(s));
+		const from = tabs.find((s) => s.terminalId === terminalId) ?? tabs[0];
+		const label = agents.find((a) => a.id === from?.agentId)?.label ?? null;
+		const envAvailable = envAgents[alias ?? "local"];
+		const to =
+			agents.find(
+				(a) => (envAvailable ? envAvailable.includes(a.id) : a.available) && a.id !== from?.agentId,
+			)?.id ?? fallbackAgentId;
+		setHandoff({ prompt: handoffPrompt({ from: label }), agentId: to });
+		setSessionComposerOpen(true);
+	};
+
 	// "+ → New agent session…": the task-creation composer minus name/branch/machine.
 	// Launches into THIS task's worktree, so the prompt, attachments, agent and YOLO
 	// all mean the same as they do on a new task — only the branch isn't new.
 	const composeSession = (input: {
 		prompt: string;
 		agentId: string;
+		model?: string;
+		effort?: Effort;
 		yolo: boolean;
 		files: string[];
 	}) =>
 		run(async () => {
 			setSessionComposerOpen(false);
-			const { terminalId: tid } = await window.ateam.pty.spawnAgent({
+			setHandoff(null);
+			const {
+				terminalId: tid,
+				model,
+				effort,
+			} = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				model: input.model,
+				effort: input.effort,
 				yolo: input.yolo,
 				prompt: input.prompt || undefined,
 				files: input.files.length ? input.files : undefined,
 			});
 			await refreshSessions();
 			showTerminal(tid);
+			const notes: string[] = [];
+			if (input.model && model !== input.model) {
+				notes.push(`Model: ${modelLabel(model ?? null)}`);
+			}
+			if (input.effort && effort !== input.effort) {
+				notes.push(`Effort: ${effortLabel(effort ?? null)}`);
+			}
+			if (notes.length > 0) {
+				onAnnounce?.(`Started session · ${notes.join(" · ")}`);
+			}
 		});
 
 	const shell = () =>
@@ -4878,6 +5161,11 @@ export function TaskPanel({
 							icon: Play,
 							onClick: () => setSessionComposerOpen(true),
 						},
+						{
+							label: "Continue with another agent…",
+							icon: Forward,
+							onClick: continueWithAnother,
+						},
 						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
 						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
 						...pages
@@ -5047,7 +5335,12 @@ export function TaskPanel({
 				<IconButton
 					icon={ArrowUp}
 					label="Push branch to origin"
-					onClick={() => run(() => window.ateam.git.push(task.id))}
+					onClick={() =>
+						run(async () => {
+							await window.ateam.git.push(task.id);
+							refreshDiff();
+						})
+					}
 				/>
 				<IconButton
 					icon={ArrowDownToLine}
@@ -5136,6 +5429,34 @@ export function TaskPanel({
 					}
 				/>
 			)}
+			{!!task.terminalProposals?.length && (
+				<TerminalProposalStrip
+					proposals={task.terminalProposals}
+					shellTabs={tabs
+						.filter((t) => t.live && t.session.agentId === "shell")
+						.map((t) => ({ terminalId: t.session.terminalId, label: t.label }))}
+					onRun={(proposalId, command, targetTerminalId) =>
+						run(async () => {
+							const { terminalId: tid } = await window.ateam.tasks.runTerminalProposal({
+								taskId: task.id,
+								proposalId,
+								command,
+								terminalId: targetTerminalId,
+							});
+							await refreshSessions();
+							showCompanionTerminal(tid);
+						})
+					}
+					onDismiss={(proposalId) =>
+						void run(async () => {
+							await window.ateam.tasks.dismissTerminalProposal({
+								taskId: task.id,
+								proposalId,
+							});
+						})
+					}
+				/>
+			)}
 			<div className={`panel-body${termDocked ? " docked-term" : ""}`} ref={bodyRef}>
 				{/* Keep the terminal mounted (xterm state survives) while the
 				    changes view is open — just hide it, or dock it beside the
@@ -5176,10 +5497,17 @@ export function TaskPanel({
 						agents={agents}
 						variant="session"
 						sessionAlias={alias}
-						defaultAgentId={fallbackAgentId}
+						sessionProjectId={task.projectId}
+						sessionTaskId={task.id}
+						sessionSkew={engineProtocol}
+						defaultAgentId={handoff?.agentId ?? fallbackAgentId}
+						initialPrompt={handoff?.prompt}
 						envAgents={envAgents}
 						onInstallAgent={onInstallAgent}
-						onClose={() => setSessionComposerOpen(false)}
+						onClose={() => {
+							setSessionComposerOpen(false);
+							setHandoff(null);
+						}}
 						onCreate={composeSession}
 					/>
 				)}
@@ -5661,31 +5989,72 @@ export function MissionControl({
 			() => {},
 		);
 	}, []);
-	// When to count a tile's changes: the first time it is on screen, and on
-	// screen again once its agent finishes a turn (leaves "running"), which is
-	// when that turn's edits are all in. Counting at a turn's start, or on every
-	// event, would run git for nothing. Turns are read from `tasks`, the app's
-	// live list; a tile's own copy is only as fresh as the last session fetch.
+	// Deduplicate back-to-back pointerDown + focus on a single tile click.
+	const tileTouchRef = useRef(new Map<string, number>());
+	const refreshTile = useCallback(
+		(taskId: string, opts?: { force?: boolean }) => {
+			const now = Date.now();
+			if (!opts?.force && now - (tileTouchRef.current.get(taskId) ?? 0) < 1000) return;
+			tileTouchRef.current.set(taskId, now);
+			fetchDiff(taskId);
+			void window.ateam.git.status(taskId).catch(() => {});
+		},
+		[fetchDiff],
+	);
+	const touchTile = useCallback(
+		(taskId: string) => {
+			onHighlight(taskId);
+			refreshTile(taskId);
+		},
+		[onHighlight, refreshTile],
+	);
+	// When to count a tile's changes: the first time it is on screen, when its
+	// agent finishes a turn (leaves "running"), or when the server writes a
+	// newer gitStatus snapshot (Stop, background sweep, git action). Turns and
+	// gitStatus are read from `tasks`, the app's live list.
 	const busyRef = useRef(new Map<string, boolean>());
+	const gitUpdatedAtRef = useRef(new Map<string, number | undefined>());
 	const countedRef = useRef(new Set<string>());
+	const statusSeededRef = useRef(new Set<string>());
 	useEffect(() => {
 		for (const task of tasks) {
 			const busy = task.agentStatus === "running";
 			if (busyRef.current.get(task.id) && !busy) countedRef.current.delete(task.id);
 			busyRef.current.set(task.id, busy);
+			const updatedAt = task.gitStatus?.updatedAt;
+			if (
+				gitUpdatedAtRef.current.has(task.id) &&
+				updatedAt !== undefined &&
+				updatedAt !== gitUpdatedAtRef.current.get(task.id)
+			) {
+				countedRef.current.delete(task.id);
+			}
+			gitUpdatedAtRef.current.set(task.id, updatedAt);
 		}
 		for (const id of onScreen ? onScreen.split(" ") : []) {
 			if (countedRef.current.has(id)) continue;
 			countedRef.current.add(id);
 			fetchDiff(id);
+			if (!statusSeededRef.current.has(id)) {
+				statusSeededRef.current.add(id);
+				void window.ateam.git.status(id).catch(() => {});
+			}
 		}
 	}, [tasks, onScreen, fetchDiff]);
+	useEffect(() => {
+		const onWindowFocus = () => {
+			if (!highlightId) return;
+			if (onScreen && onScreen.split(" ").includes(highlightId)) refreshTile(highlightId);
+		};
+		window.addEventListener("focus", onWindowFocus);
+		return () => window.removeEventListener("focus", onWindowFocus);
+	}, [highlightId, onScreen, refreshTile]);
 	const toggleChanges = (taskId: string) => {
 		if (taskId in changesOf) {
 			setChangesOf((m) => Object.fromEntries(Object.entries(m).filter(([id]) => id !== taskId)));
 			return;
 		}
-		fetchDiff(taskId); // opening is asking for the current state
+		refreshTile(taskId, { force: true }); // opening is asking for the current state
 		setChangesOf((m) => ({ ...m, [taskId]: null }));
 	};
 	// The questions folded to their head row, to read the terminal behind them.
@@ -5718,7 +6087,8 @@ export function MissionControl({
 		dirRef.current = Math.sign(target - pageRef.current);
 		setPage(target);
 		pendingFocusRef.current = jump.id;
-	}, [jump, setPage]);
+		refreshTile(jump.id);
+	}, [jump, setPage, refreshTile]);
 	// Every render, cheaply: runs after the flipped page's terminals mounted
 	// (children's effects run first, and each focuses itself on mount), so this
 	// focus is the one that sticks.
@@ -5968,9 +6338,9 @@ export function MissionControl({
 							transition={{ layout: springy, opacity: { duration: 0.22 } }}
 							// React's onFocus bubbles (focusin), so this fires when the
 							// xterm textarea inside the tile gains focus.
-							onFocus={() => onHighlight(task.id)}
+							onFocus={() => touchTile(task.id)}
 							// The bar isn't focusable, so a click on it highlights here.
-							onPointerDown={() => onHighlight(task.id)}
+							onPointerDown={() => touchTile(task.id)}
 							onDragOver={(e) => {
 								const pill = pillTask(e);
 								if (!pill && !e.dataTransfer.types.includes(MC_TILE_MIME)) return;
@@ -6134,7 +6504,7 @@ export function MissionControl({
 											diff={diff ?? null}
 											selected={null}
 											onSelect={(path) => setChangesOf((m) => ({ ...m, [task.id]: path }))}
-											onRefresh={() => fetchDiff(task.id)}
+											onRefresh={() => refreshTile(task.id, { force: true })}
 										/>
 									)}
 								</div>

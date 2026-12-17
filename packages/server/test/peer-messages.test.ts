@@ -13,6 +13,7 @@ import {
 	formatForRecipient,
 	freshNote,
 	INPUT_QUIET_MS,
+	isQueueDrop,
 	isStopRefusal,
 	LISTENER_GRACE_MS,
 	MAX_FROM_LEAD,
@@ -27,6 +28,7 @@ import {
 	type PeerMessengerDeps,
 	planDelivery,
 	planUserDelivery,
+	QUEUE_DROP_COOLDOWN_MS,
 	STARTING_WATCH_MS,
 	terminalTail,
 	type UserDeliveryFacts,
@@ -200,6 +202,15 @@ describe("isStopRefusal", () => {
 		expect(isStopRefusal("the prompt was removed from the queue before it ran")).toBe(false);
 		expect(isStopRefusal("a hook answered without passing the prompt on")).toBe(false);
 		expect(isStopRefusal(undefined)).toBe(false);
+	});
+});
+
+describe("isQueueDrop", () => {
+	it("matches a prompt dropped from the queue before it ran", () => {
+		expect(isQueueDrop("the prompt was removed from the queue before it ran")).toBe(true);
+		expect(isQueueDrop("the session was stopped and nobody has sent input since")).toBe(false);
+		expect(isQueueDrop("a hook answered without passing the prompt on")).toBe(false);
+		expect(isQueueDrop(undefined)).toBe(false);
 	});
 });
 
@@ -562,15 +573,23 @@ describe("messages between sibling tabs", () => {
 		const second = addSession(task, "claude", "reviewer");
 		repo.updateSession(db, first.id, { startedAt: now - 200 });
 		repo.updateSession(db, second.id, { startedAt: now - 100 });
-		addSession(task, "opencode", "writer");
-		addSession(task, "shell", "shell");
+		const writer = addSession(task, "opencode", "writer");
+		const sh = addSession(task, "shell", "shell");
+		repo.updateSession(db, writer.id, { startedAt: now - 50 });
+		repo.updateSession(db, sh.id, { startedAt: now - 10 });
 		addSession(task, "codex", "quit", "stopped");
 		addSession(addTask("elsewhere"), "codex", "unrelated");
 		const tabs = messenger.listSessions("writer");
-		expect(tabs.map((s) => s.label)).toEqual(["Claude Code", "Claude Code 2", "OpenCode"]);
-		const origin = tabs.find((s) => s.you);
-		const to = tabs[1]?.address;
-		if (!origin || !to) throw new Error("missing agent tabs");
+		expect(tabs.map((s) => s.label)).toEqual(["Claude Code", "Claude Code 2", "OpenCode", "Shell"]);
+		expect(tabs.find((s) => s.agent === "shell")).toEqual({
+			label: "Shell",
+			agent: "shell",
+			terminalId: "shell",
+		});
+		const origin = tabs.find((s) => "you" in s && s.you);
+		const secondTab = tabs[1];
+		const to = secondTab && "address" in secondTab ? secondTab.address : undefined;
+		if (!origin || !("address" in origin) || !to) throw new Error("missing agent tabs");
 		const other = messenger.wait("primary");
 		const inbox = messenger.wait("reviewer");
 		expect(messenger.send({ fromTerminalId: "writer", to, body: "Review the change" }).ok).toBe(
@@ -1444,20 +1463,129 @@ describe("The user's own words to a Claude conversation", () => {
 		expect(deliveredVia(b.id)).toEqual(["launch"]);
 	});
 
-	it("keep waiting for a turn to end when the Esc took them out of the queue", async () => {
+	it("re-offer a queued prompt dropped by Esc, then restart when Claude confirms it stopped", async () => {
 		const b = addTask("b", "claude");
-		addConversation(b, "tb");
+		addConversation(b, "tb", "running");
 		const mod = messenger.waitUser("tb");
 		messenger.sendFrom("user", { to: b.id, body: "yes" });
 		const out = await mod.result;
 		if (out.kind !== "message") throw new Error("expected a batch");
-		const drop = "the prompt was removed from the queue before it ran";
-		expect(messenger.ackUser("tb", out.deliveryId, false, drop)).toBe(true);
-		messenger.sweep();
+		// Mod polls again right after submitting, so it is waiting when Esc drops the queued prompt.
+		const retry = messenger.waitUser("tb");
+		expect(
+			messenger.ackUser(
+				"tb",
+				out.deliveryId,
+				false,
+				"the prompt was removed from the queue before it ran",
+			),
+		).toBe(true);
+		const retried = await retry.result;
+		if (retried.kind !== "message") throw new Error("expected immediate re-offer");
+		expect(retried.text).toContain("yes");
+		expect(stopped).toHaveLength(0);
+		// Retrying on a stopped session returns the stop refusal, which restarts with the answer.
+		expect(
+			messenger.ackUser(
+				"tb",
+				retried.deliveryId,
+				false,
+				"the session was stopped and nobody has sent input since",
+			),
+		).toBe(true);
+		await flush();
+		await flush();
+		expect(stopped).toEqual(["tb"]);
+		expect(launched).toHaveLength(1);
+		expect(launched[0]?.prompt).toContain("yes");
+		expect(deliveredVia(b.id)).toEqual(["launch"]);
+	});
+
+	it("deliver in-place without restarting when a re-offered queue drop is accepted by a running turn", async () => {
+		const b = addTask("b", "claude");
+		addConversation(b, "tb", "running");
+		const mod = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "yes" });
+		const out = await mod.result;
+		if (out.kind !== "message") throw new Error("expected a batch");
+		const retry = messenger.waitUser("tb");
+		expect(
+			messenger.ackUser(
+				"tb",
+				out.deliveryId,
+				false,
+				"the prompt was removed from the queue before it ran",
+			),
+		).toBe(true);
+		const retried = await retry.result;
+		if (retried.kind !== "message") throw new Error("expected immediate re-offer");
+		expect(messenger.ackUser("tb", retried.deliveryId, true)).toBe(true);
 		await flush();
 		expect(stopped).toHaveLength(0);
 		expect(launched).toHaveLength(0);
-		expect(repo.listPendingPeerMessages(db, b.id)).toHaveLength(1);
+		expect(deliveredVia(b.id)).toEqual(["mod"]);
+	});
+
+	it("pause instead of spinning if Claude drops from the queue twice inside the cooldown", async () => {
+		const b = addTask("b", "claude");
+		addConversation(b, "tb", "running");
+		const mod = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "yes" });
+		const first = await mod.result;
+		if (first.kind !== "message") throw new Error("expected a batch");
+		const drop = "the prompt was removed from the queue before it ran";
+		const secondPoll = messenger.waitUser("tb");
+		expect(messenger.ackUser("tb", first.deliveryId, false, drop)).toBe(true);
+		const second = await secondPoll.result;
+		if (second.kind !== "message") throw new Error("expected first retry");
+		// Dropping again inside QUEUE_DROP_COOLDOWN_MS pauses until a turn ends.
+		const held = messenger.waitUser("tb");
+		now += QUEUE_DROP_COOLDOWN_MS - 1;
+		expect(messenger.ackUser("tb", second.deliveryId, false, drop)).toBe(true);
+		expect(await answered(held.result)).toBe(false);
+		expect(stopped).toHaveLength(0);
+		messenger.kick(b.id);
+		expect((await held.result).kind).toBe("message");
+	});
+
+	it("do not pause when two concurrent queued leases are dropped together by one Esc", async () => {
+		const b = addTask("b", "claude");
+		addConversation(b, "tb", "running");
+		// Two messages sent while Claude is busy become two concurrent leases on the same terminal.
+		const p1 = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "first answer" });
+		const l1 = await p1.result;
+		if (l1.kind !== "message") throw new Error("expected first lease");
+		const p2 = messenger.waitUser("tb");
+		messenger.sendFrom("user", { to: b.id, body: "second answer" });
+		const l2 = await p2.result;
+		if (l2.kind !== "message") throw new Error("expected second lease");
+		const drop = "the prompt was removed from the queue before it ran";
+		// Both acks arrive milliseconds apart before the next /wait connects.
+		expect(messenger.ackUser("tb", l1.deliveryId, false, drop)).toBe(true);
+		now += 5;
+		expect(messenger.ackUser("tb", l2.deliveryId, false, drop)).toBe(true);
+		// The next poll must immediately receive both messages rather than being paused.
+		const retry = messenger.waitUser("tb");
+		const retried = await retry.result;
+		if (retried.kind !== "message") throw new Error("expected immediate re-offer of both");
+		expect(retried.text).toContain("first answer");
+		expect(retried.text).toContain("second answer");
+		// Stop refusal on the retry restarts with both messages.
+		expect(
+			messenger.ackUser(
+				"tb",
+				retried.deliveryId,
+				false,
+				"the session was stopped and nobody has sent input since",
+			),
+		).toBe(true);
+		await flush();
+		await flush();
+		expect(stopped).toEqual(["tb"]);
+		expect(launched).toHaveLength(1);
+		expect(launched[0]?.prompt).toContain("first answer");
+		expect(launched[0]?.prompt).toContain("second answer");
 	});
 
 	it("are offered again once a lease runs out without an ack", async () => {

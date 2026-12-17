@@ -23,6 +23,7 @@ import {
 } from "../modules/expo-swiftterm/src/ExpoSwifttermView";
 import { chooseAttachments, escapeShellPath, filesToBox } from "./attach";
 import { BoxBrowser } from "./BoxBrowser";
+import { BrowserSessionChoice } from "./BrowserSessionChoice";
 import { GLASS, GlassPill } from "./GlassPill";
 import { KeyBar, KeyboardIcon, keyStyles } from "./KeyBar";
 import { StripBar, TerminalStrip } from "./TerminalStrip";
@@ -103,11 +104,7 @@ export function NativeTerminalScreen({
 			backIcon={backIcon}
 			reconnectStatus={reconnectStatus}
 			wakeError={wakeError}
-			// The browser belongs to the box, so only a task that drove it gets it.
-			browserHost={task.browserHost ?? undefined}
-			browserTaskId={
-				task.browserUsedAt != null && !task.browserHost?.startsWith("mac:") ? task.id : undefined
-			}
+			browserTask={task}
 			strip={
 				<>
 					<TerminalStrip
@@ -129,6 +126,64 @@ export function NativeTerminalScreen({
 				</>
 			}
 		/>
+	);
+}
+
+function TerminalBrowser({
+	api,
+	task,
+	terminalId,
+}: {
+	api: AteamApi;
+	task: TaskDTO;
+	terminalId: string;
+}) {
+	const [route, setRoute] = useState<SessionDTO["browserRoute"]>();
+	const [expanded, setExpanded] = useState(false);
+	const { id: taskId, browserHost } = task;
+	useEffect(() => {
+		if (!browserHost) {
+			setRoute(undefined);
+			return;
+		}
+		let generation = 0;
+		const refresh = async () => {
+			const current = ++generation;
+			try {
+				const sessions = await api.pty.listForTask(taskId);
+				if (current === generation)
+					setRoute(sessions.find((s) => s.terminalId === terminalId)?.browserRoute);
+			} catch {
+				// Reconnecting the terminal subscribes again and reads its current route.
+			}
+		};
+		const off = api.events.onTaskUpdated((updated) => {
+			if (updated.id === taskId) void refresh();
+		});
+		void refresh();
+		return () => {
+			generation++;
+			off();
+		};
+	}, [api, taskId, browserHost, terminalId]);
+	const own = route === "own" || route === "own-unavailable";
+	return (
+		<>
+			{route && (
+				<BrowserSessionChoice api={api} taskId={taskId} terminalId={terminalId} route={route} />
+			)}
+			{(own || (task.browserUsedAt != null && !browserHost?.startsWith("mac:"))) && (
+				<BoxBrowser
+					key={own ? route : browserHost}
+					api={api}
+					taskId={taskId}
+					terminalId={terminalId}
+					host={own ? undefined : (browserHost ?? undefined)}
+					expanded={expanded}
+					onExpanded={setExpanded}
+				/>
+			)}
+		</>
 	);
 }
 
@@ -176,8 +231,7 @@ export function NativeTerminal({
 	backIcon,
 	reconnectStatus,
 	wakeError,
-	browserTaskId,
-	browserHost,
+	browserTask,
 }: {
 	api: AteamApi | null;
 	/** Find or start the PTY to show (see usePty). */
@@ -194,11 +248,9 @@ export function NativeTerminal({
 	reconnectStatus?: string | null;
 	wakeError?: string | null;
 	/** Show this task's box browser over the terminal (BoxBrowser), when it has one. */
-	browserTaskId?: string;
-	browserHost?: string;
+	browserTask?: TaskDTO;
 }) {
 	const termRef = useRef<SwiftTermHandle>(null);
-	const [browserOpen, setBrowserOpen] = useState(false);
 	const [attaching, setAttaching] = useState(false);
 	const keyboardUp = useKeyboardVisible();
 	const disconnected = !api;
@@ -295,14 +347,8 @@ export function NativeTerminal({
 		// Full-height terminal container (under the status bar safe area).
 		<View style={[styles.root, showTerminal && styles.rootTerminal]}>
 			{strip}
-			{api && browserTaskId && (
-				<BoxBrowser
-					api={api}
-					taskId={browserTaskId}
-					host={browserHost}
-					expanded={browserOpen}
-					onExpanded={setBrowserOpen}
-				/>
+			{api && browserTask && terminalId && (
+				<TerminalBrowser key={terminalId} api={api} task={browserTask} terminalId={terminalId} />
 			)}
 			{showTerminal ? (
 				<>

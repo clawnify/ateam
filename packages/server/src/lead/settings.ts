@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAgentAvailable } from "@ateam/agents";
 import type { ChatAgent, ChatSettings, ChatSettingsResult } from "@ateam/protocol";
+import { childShellEnv, hasResolvedLoginEnv } from "../login-env";
 import { readSettings, settingsPath, updateSettings } from "../settings-file";
 
 const AGENTS: ChatAgent[] = ["claude", "codex", "opencode"];
@@ -16,7 +17,11 @@ export interface ChatPreferences {
 export function chatPreferences(
 	legacyDir: string,
 	path = settingsPath(),
-	available = isAgentAvailable,
+	available: (bin: string) => Promise<boolean> = (bin) =>
+		isAgentAvailable(bin, undefined, {
+			loginShell: !hasResolvedLoginEnv(),
+			env: childShellEnv(),
+		}),
 ): ChatPreferences {
 	const listeners = new Set<(settings: ChatSettings) => void>();
 	let legacyAuto = false;
