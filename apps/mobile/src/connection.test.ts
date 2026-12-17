@@ -11,7 +11,7 @@
 // back on.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION } from "@ateam/protocol";
-import { boxHost, connect } from "./connection";
+import { boxHost, connect, MAX_HELD_FRAMES } from "./connection";
 
 /** A box that answers the handshake with whatever version the test asks for. */
 function fakeBox(
@@ -64,6 +64,20 @@ describe("connect", () => {
 			expect(typeof c.api.tasks.list).toBe("function");
 		} finally {
 			c.close(); // also clears the keepalive, which would hold the test process open
+		}
+	});
+
+	test("says in its hello that it shows only some terminals, so the box scopes its output (v47)", async () => {
+		const hellos: unknown[][] = [];
+		const box = fakeBox(PROTOCOL_VERSION, undefined, (method, args) => {
+			if (method === "system:hello") hellos.push(args);
+		});
+		try {
+			const c = await connect(`ws://127.0.0.1:${box.port}`);
+			c.close();
+			expect(hellos[0]?.[0]).toMatchObject({ ptyScoped: true });
+		} finally {
+			box.stop(true);
 		}
 	});
 
@@ -238,5 +252,123 @@ describe("a half-open socket", () => {
 		c.close();
 		await expect(pending).rejects.toThrow("RPC connection closed");
 		expect(drops).toBe(0);
+	});
+});
+
+// What iOS queued on a socket while it had the app suspended played through the
+// board and terminals when it woke, on the thread that also takes touches. Held,
+// a connection keeps what comes in for the app to hand over or drop.
+describe("held in the background", () => {
+	let box: Pushy | null = null;
+	let muted = false;
+	class Pushy {
+		onopen: (() => void) | null = null;
+		onmessage: ((e: { data: string }) => void) | null = null;
+		onclose: (() => void) | null = null;
+		onerror: (() => void) | null = null;
+		constructor() {
+			box = this;
+			setTimeout(() => this.onopen?.(), 0);
+		}
+		send(raw: string) {
+			if (muted) return;
+			const frame = JSON.parse(raw);
+			const result =
+				frame.method === "system:hello" ? { protocolVersion: PROTOCOL_VERSION, agents: [] } : null;
+			setTimeout(
+				() =>
+					this.onmessage?.({ data: JSON.stringify({ t: "res", id: frame.id, ok: true, result }) }),
+				0,
+			);
+		}
+		push(seq: number) {
+			const payload = { terminalId: "t", seq, data: "x" };
+			this.onmessage?.({ data: JSON.stringify({ t: "evt", event: "ptyData", payload }) });
+		}
+		close() {}
+	}
+	const real = globalThis.WebSocket;
+	const dial = (onClose: () => void = () => {}) => {
+		muted = false;
+		globalThis.WebSocket = Pushy as never;
+		return connect("ws://box:8787", { onClose, timing: { stallProbeMs: 20, pingTimeoutMs: 20 } });
+	};
+	afterAll(() => {
+		globalThis.WebSocket = real;
+	});
+
+	test("keeps what comes in while held, and hands it over in order on release", async () => {
+		const c = await dial();
+		const seen: number[] = [];
+		c.api.pty.onData((e) => seen.push(e.seq));
+		box?.push(1);
+		c.hold();
+		box?.push(2);
+		box?.push(3);
+		expect(seen).toEqual([1]);
+		expect(c.release()).toBe(true);
+		expect(seen).toEqual([1, 2, 3]);
+		box?.push(4);
+		expect(seen).toEqual([1, 2, 3, 4]);
+		c.close();
+	});
+
+	test("a reply still goes through while held: a call made as the app left isn't lost", async () => {
+		const c = await dial();
+		c.hold();
+		expect(await c.rpc.call("tasks:list")).toBeNull();
+		expect(c.release()).toBe(true);
+		c.close();
+	});
+
+	test("a reply while held first hands over the events that came before it", async () => {
+		const c = await dial();
+		const seen: string[] = [];
+		c.api.pty.onData((e) => seen.push(`evt ${e.seq}`));
+		c.hold();
+		box?.push(1);
+		const reply = c.rpc.call("tasks:list").then(() => seen.push("reply"));
+		await reply;
+		box?.push(2);
+		expect(seen).toEqual(["evt 1", "reply"]);
+		expect(c.release()).toBe(true);
+		expect(seen).toEqual(["evt 1", "reply", "evt 2"]);
+		c.close();
+	});
+
+	test("past what it keeps, release says to reconnect and hands nothing over", async () => {
+		const c = await dial();
+		const seen: number[] = [];
+		c.api.pty.onData((e) => seen.push(e.seq));
+		c.hold();
+		for (let i = 0; i <= MAX_HELD_FRAMES; i++) box?.push(i);
+		expect(c.release()).toBe(false);
+		expect(seen).toEqual([]);
+		c.close();
+	});
+
+	test("nothing probes a held socket, so a quiet suspension doesn't close it", async () => {
+		let drops = 0;
+		const c = await dial(() => drops++);
+		c.hold();
+		muted = true;
+		// A call made just before iOS suspends the app: its answer would be kept too.
+		void c.rpc.call("tasks:list").catch(() => {});
+		await new Promise((r) => setTimeout(r, 100));
+		expect(drops).toBe(0);
+		expect(c.release()).toBe(true);
+		c.close();
+	});
+
+	test("once closed, what still arrives on the socket goes nowhere", async () => {
+		const c = await dial();
+		const seen: number[] = [];
+		c.api.pty.onData((e) => seen.push(e.seq));
+		c.hold();
+		box?.push(1);
+		c.close();
+		box?.push(2);
+		expect(c.release()).toBe(false);
+		expect(seen).toEqual([]);
 	});
 });

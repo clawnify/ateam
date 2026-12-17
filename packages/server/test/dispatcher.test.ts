@@ -1303,6 +1303,56 @@ describe("createDispatcher", () => {
 			await rm(base, { recursive: true, force: true });
 		}
 	});
+
+	// A conflicted rebase, a hook that rejects the commit, a merge that fails after
+	// absorbing the base: each throws but can leave the tree changed. The card's diff
+	// and git status must still be re-read, or they show the state from before.
+	it("refreshes a task's git status even when commit, update or merge fails", async () => {
+		const db = createTestDb();
+		const { engine } = makeEngine(db);
+		const refreshed: { id: string; force?: boolean }[] = [];
+		const wired = engine as unknown as {
+			worktreeSweep: unknown;
+			services: { mergeQueue: unknown };
+		};
+		wired.worktreeSweep = {
+			refresh: async (id: string, opts?: { force?: boolean }) => {
+				refreshed.push({ id, force: opts?.force });
+				return null;
+			},
+		};
+		wired.services.mergeQueue = {
+			enqueue: async () => {
+				throw new Error("merge failed after absorbing the base");
+			},
+		};
+		const d = createDispatcher(engine);
+		const project = repo.upsertProject(db, {
+			repoPath: "/r/never-exists",
+			name: "N",
+			defaultBranch: "main",
+		});
+		if (!project) throw new Error("project was not created");
+		const task = repo.createTask(db, {
+			projectId: project.id,
+			name: "fails",
+			slug: "fails",
+			branch: "fails",
+			baseBranch: "main",
+			// No such folder: commit and update both throw from git.
+			worktreePath: "/r/never-exists/.ateam/worktrees/fails",
+		});
+
+		for (const [channel, args] of [
+			[CH.gitCommit, [task.id, "msg"]],
+			[CH.gitUpdate, [task.id]],
+			[CH.gitMerge, [task.id, "squash"]],
+		] as const) {
+			refreshed.length = 0;
+			await expect(d.handle(channel, [...args])).rejects.toThrow();
+			expect(refreshed).toEqual([{ id: task.id, force: true }]);
+		}
+	});
 });
 
 // One terminal, two clients (the desktop and the phone on a box). Each serveRpc

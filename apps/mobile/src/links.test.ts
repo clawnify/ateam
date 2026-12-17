@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { NEEDS_PAIRING, PROTOCOL_VERSION, WOKEN_CONNECT_MS } from "@ateam/protocol";
 import { awayOf, type BoxLink, boxKey, NO_PROVIDER_HINT } from "./boxes";
 import type { Connection } from "./connection";
-import { type Clock, createLinks, type LinkDeps, REWAKE_MS, SETTLE_MS } from "./links";
+import {
+	type Clock,
+	createLinks,
+	type LinkDeps,
+	RESYNC_AFTER_MS,
+	REWAKE_MS,
+	SETTLE_MS,
+} from "./links";
 import type { SavedConnection } from "./storage";
 
 // Lets every promise chain started so far run to its next real wait.
@@ -45,9 +52,19 @@ function fakeClock() {
 	return { clock, advance };
 }
 
-function fakeConn(): Connection & { closed: boolean } {
+function fakeConn(): Connection & { closed: boolean; holds: string[]; kept: boolean } {
 	const c = {
 		closed: false,
+		holds: [] as string[],
+		// What release says: false when more came in while held than is kept.
+		kept: true,
+		hold() {
+			c.holds.push("hold");
+		},
+		release() {
+			c.holds.push("release");
+			return c.kept;
+		},
 		api: {},
 		rpc: { call: async () => undefined, on: () => () => {} },
 		info: { protocolVersion: PROTOCOL_VERSION, agents: [] },
@@ -60,7 +77,7 @@ function fakeConn(): Connection & { closed: boolean } {
 			c.closed = true;
 		},
 	};
-	return c as unknown as Connection & { closed: boolean };
+	return c as unknown as Connection & { closed: boolean; holds: string[]; kept: boolean };
 }
 
 const plain: SavedConnection = { host: "100.1.1.1", port: "8787" };
@@ -413,6 +430,111 @@ test("back in the foreground, a dead socket is dropped and redialled, a live one
 	expect(h.calls).toHaveLength(3);
 	// Nobody waits on it, so the redial doesn't wake it.
 	expect(h.wakes).toEqual([]);
+});
+
+// What iOS queued on a socket while it had the app suspended (every terminal's
+// output, every board change) played through on the thread that takes touches,
+// and froze the app. Held in the background, a socket hands over what it kept
+// after a quick switch, and after a longer stay is closed for a fresh connection.
+async function heldAway(ms: number, opts: { kept?: boolean; sshBox?: boolean } = {}) {
+	const h = harness();
+	const box = opts.sshBox ? sshBoxd : plain;
+	h.setBoxes([box]);
+	const one = h.links.connect(box);
+	const c = fakeConn();
+	if (opts.kept === false) c.kept = false;
+	h.calls[0]?.resolve(c);
+	await one;
+	h.links.background();
+	expect(c.holds).toEqual(["hold"]);
+	await h.fc.advance(ms);
+	h.links.foreground();
+	await settle();
+	return { h, c, box };
+}
+
+test("back from a quick switch, a held socket hands over what it kept and stays", async () => {
+	const { h, c } = await heldAway(RESYNC_AFTER_MS - 1_000);
+	expect(c.holds).toEqual(["hold", "release"]);
+	expect(c.closed).toBe(false);
+	expect(h.calls).toHaveLength(1);
+});
+
+test("back after a longer stay, a held socket is closed and its box reached again for the latest", async () => {
+	const { h, c, box } = await heldAway(RESYNC_AFTER_MS);
+	// Not replayed: closed with whatever it held.
+	expect(c.holds).toEqual(["hold"]);
+	expect(c.closed).toBe(true);
+	expect(h.log).toContain(`detach ${key(box)} kept`);
+	// Dialled again at once, without a wake, and not shown as a lost connection.
+	expect(h.calls).toHaveLength(2);
+	expect(h.wakes).toEqual([]);
+	expect(h.state()[key(box)]).toMatchObject({ state: "connecting", error: null });
+	const fresh = fakeConn();
+	h.calls[1]?.resolve(fresh);
+	await settle();
+	expect(h.state()[key(box)]).toMatchObject({ state: "live" });
+	expect(fresh.holds).toEqual([]);
+});
+
+test("a box that connecting wakes is reached again too: it was up a moment ago", async () => {
+	const { h, c } = await heldAway(RESYNC_AFTER_MS, { sshBox: true });
+	expect(c.closed).toBe(true);
+	expect(h.calls).toHaveLength(2);
+	expect(h.state()[key(sshBoxd)]).toMatchObject({ state: "connecting", asleep: false });
+});
+
+test("back quickly but with more held than is kept, the socket is closed for a fresh one too", async () => {
+	const { h, c } = await heldAway(1_000, { kept: false });
+	expect(c.holds).toEqual(["hold", "release"]);
+	expect(c.closed).toBe(true);
+	expect(h.calls).toHaveLength(2);
+});
+
+test("a socket that lands while the app is away is held from then, not from when the app left", async () => {
+	const h = harness();
+	h.setBoxes([plain]);
+	h.links.background();
+	const one = h.links.connect(plain);
+	await h.fc.advance(RESYNC_AFTER_MS);
+	const c = fakeConn();
+	h.calls[0]?.resolve(c);
+	await one;
+	expect(c.holds).toEqual(["hold"]);
+	await h.fc.advance(1_000);
+	h.links.foreground();
+	await settle();
+	expect(c.holds).toEqual(["hold", "release"]);
+	expect(c.closed).toBe(false);
+});
+
+test("a socket never held (the app stayed on a call) is probed as before, not reconnected", async () => {
+	const h = harness();
+	h.setBoxes([plain]);
+	const one = h.links.connect(plain);
+	const c = fakeConn();
+	h.calls[0]?.resolve(c);
+	await one;
+	await h.fc.advance(10 * RESYNC_AFTER_MS);
+	h.links.foreground();
+	await settle();
+	expect(c.holds).toEqual([]);
+	expect(c.closed).toBe(false);
+	expect(h.calls).toHaveLength(1);
+});
+
+test("paused in the background (the demo), a box reached after resuming is not held", async () => {
+	const h = harness();
+	h.setBoxes([plain]);
+	h.links.background();
+	h.links.pause();
+	h.links.resume();
+	await settle();
+	const c = fakeConn();
+	h.calls[0]?.resolve(c);
+	await settle();
+	expect(h.state()[key(plain)]).toMatchObject({ state: "live" });
+	expect(c.holds).toEqual([]);
 });
 
 test("Cancel during the wake ends the try at once: the card rests, the tap hears no, the box is never dialled", async () => {

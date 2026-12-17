@@ -217,12 +217,20 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // LoopForm modal (older clients and the phone still see the card in Needs You
 // until resolved on a v46+ desktop, same as proposals on the phone today).
 // Optional SessionDTO.label names shell tabs.
-// v47: pages load files beside them (show_page's `files`, ask_user's
+// v47: a client can ask for only the terminals it shows. system:hello takes
+// `ptyScoped: true`, after which the box sends that connection `ptyData` for the
+// terminals it has asked for with pty:watch (and let go of with pty:unwatch, a
+// count per terminal) and for no others; a client that never says so is sent every
+// terminal's output, as before. New methods and a flag an older end ignores: a
+// v46 box answers pty:watch "Unknown method" and sends everything anyway, which
+// the client already filters by terminal id, so pty.watch resolves the same and
+// nothing needs a gate. An older client never scopes itself.
+// v48: pages load files beside them (show_page's `files`, ask_user's
 // `pageFiles`): tasks:pageFile(taskId, pageId, path) answers a file of the page
-// as base64, or null. A new method only, so no gate: a v46 engine answers
+// as base64, or null. A new method only, so no gate: a v47 engine answers
 // "Unknown method", and it never kept files for a page anyway. A desktop older
-// than v47 draws such a page without its files (its page address was no folder).
-export const PROTOCOL_VERSION = 47;
+// than v48 draws such a page without its files (its page address was no folder).
+export const PROTOCOL_VERSION = 48;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -1928,6 +1936,12 @@ export interface AteamApi {
 		resize(terminalId: string, cols: number, rows: number): void;
 		kill(terminalId: string): void;
 		snapshot(terminalId: string): Promise<PtySnapshot>;
+		/** Ask for this terminal's output (v47), from a client whose connection is
+		 *  scoped (serverHandshake's `scopePty`): its box sends `ptyData` only for the
+		 *  terminals watched. Resolves once the box has it, so a snapshot taken after
+		 *  has every later chunk behind it; the function it resolves with lets go. A
+		 *  box before v47 sends every terminal regardless, and resolves just the same. */
+		watch(terminalId: string): Promise<() => void>;
 		listForTask(taskId: string): Promise<SessionDTO[]>;
 		/** Tabs this task had open when the app last went down, newest first. */
 		listRestorable(taskId: string): Promise<SessionDTO[]>;

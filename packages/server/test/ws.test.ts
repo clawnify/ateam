@@ -6,9 +6,10 @@ import {
 	buildAteamApi,
 	createRpcClient,
 	type NativeClientApi,
+	serverHandshake,
 	wsClientTransport,
 } from "@ateam/protocol";
-import { WebSocketServer } from "ws";
+import { type WebSocket, WebSocketServer } from "ws";
 import { createTestDb } from "../../db/test/helpers/test-db";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
@@ -92,6 +93,61 @@ describe("buildAteamApi over a real WebSocket (the phone's transport)", () => {
 		expect(updated).toContain(task.id);
 
 		client.close();
+		wss.close();
+	});
+});
+
+// A phone on a busy box was sent every terminal's output and dropped what it did
+// not show (v47). Over the socket it really uses: scoped, it is sent the terminals
+// it watches, and a desktop on the same box is still sent them all.
+describe("terminal output scoped to what a client shows, over a real WebSocket", () => {
+	it("sends a scoped phone only the terminals it watches, and an unscoped client all", async () => {
+		const db = createTestDb();
+		const engine = makeEngine(db);
+		const ee = new EventEmitter();
+		(engine as unknown as { on: unknown }).on = (event: string, cb: (p: unknown) => void) => {
+			ee.on(event, cb);
+			return () => ee.off(event, cb);
+		};
+		const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		wss.on("connection", (sock) =>
+			serveRpc(engine, createDispatcher(engine), wsServerTransport(sock)),
+		);
+		await new Promise<void>((resolve) => wss.once("listening", resolve));
+		const { port } = wss.address() as AddressInfo;
+
+		const phoneWire = wsClientTransport(`ws://127.0.0.1:${port}`);
+		const phoneRpc = createRpcClient(phoneWire.transport);
+		const phone = buildAteamApi(phoneRpc, native);
+		const deskWire = wsClientTransport(`ws://127.0.0.1:${port}`);
+		const deskRpc = createRpcClient(deskWire.transport);
+		const desk = buildAteamApi(deskRpc, native);
+		await serverHandshake(phoneRpc, undefined, undefined, true);
+		await serverHandshake(deskRpc);
+
+		const onPhone: string[] = [];
+		const onDesk: string[] = [];
+		phone.pty.onData((e) => onPhone.push(e.terminalId));
+		desk.pty.onData((e) => onDesk.push(e.terminalId));
+		const chunk = (terminalId: string, seq: number) => ({ terminalId, data: "x", seq });
+		const settle = () => new Promise((r) => setTimeout(r, 30));
+
+		const release = await phone.pty.watch("shown");
+		ee.emit("ptyData", chunk("shown", 1));
+		ee.emit("ptyData", chunk("hidden", 1));
+		await settle();
+		expect(onPhone).toEqual(["shown"]);
+		expect(onDesk).toEqual(["shown", "hidden"]);
+
+		release();
+		await settle();
+		ee.emit("ptyData", chunk("shown", 2));
+		await settle();
+		expect(onPhone).toEqual(["shown"]);
+		expect(onDesk).toEqual(["shown", "hidden", "shown"]);
+
+		phoneWire.close();
+		deskWire.close();
 		wss.close();
 	});
 });
@@ -185,5 +241,127 @@ describe("two viewers of one terminal over ws", () => {
 
 		desk.close();
 		wss.close();
+	});
+});
+
+// A phone iOS has suspended keeps its socket open and reads nothing, while every
+// terminal's output and board change went on into it, held here without limit and
+// replayed on the phone when it woke. Past a limit the client is reset instead,
+// and reconnects to the box as it is now. A stand-in socket says how far behind it
+// is: Bun swaps its own `ws` in, whose queue isn't the one Node's engine keeps.
+describe("a client that falls behind", () => {
+	const frame = {
+		t: "evt",
+		event: "ptyData",
+		payload: { terminalId: "t", seq: 1, data: "x" },
+	} as const;
+	function behind() {
+		let t = 0;
+		const socket = {
+			OPEN: 1,
+			readyState: 1,
+			bufferedAmount: 0,
+			sent: 0,
+			terminated: 0,
+			send() {
+				socket.sent++;
+			},
+			terminate() {
+				socket.terminated++;
+			},
+			on() {},
+			close() {},
+		};
+		const lines: string[] = [];
+		const transport = wsServerTransport(socket as unknown as WebSocket, {
+			behindBytes: 100,
+			behindMs: 1_000,
+			hardBehindBytes: 10_000,
+			now: () => t,
+			log: (line) => lines.push(line),
+		});
+		const at = (ms: number) => {
+			t = ms;
+		};
+		return { socket, transport, lines, at };
+	}
+
+	it("is reset once it stays too far behind for too long, and sent nothing after", () => {
+		const { socket, transport, lines, at } = behind();
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(999);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+		at(1_000);
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([
+			"[ateam] ws client 0.0 MB behind for 1s, so it reconnects to the latest: reset",
+		]);
+		const sent = socket.sent;
+		transport.send(frame);
+		expect(socket.sent).toBe(sent);
+		expect(socket.terminated).toBe(1);
+	});
+
+	it("a client that catches up starts the clock again", () => {
+		const { socket, transport, at } = behind();
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(900);
+		socket.bufferedAmount = 0;
+		transport.send(frame);
+		at(1_500);
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(2_400);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+		at(2_500);
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+	});
+
+	it("a large reply that drains in time is never cut", () => {
+		const { socket, transport, at } = behind();
+		socket.bufferedAmount = 5_000;
+		transport.send(frame);
+		at(800);
+		socket.bufferedAmount = 100;
+		transport.send(frame);
+		at(5_000);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+	});
+
+	it("one far past the hard limit is reset at once", () => {
+		const { socket, transport, lines } = behind();
+		socket.bufferedAmount = 20_000;
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([
+			"[ateam] ws client 0.0 MB behind, so it reconnects to the latest: reset",
+		]);
+	});
+
+	it("one that asked to close is reset rather than sent what was still queued for it", () => {
+		const { socket, transport, lines } = behind();
+		socket.readyState = 2;
+		socket.bufferedAmount = 500;
+		const sent = socket.sent;
+		transport.send(frame);
+		transport.send(frame);
+		expect(socket.sent).toBe(sent);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual(["[ateam] ws client closing with 0.0 MB queued past the kernel: reset"]);
+	});
+
+	it("one that closes with nothing queued is reset without a log line", () => {
+		const { socket, transport, lines } = behind();
+		socket.readyState = 2;
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([]);
 	});
 });

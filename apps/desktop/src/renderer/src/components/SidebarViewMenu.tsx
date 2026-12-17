@@ -52,7 +52,7 @@ const PRS: { value: PrKey; label: string }[] = [
 ];
 
 /** A submenu row: its name, then the current value dim on the right. */
-function Sub({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
+export function Sub({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
 	return (
 		<DropdownMenuSub>
 			<DropdownMenuSubTrigger>
@@ -68,7 +68,7 @@ function Sub({ label, value, children }: { label: string; value?: string; childr
 
 /** One multi-select filter value. Ticking keeps the menu open, so several can
  *  be set in one visit. */
-function FilterItem({
+export function FilterItem({
 	label,
 	shown,
 	onToggle,
