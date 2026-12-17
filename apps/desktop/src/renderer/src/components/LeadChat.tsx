@@ -1776,7 +1776,12 @@ export function LeadChat({
 									aria-controls={`lead-ask-panel-${t.id}`}
 									tabIndex={t.id === shownAsk?.id ? 0 : -1}
 									title={t.name}
-									onClick={() => (t.id === shownAsk?.id ? onOpenTask(t) : setAskSel(t.id))}
+									// A pointer click on the shown tab opens its task. Enter/Space
+									// (detail 0) only select: arrow keys already land on the shown tab,
+									// and the card header has the keyboard way to open it.
+									onClick={(e) =>
+										t.id === shownAsk?.id && e.detail > 0 ? onOpenTask(t) : setAskSel(t.id)
+									}
 								>
 									<AgentIcon agentId={t.agentId} size={12} />
 									<span className="lead-chip-name">{t.name}</span>
