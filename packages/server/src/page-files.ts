@@ -19,25 +19,33 @@
  * failed or interrupted show leaves the page as it was. Folders no saved page
  * names are swept (PageFiles.sweep).
  *
+ * What a page may copy from is limited to places its agent already reaches
+ * without asking: its task's folder and the temp folders (copyRoots). The
+ * engine reads with the user's full rights and the page may send what it holds
+ * to any https host, so a path anywhere else (an ssh key, a token file) would
+ * let an agent past its own CLI's read permission. Links are followed and the
+ * place they lead to is checked.
+ *
  * All of them together stay under a budget (MAX_TOTAL_FILES_BYTES, per engine):
  * past it the oldest pages lose their files, and keep their HTML and a marker
  * that says so (PageFiles.trim), which the page's frame shows.
  */
-import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import {
 	copyFile,
 	link,
 	lstat,
 	mkdir,
+	open,
 	readdir,
 	readFile,
+	realpath,
 	rm,
 	stat,
 	writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
-import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
 export const MAX_PAGE_FILE_BYTES = 10_000_000;
 export const MAX_PAGE_FILES_BYTES = 50_000_000;
@@ -54,22 +62,48 @@ const revisionDir = (root: string, pageId: string, at: number) => join(root, pag
 
 const MB = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
-const run = promisify(execFile);
-
-/** Copy a file. On macOS `cp -c` clones it on APFS and copies it anywhere else (a
- *  volume that cannot clone: exit 0, a real copy, measured); the runtime's own
- *  copyFile does not clone there. If cp is not usable, copyFile does the work and
- *  names what is wrong with the file. */
-async function copyOne(from: string, to: string): Promise<void> {
-	if (process.platform === "darwin") {
-		try {
-			await run("/bin/cp", ["-c", "--", from, to]);
-			return;
-		} catch {
-			// fall through: copyFile reports a missing or unreadable file itself
+/**
+ * Copy a file the caller found where a page may copy from (src.from, a path with
+ * no link in it, src.dev and src.ino as it was found). Checking a path and then
+ * copying from it are two steps, and a process the agent started can swap the
+ * path between them (the file, a folder above it) for a link out. So the file is
+ * pinned first: opened without following a link, and only then is the path
+ * resolved again, which must give the same path, inside `roots`, naming the file
+ * that is open. A path swapped before the open now leads somewhere else than
+ * src.from says, and one swapped after cannot change the file already open.
+ * The copy is read from that handle and written: a clone takes a path again. A
+ * file is at most MAX_PAGE_FILE_BYTES, so it is held whole, and read no further
+ * than the size it was found at.
+ *
+ * Not airtight: swapping out, back and out again inside the few calls between
+ * the open and the last check still passes, and only a walk by directory handles
+ * (openat), which Node does not offer, closes that. It takes a process built to
+ * time it against this code, and a Linux box can read the open file's own path
+ * (/proc/self/fd) if that is ever worth adding.
+ */
+export async function copyChecked(src: Source, to: string, roots: string[]): Promise<void> {
+	const changed = () => new Error(`"${src.from}" changed while it was being copied`);
+	const fh = await open(src.from, constants.O_RDONLY | constants.O_NOFOLLOW);
+	try {
+		const s = await fh.stat();
+		if (!s.isFile() || s.dev !== src.dev || s.ino !== src.ino) throw changed();
+		const real = await realpath(src.from).catch(() => null);
+		if (real !== src.from || !within(real, roots)) throw changed();
+		const named = await lstat(real).catch(() => null);
+		if (!named || named.dev !== s.dev || named.ino !== s.ino) throw changed();
+		const buf = Buffer.alloc(src.size);
+		let got = 0;
+		while (got < src.size) {
+			const { bytesRead } = await fh.read(buf, got, src.size - got, got);
+			if (!bytesRead) break;
+			got += bytesRead;
 		}
+		// Shorter than it was found: it was cut while copying, and half a file is no copy.
+		if (got < src.size) throw changed();
+		await writeFile(to, buf, { flag: "wx", mode: 0o600 });
+	} finally {
+		await fh.close();
 	}
-	await copyFile(from, to, constants.COPYFILE_FICLONE);
 }
 
 /** Bytes of the files under a folder (0 when it is not there). */
@@ -82,6 +116,22 @@ async function folderBytes(dir: string): Promise<number> {
 	}
 	return total;
 }
+
+/** Where a page may copy from for a task whose folder is `worktree`. */
+export const copyRoots = (worktree: string): string[] => [worktree, tmpdir(), "/tmp", "/var/tmp"];
+
+/** The roots as the filesystem names them (links resolved), the ones that exist. */
+async function realRoots(roots: string[]): Promise<string[]> {
+	const out: string[] = [];
+	for (const root of roots) {
+		const real = await realpath(root).catch(() => null);
+		if (real) out.push(real);
+	}
+	return out;
+}
+
+const within = (path: string, roots: string[]) =>
+	roots.some((root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep));
 
 /** A path as the page names it ("rows.json", "pages/p025.webp"), checked
  *  before it touches a filesystem path: no absolute paths, no `..`. */
@@ -101,26 +151,41 @@ export function servedPathError(path: string): string | null {
 /** Page ids are ours (randomUUID), but the desktop sends them back: never a path. */
 const safeId = (id: string) => /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
-type Source = { from: string; size: number; kept?: boolean };
+/** `dev` and `ino` are the file a copy from outside was checked as (copyChecked);
+ *  a kept file is already in the store and has neither. */
+export type Source = { from: string; size: number; kept?: boolean; dev?: number; ino?: number };
 
 /** Every file under a folder, by its path inside it; dot files and folders,
  *  names no page could load, and links to folders left out. Stops past the
  *  page's file cap. */
-async function walk(dir: string, prefix: string, out: Map<string, Source>): Promise<string | null> {
+async function walk(
+	dir: string,
+	prefix: string,
+	out: Map<string, Source>,
+	/** Where a link may lead (real paths); not given for a folder of our own. */
+	roots?: string[],
+): Promise<string | null> {
 	const entries = await readdir(dir, { withFileTypes: true });
 	for (const e of entries) {
 		if (servedPathError(e.name)) continue;
 		const from = join(dir, e.name);
 		const path = prefix ? `${prefix}/${e.name}` : e.name;
 		if (e.isDirectory()) {
-			const err = await walk(from, path, out);
+			const err = await walk(from, path, out, roots);
 			if (err) return err;
 			continue;
 		}
 		if (!e.isFile() && !e.isSymbolicLink()) continue;
-		const s = await stat(from).catch(() => null);
+		let at = from;
+		if (e.isSymbolicLink() && roots) {
+			const target = await realpath(from).catch(() => null);
+			if (!target || !within(target, roots))
+				return `"${path}" is a link that leaves the folders a page may copy from`;
+			at = target;
+		}
+		const s = await (e.isSymbolicLink() ? stat(at) : lstat(at)).catch(() => null);
 		if (!s?.isFile()) continue;
-		out.set(path, { from, size: s.size });
+		out.set(path, { from: at, size: s.size, dev: s.dev, ino: s.ino });
 		if (out.size > MAX_PAGE_FILES) return `more than ${MAX_PAGE_FILES} files`;
 	}
 	return null;
@@ -201,6 +266,8 @@ export class PageFiles {
 		previousAt: number | undefined,
 		changes: unknown,
 		at: number,
+		/** Where `from` may be (copyRoots of the task). */
+		roots: string[],
 	): Promise<StageResult> {
 		const fail = (reason: string) => ({ ok: false as const, reason: `files: ${reason}` });
 		if (changes !== undefined && changes !== null && !Array.isArray(changes))
@@ -214,6 +281,7 @@ export class PageFiles {
 				"this page's files were removed to free disk space, so a revision would leave most of them missing; show the page again as a new one (no pageId) with all its files",
 			);
 
+		const realFrom = await realRoots(roots);
 		const files =
 			previousAt === undefined
 				? new Map<string, Source>()
@@ -238,12 +306,20 @@ export class PageFiles {
 			if (!isAbsolute(from)) return fail(`"${from}" is not an absolute path`);
 			const s = await stat(from).catch(() => null);
 			if (!s) return fail(`"${from}" does not exist`);
-			if (s.isFile()) {
+			// Copied from where it really is, checked now: a link is followed here, once.
+			const where = await realpath(from).catch(() => null);
+			if (!where || !within(where, realFrom))
+				return fail(
+					`"${from}" is outside this task's folder and the temp folders, the only places a page copies from; copy it into one of them first`,
+				);
+			const ws = await stat(where).catch(() => null);
+			if (!ws) return fail(`"${from}" does not exist`);
+			if (ws.isFile()) {
 				if (whole) return fail(`"." takes a folder, and "${from}" is a file`);
-				files.set(path, { from, size: s.size });
-			} else if (s.isDirectory()) {
+				files.set(path, { from: where, size: ws.size, dev: ws.dev, ino: ws.ino });
+			} else if (ws.isDirectory()) {
 				const found = new Map<string, Source>();
-				const err = await walk(from, "", found).catch((e: Error) => e.message);
+				const err = await walk(where, "", found, realFrom).catch((e: Error) => e.message);
 				if (err) return fail(`"${from}": ${err}`);
 				if (!found.size) return fail(`the folder "${from}" has no files to serve`);
 				for (const [rel, src] of found) files.set(whole ? rel : `${path}/${rel}`, src);
@@ -300,7 +376,9 @@ export class PageFiles {
 				await mkdir(dirname(to), { recursive: true });
 				// A kept file is never written again, so the link is safe to share.
 				if (src.kept) await link(src.from, to).catch(() => copyFile(src.from, to));
-				else await copyOne(src.from, to);
+				else if (src.dev !== undefined && src.ino !== undefined)
+					await copyChecked(src, to, realFrom);
+				else await copyFile(src.from, to);
 			}
 		} catch (e) {
 			await rm(dir, { recursive: true, force: true });

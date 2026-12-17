@@ -17,7 +17,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, type QuestionChoice, repo, type TaskQuestion } from "@ateam/db";
-import type { PageFiles } from "./page-files";
+import { copyRoots, type PageFiles } from "./page-files";
 import { filesNote, savePage, titleFrom, trimPageFiles, validatePage } from "./pages";
 import type { OutsideSender, SendResult } from "./peer-messages";
 
@@ -161,7 +161,9 @@ export async function applyAskUser(
 
 	const ask = async (): Promise<{ ok: boolean; reason: string }> => {
 		const staged =
-			page && pageFiles ? await pageFiles.stage(pageId, undefined, req.pageFiles, now) : null;
+			page && pageFiles
+				? await pageFiles.stage(pageId, undefined, req.pageFiles, now, copyRoots(task.worktreePath))
+				: null;
 		if (staged && !staged.ok)
 			return { ok: false, reason: staged.reason.replace(/^files:/, "pageFiles:") };
 		let queued: boolean;
