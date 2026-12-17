@@ -1776,7 +1776,13 @@ export function LeadChat({
 									aria-controls={`lead-ask-panel-${t.id}`}
 									tabIndex={t.id === shownAsk?.id ? 0 : -1}
 									title={t.name}
-									onClick={() => setAskSel(t.id)}
+									// A single pointer click on the shown tab opens its task. Enter/Space
+									// (detail 0) only select: arrow keys already land on the shown tab,
+									// and a double-click that just switched tabs (detail 2) must not
+									// open it. The card header has the keyboard way to open it.
+									onClick={(e) =>
+										t.id === shownAsk?.id && e.detail === 1 ? onOpenTask(t) : setAskSel(t.id)
+									}
 								>
 									<AgentIcon agentId={t.agentId} size={12} />
 									<span className="lead-chip-name">{t.name}</span>
@@ -1793,7 +1799,8 @@ export function LeadChat({
 								id={`lead-ask-panel-${t.id}`}
 								role="tabpanel"
 								aria-labelledby={`lead-ask-tab-${t.id}`}
-								hidden={t.id !== shownAsk?.id}
+								data-shown={t.id === shownAsk?.id}
+								inert={t.id !== shownAsk?.id}
 							>
 								<QuestionCard
 									key={t.question?.id}
