@@ -80,6 +80,7 @@ const ROUTES: Record<RpcChannel, Route> = {
 	[CH.tasksDismissTerminalProposal]: "entity", // {taskId}
 	[CH.tasksPages]: "entity", // taskId — saved artifact metadata
 	[CH.tasksPage]: "entity", // taskId — main serves the page from the engine that owns the task
+	[CH.tasksPageFile]: "entity", // taskId — and the files beside it, from where the agent left them
 	[CH.tasksChangeSteps]: "entity", // taskId — written where the task's worktree and transcripts are
 	[CH.projectsRemove]: "entity",
 	[CH.projectsRemoteUrl]: "entity", // projectId — a box's project has a box's remote

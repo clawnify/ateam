@@ -17,7 +17,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, type QuestionChoice, repo, type TaskQuestion } from "@ateam/db";
-import { savePage, titleFrom, validatePage } from "./pages";
+import type { PageFiles } from "./page-files";
+import { filesNote, savePage, titleFrom, trimPageFiles, validatePage } from "./pages";
 import type { OutsideSender, SendResult } from "./peer-messages";
 
 /** Room for a mermaid diagram (rendered by every client) beside the question. */
@@ -44,6 +45,8 @@ export interface AskRequest {
 	select?: unknown;
 	/** HTML laying the decision out (pages.ts); its buttons can answer. */
 	page?: unknown;
+	/** Files the page loads by relative URL, as show_page's `files` (page-files.ts). */
+	pageFiles?: unknown;
 }
 
 export type AskVerdict =
@@ -129,12 +132,14 @@ export function validateAsk(req: Omit<AskRequest, "taskId">): AskVerdict {
 }
 
 /** File the question on its task and put the card in Needs You. */
-export function applyAskUser(
+export async function applyAskUser(
 	db: AteamDb,
 	req: AskRequest,
 	notify: (taskId: string) => void,
 	now = Date.now(),
-): { ok: boolean; reason: string } {
+	/** Where the page's files go; without it, a page can have none. */
+	pageFiles?: PageFiles,
+): Promise<{ ok: boolean; reason: string }> {
 	const task = repo.getTask(db, req.taskId);
 	if (!task) return { ok: false, reason: `no task ${req.taskId}` };
 	const verdict = validateAsk(req);
@@ -142,33 +147,58 @@ export function applyAskUser(
 	const page =
 		req.page == null ? null : validatePage({ html: req.page }, titleFrom(verdict.question.text));
 	if (page && !page.ok) return page;
+	if (req.pageFiles != null && !page)
+		return { ok: false, reason: "pageFiles: they are files the page loads, so give the page too" };
+	if (req.pageFiles != null && !pageFiles)
+		return { ok: false, reason: "pageFiles: this engine cannot serve files beside a page" };
 	const caller = req.callerTerminalId
 		? repo.getSessionByTerminal(db, req.callerTerminalId)
 		: undefined;
 	if (req.conversationId && caller?.agentSessionId !== req.conversationId)
 		return { ok: false, reason: "Select the asking conversation in this tab and retry." };
 	const questionId = randomUUID();
-	const queued = db.transaction((tx) => {
-		const pageId = page ? savePage(tx, task.id, page.title, page.html, now, true).id : undefined;
-		return repo.enqueueTaskQuestion(tx, task.id, {
-			id: questionId,
-			askedAt: now,
-			...(req.callerTerminalId
-				? { askingTerminalId: caller?.peerRouteId ?? req.callerTerminalId }
-				: {}),
-			...verdict.question,
-			...(pageId ? { pageId } : {}),
-		});
-	});
-	notify(task.id);
-	return {
-		ok: true,
-		reason:
-			(queued
-				? "Queued. The user sees it after this task's earlier questions."
-				: "Asked. The user sees it on the board, in the Lead chat and on their phone.") +
-			` Question ID: ${questionId}. End your turn now. The board answer will come from the user or the Lead and include this ID. Messages from other tasks can arrive first. Keep this decision pending when they do.`,
+	const pageId = randomUUID();
+
+	const ask = async (): Promise<{ ok: boolean; reason: string }> => {
+		const staged =
+			page && pageFiles ? await pageFiles.stage(pageId, undefined, req.pageFiles, now) : null;
+		if (staged && !staged.ok)
+			return { ok: false, reason: staged.reason.replace(/^files:/, "pageFiles:") };
+		let queued: boolean;
+		try {
+			queued = db.transaction((tx) => {
+				if (page) savePage(tx, task.id, page.title, page.html, now, true, pageId);
+				return repo.enqueueTaskQuestion(tx, task.id, {
+					id: questionId,
+					askedAt: now,
+					...(req.callerTerminalId
+						? { askingTerminalId: caller?.peerRouteId ?? req.callerTerminalId }
+						: {}),
+					...verdict.question,
+					...(page ? { pageId } : {}),
+				});
+			});
+		} catch (e) {
+			await staged?.staged.abort();
+			throw e;
+		}
+		await staged?.staged.commit();
+		notify(task.id);
+		const count = staged?.staged.count ?? 0;
+		return {
+			ok: true,
+			reason:
+				(queued
+					? "Queued. The user sees it after this task's earlier questions."
+					: "Asked. The user sees it on the board, in the Lead chat and on their phone.") +
+				(count ? ` Its page serves ${filesNote(count, staged?.staged.bytes ?? 0)}.` : "") +
+				` Question ID: ${questionId}. End your turn now. The board answer will come from the user or the Lead and include this ID. Messages from other tasks can arrive first. Keep this decision pending when they do.`,
+		};
 	};
+	// The lock keeps a sweep off files not yet saved with their page.
+	const result = await (pageFiles ? pageFiles.exclusive(pageId, ask) : ask());
+	if (pageFiles && result.ok && req.pageFiles != null) trimPageFiles(db, pageFiles);
+	return result;
 }
 
 /**

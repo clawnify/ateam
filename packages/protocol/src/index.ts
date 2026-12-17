@@ -225,7 +225,12 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // v46 box answers pty:watch "Unknown method" and sends everything anyway, which
 // the client already filters by terminal id, so pty.watch resolves the same and
 // nothing needs a gate. An older client never scopes itself.
-export const PROTOCOL_VERSION = 47;
+// v48: pages load files beside them (show_page's `files`, ask_user's
+// `pageFiles`): tasks:pageFile(taskId, pageId, path) answers a file of the page
+// as base64, or null. A new method only, so no gate: an engine before v48 answers
+// "Unknown method", and it never kept files for a page anyway. A desktop older
+// than v48 draws such a page without its files (its page address was no folder).
+export const PROTOCOL_VERSION = 48;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -387,6 +392,9 @@ export interface TaskPageDTO {
 /** tasks:page: a saved page by id, or the latest page when the id is omitted. */
 export interface TaskPageContentDTO extends TaskPageDTO {
 	html: string;
+	/** The files the page loaded were removed to free disk space (the engine keeps
+	 *  every page's files within a budget, oldest first). Absent from older engines. */
+	filesRemoved?: boolean;
 }
 
 /** One option of a question, as a card (select one) or a checklist row (many). */

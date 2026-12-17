@@ -75,7 +75,8 @@ import {
 	writeWhenShellReady,
 } from "./sessions";
 import { PermissionBridge } from "./permissions";
-import { applyShowPage } from "./pages";
+import { PageFiles } from "./page-files";
+import { applyShowPage, sweepPageFiles, trimPageFiles } from "./pages";
 import {
 	applyPropose,
 	applyProposeTerminal,
@@ -388,6 +389,11 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	const peerSecret = await ensurePeerSecret(dataDir);
 	const hooksDir = join(dataDir, "hooks");
 	repo.updateSettings(db, { hookPort });
+	// What pages load beside them; a sweep drops what a deleted task left, and a
+	// trim keeps them within their budget.
+	const pageFiles = new PageFiles(join(dataDir, "page-files"));
+	sweepPageFiles(db, pageFiles);
+	trimPageFiles(db, pageFiles);
 
 	const mergeQueue = new MergeQueue({ db, onTaskUpdated: sendTaskUpdated });
 	const followUps = new FollowUps();
@@ -509,12 +515,24 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
 			if (!session)
 				return { ok: false, reason: "only an agent working in a task can ask the user" };
-			return applyAskUser(db, { taskId: session.taskId, ...req }, sendTaskUpdated);
+			return applyAskUser(
+				db,
+				{ taskId: session.taskId, ...req },
+				sendTaskUpdated,
+				Date.now(),
+				pageFiles,
+			);
 		},
 		showPage: async (req) => {
 			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
 			if (!session) return { ok: false, reason: "only an agent working in a task can show a page" };
-			return applyShowPage(db, { taskId: session.taskId, ...req }, sendTaskUpdated);
+			return applyShowPage(
+				db,
+				{ taskId: session.taskId, ...req },
+				sendTaskUpdated,
+				Date.now(),
+				pageFiles,
+			);
 		},
 		propose: async (req) => {
 			const session = repo.getSessionByTerminal(db, req.callerTerminalId);
@@ -552,6 +570,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		pty,
 		hooks,
 		userDataDir: dataDir,
+		pageFiles,
 		hooksDir,
 		notifyScriptPath,
 		hookPort,

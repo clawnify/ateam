@@ -348,8 +348,9 @@ answered from Ateam (Allow, Always allow, Deny) as well as in the terminal
 set still applies),
 and so are its own questions (AskUserQuestion, one card per question),
 agent pages (HTML an agent makes for you with `show_page`, such as a dashboard
-or a comparison, drawn in a sandboxed frame; a question can carry one whose
-buttons answer it), tasks and loops an agent proposes with `propose_task` and
+or a comparison, drawn in a sandboxed frame, with images and data it attaches
+from disk rather than retyping them, up to 50 MB a page and 500 MB in all; a question can carry
+one whose buttons answer it), tasks and loops an agent proposes with `propose_task` and
 `propose_loop` (the New task or New loop dialog opens filled in when you are in
 that task, and its card waits in Needs You until you create or dismiss them;
 the agent is not woken for your decision, but learns it when its next turn

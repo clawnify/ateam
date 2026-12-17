@@ -356,10 +356,12 @@ describe("answers follow the asking conversation", () => {
 		messenger.wait("pane", "first").cancel();
 		messenger.wait("pane", "second").cancel();
 		expect(
-			applyAskUser(
-				db,
-				{ taskId: task.id, callerTerminalId: "pane", conversationId: "second", text: "Proceed?" },
-				() => {},
+			(
+				await applyAskUser(
+					db,
+					{ taskId: task.id, callerTerminalId: "pane", conversationId: "second", text: "Proceed?" },
+					() => {},
+				)
 			).ok,
 		).toBe(true);
 		const questionId = repo.getTask(db, task.id)!.question!.id;
@@ -382,7 +384,7 @@ describe("answers follow the asking conversation", () => {
 		const task = addTask("tabs", "antigravity");
 		const a = addSession(task, "antigravity", "tab-a");
 		repo.updateSession(db, a.id, { agentSessionId: "conversation-a" });
-		applyAskUser(
+		await applyAskUser(
 			db,
 			{ taskId: task.id, callerTerminalId: a.terminalId, text: "Proceed?" },
 			() => {},
@@ -1360,7 +1362,7 @@ describe("The user's own words to a Claude conversation", () => {
 		expect(sent.ok).toBe(true);
 		expect(repo.listPendingPeerMessages(db, task.id)).toHaveLength(1);
 
-		const receipt = applyAskUser(db, {
+		const receipt = await applyAskUser(db, {
 			taskId: task.id, callerTerminalId: "release-tab", text: "Publish the release?",
 		}, () => {});
 		const question = repo.getTask(db, task.id)!.question!;

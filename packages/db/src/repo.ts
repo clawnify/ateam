@@ -404,6 +404,18 @@ export const repo = {
 		return html === undefined ? null : { ...legacy, html };
 	},
 
+	/** A saved artifact's task and current revision, without its HTML: what
+	 *  serving one of its files needs, once per file. */
+	getSavedPageMeta(db: AteamDb, pageId: string): { taskId: string; page: TaskPage } | null {
+		return (
+			db
+				.select({ taskId: savedTaskPages.taskId, page: savedTaskPages.page })
+				.from(savedTaskPages)
+				.where(eq(savedTaskPages.id, pageId))
+				.get() ?? null
+		);
+	},
+
 	/** The task's change steps, the last ones written; undefined before the first. */
 	getChangeSteps(db: AteamDb, taskId: string): TaskChangeSteps | undefined {
 		return db.select().from(taskChangeSteps).where(eq(taskChangeSteps.taskId, taskId)).get();

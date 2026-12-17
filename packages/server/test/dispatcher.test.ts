@@ -20,6 +20,8 @@ import { createTestDb } from "../../db/test/helpers/test-db";
 import { makeTempRepoPair } from "../../git-core/test/helpers/temp-repo";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
+import { PageFiles } from "../src/page-files";
+import { applyShowPage } from "../src/pages";
 import { taskSessionAgents } from "../src/services";
 import { ResumeInFlightError, spawnAgentInTask } from "../src/sessions";
 import { WorktreeGuard } from "../src/worktree-guard";
@@ -51,6 +53,8 @@ function makeEngine(db: AteamDb, agentPresence: BinaryPresence = "present") {
 			mergeQueue: {},
 			loopRunner: { describe: () => [] },
 			userDataDir: "/tmp",
+			// A folder of its own: deleting a task sweeps it.
+			pageFiles: new PageFiles(join(tmpdir(), "ateam-dispatcher-test-page-files")),
 			hooksDir: "/tmp/hooks",
 			notifyScriptPath: "/tmp/notify.sh",
 			peerSecret: "test-secret",
@@ -132,6 +136,102 @@ describe("createDispatcher", () => {
 			html: "second",
 		});
 		expect(await dispatcher.handle(CH.tasksPage, [task.id, "missing"])).toBeNull();
+	});
+
+	it("serves a page's files as main asks for them, and only through the page's task", async () => {
+		const db = createTestDb();
+		const dir = await mkdtemp(join(tmpdir(), "ateam-dispatch-page-files-"));
+		try {
+			const { engine } = makeEngine(db);
+			const pageFiles = new PageFiles(join(dir, "page-files"));
+			engine.services.pageFiles = pageFiles;
+			const dispatcher = createDispatcher(engine);
+			const project = repo.upsertProject(db, { repoPath: "/tmp/pages", name: "pages" });
+			if (!project) throw new Error("seed");
+			const seed = (name: string) =>
+				repo.createTask(db, {
+					projectId: project.id,
+					name,
+					slug: name,
+					branch: name,
+					baseBranch: "main",
+					worktreePath: `/tmp/pages/${name}`,
+				});
+			const task = seed("pages");
+			const other = seed("other");
+			await writeFile(join(dir, "rows.json"), '{"n":3}');
+			const res = await applyShowPage(
+				db,
+				{
+					taskId: task.id,
+					html: "x",
+					files: [{ path: "rows.json", from: join(dir, "rows.json") }],
+				},
+				() => {},
+				Date.now(),
+				pageFiles,
+			);
+			expect(res.ok).toBe(true);
+			const pageId = repo.getTask(db, task.id)?.page?.id as string;
+			const got = await dispatcher.handle(CH.tasksPageFile, [task.id, pageId, "rows.json"]);
+			expect(Buffer.from(got as string, "base64").toString()).toBe('{"n":3}');
+			expect(await dispatcher.handle(CH.tasksPageFile, [other.id, pageId, "rows.json"])).toBeNull();
+			expect(await dispatcher.handle(CH.tasksPageFile, [task.id, pageId, "../x"])).toBeNull();
+
+			// Deleting the project (and with it the task) frees its files.
+			await dispatcher.handle(CH.projectsRemove, [project.id]);
+			await Bun.sleep(50);
+			expect(existsSync(join(dir, "page-files", pageId))).toBe(false);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("tells main when a page's files were removed to keep the pages within their budget", async () => {
+		const db = createTestDb();
+		const dir = await mkdtemp(join(tmpdir(), "ateam-dispatch-page-budget-"));
+		try {
+			const { engine } = makeEngine(db);
+			const pageFiles = new PageFiles(join(dir, "page-files"), 15); // one 10-byte page fits
+			engine.services.pageFiles = pageFiles;
+			const dispatcher = createDispatcher(engine);
+			const project = repo.upsertProject(db, { repoPath: "/tmp/budget", name: "budget" });
+			if (!project) throw new Error("seed");
+			const task = repo.createTask(db, {
+				projectId: project.id,
+				name: "budget",
+				slug: "budget",
+				branch: "budget",
+				baseBranch: "main",
+				worktreePath: "/tmp/budget/budget",
+			});
+			await writeFile(join(dir, "rows.json"), "0123456789");
+			const ids: string[] = [];
+			for (const at of [100, 200]) {
+				const res = await applyShowPage(
+					db,
+					{
+						taskId: task.id,
+						html: `p${at}`,
+						files: [{ path: "rows.json", from: join(dir, "rows.json") }],
+					},
+					() => {},
+					at,
+					pageFiles,
+				);
+				expect(res.ok).toBe(true);
+				ids.push(repo.getTask(db, task.id)?.page?.id as string);
+			}
+			await pageFiles.trim((id) => repo.getSavedPageMeta(db, id)?.page.at);
+			const [old, current] = await Promise.all(
+				ids.map((id) => dispatcher.handle(CH.tasksPage, [task.id, id])),
+			);
+			expect(old).toMatchObject({ html: "p100", filesRemoved: true });
+			expect(current).toMatchObject({ html: "p200" });
+			expect((current as { filesRemoved?: boolean }).filesRemoved).toBeUndefined();
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	// Mission Control listens for taskUpdated rather than polling every task's
