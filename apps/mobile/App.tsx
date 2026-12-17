@@ -2485,18 +2485,29 @@ export default function App() {
 
 	// Back to the iOS foreground, the #1 case (app-switching): each box's socket is
 	// probed and every box that isn't up tried again (src/links.ts foreground).
-	// Going to the background keeps each box's share of the board for next launch.
+	// Going to the background keeps each box's share of the board for next launch,
+	// and holds what the boxes send meanwhile: back after a while, the app reads them
+	// afresh rather than replaying it. Not during a call with the Lead, which goes on
+	// in the background and needs its box's answers there: from when it ends.
 	useEffect(() => {
 		const sub = AppState.addEventListener("change", (s) => {
 			if (demo.current) return;
 			connLog.add(null, `app ${s}`);
 			if (s === "background") {
 				for (const key of link.liveKeys()) keepBoard(key, boardRef.current);
+				if (leadCall.state === "off") link.background();
 				return;
 			}
 			if (s === "active") link.foreground();
 		});
-		return () => sub.remove();
+		const offCall = leadCall.subscribe(() => {
+			if (demo.current || leadCall.state !== "off") return;
+			if (AppState.currentState === "background") link.background();
+		});
+		return () => {
+			sub.remove();
+			offCall();
+		};
 	}, [link, keepBoard]);
 
 	// A popup React Native closed but left on screen takes every touch while the

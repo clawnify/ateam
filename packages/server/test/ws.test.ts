@@ -9,7 +9,7 @@ import {
 	serverHandshake,
 	wsClientTransport,
 } from "@ateam/protocol";
-import { WebSocketServer } from "ws";
+import { type WebSocket, WebSocketServer } from "ws";
 import { createTestDb } from "../../db/test/helpers/test-db";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
@@ -241,5 +241,127 @@ describe("two viewers of one terminal over ws", () => {
 
 		desk.close();
 		wss.close();
+	});
+});
+
+// A phone iOS has suspended keeps its socket open and reads nothing, while every
+// terminal's output and board change went on into it, held here without limit and
+// replayed on the phone when it woke. Past a limit the client is reset instead,
+// and reconnects to the box as it is now. A stand-in socket says how far behind it
+// is: Bun swaps its own `ws` in, whose queue isn't the one Node's engine keeps.
+describe("a client that falls behind", () => {
+	const frame = {
+		t: "evt",
+		event: "ptyData",
+		payload: { terminalId: "t", seq: 1, data: "x" },
+	} as const;
+	function behind() {
+		let t = 0;
+		const socket = {
+			OPEN: 1,
+			readyState: 1,
+			bufferedAmount: 0,
+			sent: 0,
+			terminated: 0,
+			send() {
+				socket.sent++;
+			},
+			terminate() {
+				socket.terminated++;
+			},
+			on() {},
+			close() {},
+		};
+		const lines: string[] = [];
+		const transport = wsServerTransport(socket as unknown as WebSocket, {
+			behindBytes: 100,
+			behindMs: 1_000,
+			hardBehindBytes: 10_000,
+			now: () => t,
+			log: (line) => lines.push(line),
+		});
+		const at = (ms: number) => {
+			t = ms;
+		};
+		return { socket, transport, lines, at };
+	}
+
+	it("is reset once it stays too far behind for too long, and sent nothing after", () => {
+		const { socket, transport, lines, at } = behind();
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(999);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+		at(1_000);
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([
+			"[ateam] ws client 0.0 MB behind for 1s, so it reconnects to the latest: reset",
+		]);
+		const sent = socket.sent;
+		transport.send(frame);
+		expect(socket.sent).toBe(sent);
+		expect(socket.terminated).toBe(1);
+	});
+
+	it("a client that catches up starts the clock again", () => {
+		const { socket, transport, at } = behind();
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(900);
+		socket.bufferedAmount = 0;
+		transport.send(frame);
+		at(1_500);
+		socket.bufferedAmount = 500;
+		transport.send(frame);
+		at(2_400);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+		at(2_500);
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+	});
+
+	it("a large reply that drains in time is never cut", () => {
+		const { socket, transport, at } = behind();
+		socket.bufferedAmount = 5_000;
+		transport.send(frame);
+		at(800);
+		socket.bufferedAmount = 100;
+		transport.send(frame);
+		at(5_000);
+		transport.send(frame);
+		expect(socket.terminated).toBe(0);
+	});
+
+	it("one far past the hard limit is reset at once", () => {
+		const { socket, transport, lines } = behind();
+		socket.bufferedAmount = 20_000;
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([
+			"[ateam] ws client 0.0 MB behind, so it reconnects to the latest: reset",
+		]);
+	});
+
+	it("one that asked to close is reset rather than sent what was still queued for it", () => {
+		const { socket, transport, lines } = behind();
+		socket.readyState = 2;
+		socket.bufferedAmount = 500;
+		const sent = socket.sent;
+		transport.send(frame);
+		transport.send(frame);
+		expect(socket.sent).toBe(sent);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual(["[ateam] ws client closing with 0.0 MB queued past the kernel: reset"]);
+	});
+
+	it("one that closes with nothing queued is reset without a log line", () => {
+		const { socket, transport, lines } = behind();
+		socket.readyState = 2;
+		transport.send(frame);
+		expect(socket.terminated).toBe(1);
+		expect(lines).toEqual([]);
 	});
 });

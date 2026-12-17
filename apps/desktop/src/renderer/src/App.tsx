@@ -1796,6 +1796,7 @@ export function App() {
 		if (!key) return;
 		if (!allProjects && t.projectId !== activeProjectId) setSwitchedTo(t.projectId);
 		setActiveProjectId(t.projectId);
+		if (selectedTask?.id === t.id) void window.ateam.git.status(t.id).catch(() => {});
 		changeView({ taskId: t.id, mode: "full", view }, key);
 		markRead(t.id);
 		wakeIfOffline(t);
@@ -4599,13 +4600,54 @@ export function TaskPanel({
 		};
 	}, [task.id, refreshSessions]);
 
-	const refreshDiff = useCallback(() => {
-		void window.ateam.git.diff(task.id).then(setDiff);
-		void window.ateam.git.status(task.id);
+	const diffSeqRef = useRef(0);
+	const fetchDiff = useCallback(() => {
+		const seq = ++diffSeqRef.current;
+		void window.ateam.git.diff(task.id).then(
+			(d) => {
+				if (diffSeqRef.current === seq) setDiff(d);
+			},
+			() => {},
+		);
 	}, [task.id]);
 
+	const refreshDiff = useCallback(() => {
+		fetchDiff();
+		void window.ateam.git.status(task.id).catch(() => {});
+	}, [task.id, fetchDiff]);
+
 	useEffect(() => {
+		setDiff(null);
 		refreshDiff();
+	}, [refreshDiff]);
+
+	// Keep the focused panel's diff fresh while staying on the task: re-fetch
+	// when the agent finishes a turn, when the server writes a newer gitStatus
+	// snapshot (Stop, background sweep, external merge, another window's git
+	// action), or when the app window regains focus.
+	const prevDiffSignalRef = useRef<{
+		taskId: string;
+		busy: boolean;
+		gitUpdatedAt: number | undefined;
+	}>({
+		taskId: task.id,
+		busy: task.agentStatus === "running",
+		gitUpdatedAt: task.gitStatus?.updatedAt,
+	});
+	useEffect(() => {
+		const prev = prevDiffSignalRef.current;
+		const busy = task.agentStatus === "running";
+		const gitUpdatedAt = task.gitStatus?.updatedAt;
+		prevDiffSignalRef.current = { taskId: task.id, busy, gitUpdatedAt };
+		if (prev.taskId !== task.id) return;
+		if ((prev.busy && !busy) || (gitUpdatedAt !== undefined && gitUpdatedAt !== prev.gitUpdatedAt)) {
+			fetchDiff();
+		}
+	}, [task.id, task.agentStatus, task.gitStatus?.updatedAt, fetchDiff]);
+
+	useEffect(() => {
+		window.addEventListener("focus", refreshDiff);
+		return () => window.removeEventListener("focus", refreshDiff);
 	}, [refreshDiff]);
 
 	const launch = useCallback(
@@ -5236,7 +5278,12 @@ export function TaskPanel({
 				<IconButton
 					icon={ArrowUp}
 					label="Push branch to origin"
-					onClick={() => run(() => window.ateam.git.push(task.id))}
+					onClick={() =>
+						run(async () => {
+							await window.ateam.git.push(task.id);
+							refreshDiff();
+						})
+					}
 				/>
 				<IconButton
 					icon={ArrowDownToLine}
@@ -5885,31 +5932,72 @@ export function MissionControl({
 			() => {},
 		);
 	}, []);
-	// When to count a tile's changes: the first time it is on screen, and on
-	// screen again once its agent finishes a turn (leaves "running"), which is
-	// when that turn's edits are all in. Counting at a turn's start, or on every
-	// event, would run git for nothing. Turns are read from `tasks`, the app's
-	// live list; a tile's own copy is only as fresh as the last session fetch.
+	// Deduplicate back-to-back pointerDown + focus on a single tile click.
+	const tileTouchRef = useRef(new Map<string, number>());
+	const refreshTile = useCallback(
+		(taskId: string, opts?: { force?: boolean }) => {
+			const now = Date.now();
+			if (!opts?.force && now - (tileTouchRef.current.get(taskId) ?? 0) < 1000) return;
+			tileTouchRef.current.set(taskId, now);
+			fetchDiff(taskId);
+			void window.ateam.git.status(taskId).catch(() => {});
+		},
+		[fetchDiff],
+	);
+	const touchTile = useCallback(
+		(taskId: string) => {
+			onHighlight(taskId);
+			refreshTile(taskId);
+		},
+		[onHighlight, refreshTile],
+	);
+	// When to count a tile's changes: the first time it is on screen, when its
+	// agent finishes a turn (leaves "running"), or when the server writes a
+	// newer gitStatus snapshot (Stop, background sweep, git action). Turns and
+	// gitStatus are read from `tasks`, the app's live list.
 	const busyRef = useRef(new Map<string, boolean>());
+	const gitUpdatedAtRef = useRef(new Map<string, number | undefined>());
 	const countedRef = useRef(new Set<string>());
+	const statusSeededRef = useRef(new Set<string>());
 	useEffect(() => {
 		for (const task of tasks) {
 			const busy = task.agentStatus === "running";
 			if (busyRef.current.get(task.id) && !busy) countedRef.current.delete(task.id);
 			busyRef.current.set(task.id, busy);
+			const updatedAt = task.gitStatus?.updatedAt;
+			if (
+				gitUpdatedAtRef.current.has(task.id) &&
+				updatedAt !== undefined &&
+				updatedAt !== gitUpdatedAtRef.current.get(task.id)
+			) {
+				countedRef.current.delete(task.id);
+			}
+			gitUpdatedAtRef.current.set(task.id, updatedAt);
 		}
 		for (const id of onScreen ? onScreen.split(" ") : []) {
 			if (countedRef.current.has(id)) continue;
 			countedRef.current.add(id);
 			fetchDiff(id);
+			if (!statusSeededRef.current.has(id)) {
+				statusSeededRef.current.add(id);
+				void window.ateam.git.status(id).catch(() => {});
+			}
 		}
 	}, [tasks, onScreen, fetchDiff]);
+	useEffect(() => {
+		const onWindowFocus = () => {
+			if (!highlightId) return;
+			if (onScreen && onScreen.split(" ").includes(highlightId)) refreshTile(highlightId);
+		};
+		window.addEventListener("focus", onWindowFocus);
+		return () => window.removeEventListener("focus", onWindowFocus);
+	}, [highlightId, onScreen, refreshTile]);
 	const toggleChanges = (taskId: string) => {
 		if (taskId in changesOf) {
 			setChangesOf((m) => Object.fromEntries(Object.entries(m).filter(([id]) => id !== taskId)));
 			return;
 		}
-		fetchDiff(taskId); // opening is asking for the current state
+		refreshTile(taskId, { force: true }); // opening is asking for the current state
 		setChangesOf((m) => ({ ...m, [taskId]: null }));
 	};
 	// The questions folded to their head row, to read the terminal behind them.
@@ -5942,7 +6030,8 @@ export function MissionControl({
 		dirRef.current = Math.sign(target - pageRef.current);
 		setPage(target);
 		pendingFocusRef.current = jump.id;
-	}, [jump, setPage]);
+		refreshTile(jump.id);
+	}, [jump, setPage, refreshTile]);
 	// Every render, cheaply: runs after the flipped page's terminals mounted
 	// (children's effects run first, and each focuses itself on mount), so this
 	// focus is the one that sticks.
@@ -6192,9 +6281,9 @@ export function MissionControl({
 							transition={{ layout: springy, opacity: { duration: 0.22 } }}
 							// React's onFocus bubbles (focusin), so this fires when the
 							// xterm textarea inside the tile gains focus.
-							onFocus={() => onHighlight(task.id)}
+							onFocus={() => touchTile(task.id)}
 							// The bar isn't focusable, so a click on it highlights here.
-							onPointerDown={() => onHighlight(task.id)}
+							onPointerDown={() => touchTile(task.id)}
 							onDragOver={(e) => {
 								const pill = pillTask(e);
 								if (!pill && !e.dataTransfer.types.includes(MC_TILE_MIME)) return;
@@ -6358,7 +6447,7 @@ export function MissionControl({
 											diff={diff ?? null}
 											selected={null}
 											onSelect={(path) => setChangesOf((m) => ({ ...m, [task.id]: path }))}
-											onRefresh={() => fetchDiff(task.id)}
+											onRefresh={() => refreshTile(task.id, { force: true })}
 										/>
 									)}
 								</div>
