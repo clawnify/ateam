@@ -1,14 +1,26 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+	appendFile,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	stat,
+	symlink,
+	truncate,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AteamDb, Task } from "@ateam/db";
 import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
-import { MAX_PAGE_FILE_BYTES, PageFiles } from "../src/page-files";
+import { copyChecked, MAX_PAGE_FILE_BYTES, PageFiles, type Source } from "../src/page-files";
 import { applyShowPage, readPageFile, sweepPageFiles } from "../src/pages";
 import { applyAskUser } from "../src/questions";
 
@@ -491,5 +503,75 @@ describe("where a page may copy from", () => {
 		if (inside.ok) await inside.staged.abort();
 		const outsideRoots = await stage(join(tmp, "elsewhere", "b.txt"));
 		expect(outsideRoots.ok).toBe(false);
+	});
+});
+
+describe("copying what was checked", () => {
+	/** The file as stage checked it. */
+	const checked = async (from: string): Promise<Source> => {
+		const s = await stat(from);
+		return { from, size: s.size, dev: s.dev, ino: s.ino };
+	};
+
+	it("copies the file it checked, and no more than the size it checked", async () => {
+		const from = join(src, "a.txt");
+		await mkdir(src, { recursive: true });
+		await writeFile(from, "hello");
+		const source = await checked(from);
+		await appendFile(from, " and then some, after the check");
+		await copyChecked(source, join(tmp, "out.txt"));
+		expect(await readFile(join(tmp, "out.txt"), "utf8")).toBe("hello");
+	});
+
+	it("copies an empty file", async () => {
+		const from = join(src, "empty.txt");
+		await mkdir(src, { recursive: true });
+		await writeFile(from, "");
+		await copyChecked(await checked(from), join(tmp, "empty.out"));
+		expect(await readFile(join(tmp, "empty.out"), "utf8")).toBe("");
+	});
+
+	it("refuses a path swapped for a link after the check", async () => {
+		const from = join(src, "a.txt");
+		await mkdir(src, { recursive: true });
+		await writeFile(from, "inside");
+		const source = await checked(from);
+		// The swap an agent's background process makes between the check and the copy.
+		await rm(from);
+		await symlink(import.meta.path, from);
+		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow();
+		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
+	it("refuses a path swapped for another file after the check", async () => {
+		const from = join(src, "a.txt");
+		await mkdir(src, { recursive: true });
+		await writeFile(from, "inside");
+		await writeFile(join(src, "other.txt"), "somewhere else");
+		const source = await checked(from);
+		await rename(join(src, "other.txt"), from);
+		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow(/changed while/);
+		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
+	it("refuses a folder swapped for a link on the way to the file", async () => {
+		await mkdir(join(src, "d"), { recursive: true });
+		await writeFile(join(src, "d", "f.txt"), "inside");
+		const source = await checked(join(src, "d", "f.txt"));
+		// A file of the same name, somewhere the page may not copy from.
+		await mkdir(join(tmp, "elsewhere"), { recursive: true });
+		await writeFile(join(tmp, "elsewhere", "f.txt"), "not for the page");
+		await rename(join(src, "d"), join(src, "gone"));
+		await symlink(join(tmp, "elsewhere"), join(src, "d"));
+		await expect(copyChecked(source, join(tmp, "out.txt"))).rejects.toThrow(/changed while/);
+		expect(existsSync(join(tmp, "out.txt"))).toBe(false);
+	});
+
+	it("shows pages built from copies the same as before", async () => {
+		await mkdir(src, { recursive: true });
+		await writeFile(join(src, "p.txt"), "page file");
+		const res = await show({ html: "x", files: [{ path: "p.txt", from: join(src, "p.txt") }] });
+		expect(res.ok).toBe(true);
+		expect(await served(latestPageId(), "p.txt")).toBe("page file");
 	});
 });
