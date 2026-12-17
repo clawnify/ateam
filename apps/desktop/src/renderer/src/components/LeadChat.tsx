@@ -1776,7 +1776,7 @@ export function LeadChat({
 									aria-controls={`lead-ask-panel-${t.id}`}
 									tabIndex={t.id === shownAsk?.id ? 0 : -1}
 									title={t.name}
-									onClick={() => setAskSel(t.id)}
+									onClick={() => (t.id === shownAsk?.id ? onOpenTask(t) : setAskSel(t.id))}
 								>
 									<AgentIcon agentId={t.agentId} size={12} />
 									<span className="lead-chip-name">{t.name}</span>
@@ -1793,7 +1793,8 @@ export function LeadChat({
 								id={`lead-ask-panel-${t.id}`}
 								role="tabpanel"
 								aria-labelledby={`lead-ask-tab-${t.id}`}
-								hidden={t.id !== shownAsk?.id}
+								data-shown={t.id === shownAsk?.id}
+								inert={t.id !== shownAsk?.id}
 							>
 								<QuestionCard
 									key={t.question?.id}

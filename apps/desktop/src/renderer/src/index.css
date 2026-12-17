@@ -5557,11 +5557,22 @@ input {
 	margin: 0 auto;
 	padding: 16px 20px 20px;
 }
-.lead-asking-list,
-.lead-asking-list > :not([hidden]) {
+/* Every question sits in the same grid cell, so the list is as tall as the
+   tallest one and switching tabs never moves the composer. The others are
+   invisible and inert, not display:none, to keep that height. */
+.lead-asking-list {
+	display: grid;
+	grid-template-rows: minmax(0, 1fr);
+	min-height: 0;
+}
+.lead-asking-list > * {
+	grid-area: 1 / 1;
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
+}
+.lead-asking-list > [data-shown="false"] {
+	visibility: hidden;
 }
 .lead-asking-list .question {
 	min-height: 0;
