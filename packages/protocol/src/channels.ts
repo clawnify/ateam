@@ -123,6 +123,8 @@ export const CH = {
 	ptyResize: "pty:resize",
 	ptyKill: "pty:kill",
 	ptySnapshot: "pty:snapshot",
+	ptyWatch: "pty:watch",
+	ptyUnwatch: "pty:unwatch",
 	ptyListForTask: "pty:listForTask",
 	ptyListRestorable: "pty:listRestorable",
 	ptyRestoreSession: "pty:restoreSession",

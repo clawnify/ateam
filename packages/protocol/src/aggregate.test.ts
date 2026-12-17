@@ -78,6 +78,19 @@ test("a spawned terminal is learned, so later pty calls route to its engine", as
 	expect(local.calls).not.toContain(CH.ptyWrite);
 });
 
+test("pty:watch and pty:unwatch go to the box whose terminal it is, not to every box", async () => {
+	const { local, remote, agg } = fixtures();
+	await agg.handle(CH.projectsList, []);
+	await agg.handle(CH.tasksList, ["pB"]);
+	await agg.handle(CH.ptySpawnShell, [{ taskId: "tB" }]); // learns termB→remote
+	await agg.handle(CH.ptyWatch, ["termB"]);
+	await agg.handle(CH.ptyUnwatch, ["termB"]);
+	expect(remote.calls).toContain(CH.ptyWatch);
+	expect(remote.calls).toContain(CH.ptyUnwatch);
+	expect(local.calls).not.toContain(CH.ptyWatch);
+	expect(local.calls).not.toContain(CH.ptyUnwatch);
+});
+
 test("tasksRunTerminalProposal routes by taskId and learns the returned terminalId", async () => {
 	const { local, remote, agg } = fixtures();
 	await agg.handle(CH.projectsList, []);

@@ -19,6 +19,7 @@
 // Pure TS, no React Native imports, so it runs under bun test.
 import {
 	type BoxSnapshot,
+	CH,
 	createAggregate,
 	LEARN_FROM,
 	type LoopDTO,
@@ -130,8 +131,42 @@ export function createFleet(opts: { mergeTimeoutMs?: number } = {}): Fleet {
 		agg.rehome(prev, refuse);
 	}
 
+	// The terminals the board's screens watch (pty:watch), and how many do. A box
+	// sends a scoped connection the output of the terminals it was asked for only
+	// (v47), and the board outlives its connections: each new one is asked again.
+	const watched = new Map<string, number>();
+	const countWatch = (id: unknown, by: 1 | -1) => {
+		if (typeof id !== "string") return;
+		const n = (watched.get(id) ?? 0) + by;
+		if (n > 0) watched.set(id, n);
+		else watched.delete(id);
+	};
+	// shortcut: the replay goes out once the socket is up, so output a watched terminal
+	// makes in that one round trip is not sent, and usePty drops only seq <= lastSeq, it
+	// does not detect a gap. A TUI repaints over it; a plain shell would show a hole.
+	// Upgrade trigger: holes reported after reconnects, then carry the watches in the hello.
+	function replayWatches(key: string, boxRpc: RpcClient): void {
+		const member = byKey.get(key);
+		for (const [id, n] of watched) {
+			if (agg.ownerOf.get(id) !== member) continue;
+			for (let i = 0; i < n; i++) boxRpc.call(CH.ptyWatch, [id]).catch(() => {});
+		}
+	}
+
 	const rpc: RpcClient = {
-		call: (method, args = []) => agg.handle(method, args),
+		call(method, args = []) {
+			if (method === CH.ptyUnwatch) {
+				// Let go at once, whether or not the box hears it: a socket that is gone
+				// has dropped its watches, and one kept would be asked for again.
+				countWatch(args[0], -1);
+			} else if (method === CH.ptyWatch) {
+				return agg.handle(method, args).then((result) => {
+					countWatch(args[0], 1);
+					return result;
+				});
+			}
+			return agg.handle(method, args);
+		},
 		on(event, handler) {
 			let set = listeners.get(event);
 			if (!set) {
@@ -158,6 +193,7 @@ export function createFleet(opts: { mergeTimeoutMs?: number } = {}): Fleet {
 				handle: (method, args) => boxRpc.call(method, args),
 			});
 			for (const event of listeners.keys()) subscribe(key, boxRpc, event);
+			replayWatches(key, boxRpc);
 		},
 		detach(key, last) {
 			unsubscribeAll(key);

@@ -140,6 +140,9 @@ const api: AteamApi = {
 		resize: (terminalId, cols, rows) => ipcRenderer.send(CH.ptyResize, terminalId, cols, rows),
 		kill: (terminalId) => ipcRenderer.invoke(CH.ptyKill, terminalId),
 		snapshot: (terminalId) => ipcRenderer.invoke(CH.ptySnapshot, terminalId),
+		// The desktop's connections are never scoped (v47): every terminal's output
+		// reaches it, which its panes and Mission Control already take.
+		watch: async () => () => {},
 		listForTask: (taskId) => ipcRenderer.invoke(CH.ptyListForTask, taskId),
 		listRestorable: (taskId) => ipcRenderer.invoke(CH.ptyListRestorable, taskId),
 		restoreSession: (input) => ipcRenderer.invoke(CH.ptyRestoreSession, input),

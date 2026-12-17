@@ -19,6 +19,7 @@ import {
 	type RemoteRepoDTO,
 	type RpcClient,
 	requestBoxUpdate,
+	type ServerFrame,
 	type SystemInfo,
 	serverHandshake,
 	tolerantRpc,
@@ -53,6 +54,13 @@ export interface Connection {
 	skewed: boolean;
 	/** Fast liveness probe — a timed handshake. False if the socket is dead/half-open. */
 	ping(): Promise<boolean>;
+	/** The app is going to the background (src/links.ts): what the box pushes from now
+	 *  on is kept rather than handed to the app, and nothing probes the socket. Replies
+	 *  still go through: a call made as the app left must not read as failed. */
+	hold(): void;
+	/** Back: hand over what was kept, in order, and go on live. False when more came
+	 *  than is worth replaying (MAX_HELD_FRAMES) or the socket is gone: reconnect. */
+	release(): boolean;
 	/**
 	 * Tell the box to install the current release over itself. Resolves when the
 	 * installer has been LAUNCHED, after which this socket drops on purpose and
@@ -116,30 +124,80 @@ const PING_TIMEOUT_MS = 4_000;
 // rather than at the next keepalive: a half-open socket otherwise held a screen on
 // its spinner, the box still shown as connected, for up to 19 s.
 const STALL_PROBE_MS = 5_000;
+// The most a held connection keeps for the app. A box pushes every terminal's output
+// as it comes (about 27 frames a second on a busy one), so this is about a minute
+// of it: past that the app reconnects and reads the box as it is now.
+export const MAX_HELD_FRAMES = 2_000;
 
 /**
  * A transport this file can declare gone. Closing a socket whose far end no longer
  * answers starts a closing handshake that nothing completes, so its close event can
  * come long after (or never): the calls in flight kept waiting and the box kept
  * showing as connected. `kill` fires the close handlers now, once; the socket's own
- * event, should it come later, is then ignored.
+ * event, and any frame still arriving, is then ignored.
+ *
+ * Held, pushed events are kept instead of handed on: what a suspended app finds
+ * queued on its socket when it wakes is not played through the board and terminals.
+ * Replies are not held. A task sent just as the app was switched away is created on
+ * the box; its reply, held and then dropped with the socket, read as a failure, and
+ * a retry made the task twice.
  */
-function killable(t: ClientTransport): { transport: ClientTransport; kill(): void } {
+function killable(t: ClientTransport): {
+	transport: ClientTransport;
+	kill(): void;
+	hold(): void;
+	release(): boolean;
+	holding(): boolean;
+} {
 	const handlers: (() => void)[] = [];
 	let gone = false;
+	let deliver: ((frame: ServerFrame) => void) | null = null;
+	let held: ServerFrame[] | null = null;
+	let overflowed = false;
 	const kill = () => {
 		if (gone) return;
 		gone = true;
+		held = null;
 		for (const h of handlers) h();
 	};
 	t.onClose?.(kill);
+	t.onFrame((frame) => {
+		if (gone) return;
+		if (!held || frame.t !== "evt") {
+			// A reply goes through, but not ahead of the events that came before it: a
+			// board read answered now must not be undone by older events on release.
+			if (held && !overflowed) for (const kept of held.splice(0)) deliver?.(kept);
+			return deliver?.(frame);
+		}
+		if (overflowed) return;
+		if (held.length < MAX_HELD_FRAMES) held.push(frame);
+		else {
+			overflowed = true;
+			held.length = 0;
+		}
+	});
 	return {
 		transport: {
 			send: (frame) => t.send(frame),
-			onFrame: (handler) => t.onFrame(handler),
+			onFrame: (handler) => {
+				deliver = handler;
+			},
 			onClose: (handler) => void handlers.push(handler),
 		},
 		kill,
+		hold() {
+			if (gone || held) return;
+			held = [];
+			overflowed = false;
+		},
+		release() {
+			const kept = held ?? [];
+			held = null;
+			if (gone || overflowed) return false;
+			for (const frame of kept) deliver?.(frame);
+			return true;
+		},
+		holding: () => held !== null,
 	};
 }
 
@@ -185,15 +243,19 @@ export async function connect(
 	};
 	let keepalive: ReturnType<typeof setInterval> | undefined;
 	// One probe at a time: a timed handshake, the socket shut if it goes unanswered.
+	// None while held: the answer is kept with everything else, and coming back
+	// probes the socket anyway (src/links.ts foreground).
 	let probing = false;
 	const probe = (why: string) => {
-		if (probing || gone) return;
+		if (probing || gone || wire.holding()) return;
 		probing = true;
 		withTimeout(serverHandshake(raw), pingMs).then(
 			() => {
 				probing = false;
 			},
 			() => {
+				probing = false;
+				if (wire.holding()) return;
 				if (!gone) opts.log?.(`no answer in ${pingMs} ms (${why}): socket closed`);
 				shut();
 			},
@@ -218,9 +280,12 @@ export async function connect(
 	try {
 		// A bad host / firewalled port leaves the socket hanging with no error, so
 		// cap the handshake — the UI must not wait forever on connect.
-		// With the phone's time zone (v44), for the reminders agents set there.
+		// With the phone's time zone (v44), for the reminders agents set there. And
+		// scoped (v47): the box sends the output of the terminals the phone shows
+		// (usePty asks for each), not of every terminal on it; one before v47 ignores
+		// this and sends all, which the screens filter by id as they always did.
 		const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-		info = await withTimeout(serverHandshake(raw, opts.token, timeZone), CONNECT_TIMEOUT_MS);
+		info = await withTimeout(serverHandshake(raw, opts.token, timeZone, true), CONNECT_TIMEOUT_MS);
 		// A locked box gives an unpaired phone nothing but a way to pair: say so
 		// rather than hold a connection that can't be used.
 		if (info.pairing?.state === "needed") throw new Error(NEEDS_PAIRING);
@@ -287,6 +352,8 @@ export async function connect(
 						() => true,
 						() => false,
 					),
+		hold: () => wire.hold(),
+		release: () => wire.release(),
 		close: () => {
 			intentional = true;
 			shut();

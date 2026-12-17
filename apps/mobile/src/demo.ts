@@ -356,6 +356,9 @@ export function demoConnection(): Connection {
 			throw new Error("The demo box can't be locked.");
 		},
 		ping: async () => true,
+		// Nothing queues on a socket that isn't there.
+		hold: () => {},
+		release: () => true,
 		close: () => {
 			onFrame = null;
 		},
