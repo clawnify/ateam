@@ -533,7 +533,13 @@ function maybeStartWsListener(engine: Engine, dispatcher: Dispatcher): void {
 		port,
 		// Each client gets its own serveRpc; the engine (and its PTY sessions) is
 		// shared and outlives any single client — same contract as the socket path.
-		onConnection: (sock) => serveClient(engine, dispatcher, wsServerTransport(sock), false),
+		onConnection: (sock) =>
+			serveClient(
+				engine,
+				dispatcher,
+				wsServerTransport(sock, { log: (line) => console.log(line) }),
+				false,
+			),
 		log: (line) => console.log(line),
 	});
 }

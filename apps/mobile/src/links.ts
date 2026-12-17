@@ -61,6 +61,12 @@ export const SETTLE_MS = 5 * 60_000;
 // for nothing. A tap on its card still reaches it at once.
 export const LONG_AWAY_DELAYS_MS = [5 * 60_000, 10 * 60_000];
 const STEADY_STEPS = 5; // reconnectDelay's own steps, up to its 2 min
+// Back in the foreground after this long, a connection held in the background is
+// not replayed: it is closed with whatever the box queued on it while iOS had the
+// app suspended (every terminal's output and board change, which played through on
+// the one thread that also takes touches, and froze the app), and the box reached
+// again for its board and terminals as they are now. A quick switch keeps it.
+export const RESYNC_AFTER_MS = 30_000;
 
 /** The pace for a box that sleeps or is off: reconnectDelay, then on to 10 min. */
 export function steadyDelay(attempt: number): number {
@@ -178,6 +184,9 @@ export interface Links {
 	retry(key: string): void;
 	/** Every saved box, in the background, none of them woken. */
 	holdAll(): void;
+	/** Off to the background: each live socket keeps what the box sends from now on,
+	 *  for foreground to hand over or, after RESYNC_AFTER_MS, to reconnect instead. */
+	background(): void;
 	/** Back in the foreground: probe each socket, and try every box that isn't up. */
 	foreground(): void;
 	/** Before sending something that mustn't be lost (a new task): whether the box
@@ -212,6 +221,9 @@ export function createLinks(deps: LinkDeps): Links {
 	const awaySince = new Map<string, number>();
 	// Boxes whose wait Cancel stopped: not retried until a try is asked for again.
 	const stopped = new Set<string>();
+	// Sockets holding what the box sends while the app is in the background, and since when.
+	const held = new Map<Connection, number>();
+	let inBackground = false;
 	let state: Record<string, BoxLink> = {};
 	let paused = false;
 
@@ -280,13 +292,19 @@ export function createLinks(deps: LinkDeps): Links {
 
 	// A box's socket is gone: its last-seen board takes its place. A socket refused
 	// mid-connect closes before the connect has a Connection to give: not a drop.
-	function drop(key: string, c: Connection | undefined, again = true): void {
+	function drop(
+		key: string,
+		c: Connection | undefined,
+		again = true,
+		error: string | null = CONNECTION_LOST,
+	): void {
 		if (!c || conns.get(key) !== c) return;
 		c.close(); // stops its keepalive; the socket itself is gone already
 		conns.delete(key);
+		held.delete(c);
 		const snap = deps.lastBoard(key);
 		deps.fleet.detach(key, snap ? { snapshot: snap, label: deps.labelOf(key) } : null);
-		set(key, (l) => ({ ...l, state: "down", error: CONNECTION_LOST, asleep: false }));
+		set(key, (l) => ({ ...l, state: "down", error, asleep: false }));
 		deps.log?.(key, "link dropped");
 		backoff.set(key, 0);
 		if (again) void reconnect(key);
@@ -435,6 +453,11 @@ export function createLinks(deps: LinkDeps): Links {
 				gen: l.gen + 1,
 			}));
 			await deps.onConnected(key, c);
+			// Landed while the app is away: held like the others from here.
+			if (inBackground && conns.get(key) === c && !held.has(c)) {
+				c.hold();
+				held.set(c, clock.now());
+			}
 			return true;
 		} catch (err) {
 			if (paused || conns.has(key)) return conns.has(key);
@@ -505,15 +528,51 @@ export function createLinks(deps: LinkDeps): Links {
 			backoff.set(key, 0);
 			void reconnect(key, true);
 		},
+		background() {
+			if (paused) return;
+			inBackground = true;
+			for (const c of conns.values()) {
+				if (held.has(c)) continue;
+				c.hold();
+				held.set(c, clock.now());
+			}
+		},
+		// A socket held for RESYNC_AFTER_MS or more, or that took in more than it
+		// keeps, is closed and its box reached again at once, without a wake: it was
+		// up a moment ago. One held for less hands over what it kept.
 		// The sockets iOS suspended in the background are usually dead with no close
 		// event, so each is probed and only redialled if the probe fails. Only a box
 		// someone waits on is woken. A box that sleeps or has long been away, with its
 		// next try set, keeps its pace: the app comes to the front many times a minute
 		// (a banner, the app switcher), and each one used to dial every such box again.
 		foreground() {
+			inBackground = false;
 			if (paused) return;
+			const fresh = new Set<string>();
+			for (const [key, c] of [...conns]) {
+				const since = held.get(c);
+				if (since === undefined) continue;
+				held.delete(c);
+				const away = clock.now() - since;
+				if (away < RESYNC_AFTER_MS && c.release()) continue;
+				deps.log?.(
+					key,
+					away < RESYNC_AFTER_MS
+						? "back: more came in than is kept, reconnecting for the latest"
+						: `back after ${Math.round(away / 1000)} s: reconnecting for the latest`,
+				);
+				drop(key, c, false, null);
+				fresh.add(key);
+			}
 			for (const box of deps.boxes()) {
 				const key = boxKey(box);
+				if (fresh.has(key)) {
+					backoff.set(key, 0);
+					void connect(box).then((ok) => {
+						if (!ok && state[key]?.error !== NEEDS_PAIRING) retry(key);
+					});
+					continue;
+				}
 				if (attempts.has(key)) continue;
 				const c = conns.get(key);
 				const off = state[key]?.asleep || longAway(key);
@@ -562,6 +621,7 @@ export function createLinks(deps: LinkDeps): Links {
 			attempts.delete(key);
 			const c = conns.get(key);
 			conns.delete(key);
+			if (c) held.delete(c);
 			c?.close();
 			deps.fleet.remove(key);
 			if (key in state) {
@@ -579,6 +639,8 @@ export function createLinks(deps: LinkDeps): Links {
 				deps.fleet.remove(key);
 			}
 			conns.clear();
+			held.clear();
+			inBackground = false;
 			state = {};
 			deps.onLinks(state);
 		},

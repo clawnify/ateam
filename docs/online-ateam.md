@@ -874,3 +874,9 @@ The connection menu surfaces the real error inline. Common ones:
   once its provider says it's up. Reconnecting re-attaches to whatever kept running.
   SSH connections are held open with keepalives so an unreachable box is noticed in
   ~45s instead of never.
+- **A client that stops reading starts again from the latest.** A box stops queueing
+  updates for a WebSocket client that has stayed more than 1 MB behind for a minute, or
+  fallen 16 MB behind at once, and resets it; the client reconnects and gets the
+  current state. The iOS app holds updates while it is in the background: back within
+  30 seconds, it applies them; back later, it reconnects for the latest instead of
+  replaying everything it missed.
