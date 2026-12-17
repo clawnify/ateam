@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { type AteamDb, type QuestionChoice, repo, type TaskQuestion } from "@ateam/db";
 import type { PageFiles } from "./page-files";
-import { filesNote, savePage, titleFrom, validatePage } from "./pages";
+import { filesNote, savePage, titleFrom, trimPageFiles, validatePage } from "./pages";
 import type { OutsideSender, SendResult } from "./peer-messages";
 
 /** Room for a mermaid diagram (rendered by every client) beside the question. */
@@ -196,7 +196,9 @@ export async function applyAskUser(
 		};
 	};
 	// The lock keeps a sweep off files not yet saved with their page.
-	return pageFiles ? pageFiles.exclusive(pageId, ask) : ask();
+	const result = await (pageFiles ? pageFiles.exclusive(pageId, ask) : ask());
+	if (pageFiles && result.ok && req.pageFiles != null) trimPageFiles(db, pageFiles);
+	return result;
 }
 
 /**

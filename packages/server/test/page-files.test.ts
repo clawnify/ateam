@@ -336,3 +336,99 @@ describe("ask_user with page files", () => {
 		expect(t.page).toBeNull();
 	});
 });
+
+describe("the budget across pages", () => {
+	const liveAt = (pageId: string) => repo.getSavedPageMeta(db, pageId)?.page.at;
+	/** A store that holds 25 bytes: two 10-byte pages fit, three do not. */
+	let small: PageFiles;
+	beforeEach(() => {
+		small = new PageFiles(join(tmp, "small"), 25);
+	});
+	const showSmall = async (name: string, at: number, into = small) => {
+		const res = await applyShowPage(
+			db,
+			{
+				taskId: task.id,
+				html: name,
+				files: [{ path: `${name}.txt`, from: await put(`${name}.txt`, "0123456789") }],
+			},
+			notify,
+			at,
+			into,
+		);
+		expect(res.ok).toBe(true);
+		return repo.getTask(db, task.id)?.page?.id as string;
+	};
+
+	it("takes the files of the oldest pages first, and keeps their HTML", async () => {
+		const [a, b, c] = [
+			await showSmall("a", 100),
+			await showSmall("b", 200),
+			await showSmall("c", 300),
+		];
+		await small.trim(liveAt);
+		expect(await small.isEvicted(a)).toBe(true);
+		expect(await small.isEvicted(b)).toBe(false);
+		expect(await small.isEvicted(c)).toBe(false);
+		expect(await small.read(a, 100, "a.txt")).toBeNull();
+		expect((await small.read(b, 200, "b.txt"))?.toString()).toBe("0123456789");
+		// The page itself is still there to open.
+		expect(repo.getTaskPage(db, task.id, a)?.html).toBe("a");
+		expect(await readdir(join(small.root, a))).toEqual(["evicted"]);
+	});
+
+	it("trims by itself after a show, and counts the page just shown", async () => {
+		const a = await showSmall("a", 100);
+		await showSmall("b", 200);
+		expect(await small.isEvicted(a)).toBe(false); // 20 bytes fit
+		await showSmall("c", 300); // 30 do not
+		await small.trim(liveAt); // joins the trim that show started
+		expect(await small.isEvicted(a)).toBe(true);
+	});
+
+	it("takes nothing while the files fit", async () => {
+		await showSmall("a", 100);
+		const b = await showSmall("b", 200);
+		await small.trim(liveAt);
+		expect(await small.isEvicted(b)).toBe(false);
+		expect(await readdir(small.root)).toHaveLength(2);
+	});
+
+	it("leaves a page revised since it was counted, and takes the next oldest", async () => {
+		// Shown into a roomy store, so no show trims before this one does.
+		const roomy = new PageFiles(small.root);
+		const [a, b] = [await showSmall("a", 100, roomy), await showSmall("b", 200, roomy)];
+		await showSmall("c", 300, roomy);
+		let calls = 0;
+		// `a` is counted at 100, then found revised by the time its turn comes.
+		await small.trim((id) => (id === a && calls++ > 0 ? 999 : liveAt(id)));
+		expect(await small.isEvicted(a)).toBe(false);
+		expect(await small.isEvicted(b)).toBe(true);
+	});
+
+	it("refuses to revise a page whose files are gone, but not to show a new one", async () => {
+		const [a] = [await showSmall("a", 100), await showSmall("b", 200), await showSmall("c", 300)];
+		await small.trim(liveAt);
+		const revise = await applyShowPage(
+			db,
+			{ taskId: task.id, pageId: a, html: "a2" },
+			notify,
+			400,
+			small,
+		);
+		expect(revise.ok).toBe(false);
+		expect(revise.reason).toContain("removed to free disk space");
+		expect(repo.getTaskPage(db, task.id, a)?.html).toBe("a"); // as it was
+		expect((await showSmall("d", 500)).length).toBeGreaterThan(0);
+	});
+
+	it("keeps the marker through a sweep while the page is saved, and drops it with the task", async () => {
+		const [a] = [await showSmall("a", 100), await showSmall("b", 200), await showSmall("c", 300)];
+		await small.trim(liveAt);
+		await small.sweep(liveAt);
+		expect(await small.isEvicted(a)).toBe(true);
+		repo.deleteTask(db, task.id);
+		await small.sweep(liveAt);
+		expect(existsSync(join(small.root, a))).toBe(false);
+	});
+});

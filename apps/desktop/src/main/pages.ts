@@ -103,6 +103,12 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 const note = (text: string) =>
 	`${PRELUDE}<p style="color:#8b8b92;margin:0">${escapeHtml(text)}</p>`;
 
+/** Above a page whose files the engine removed to free disk space: the page's own
+ *  markup follows, with its images and data missing. */
+const FILES_REMOVED = `<p style="color:#8b8b92;margin:0 0 12px">${escapeHtml(
+	"This page's images and data were removed to free disk space. Ask the agent to show it again.",
+)}</p>`;
+
 /** Before app ready: the scheme is a secure, standard one, so https libraries
  *  load in it, and fetch() reaches it, so a page can read its own files. */
 export function registerPageScheme(): void {
@@ -187,7 +193,7 @@ export function servePages(router: Router): void {
 					cache.dropPrefix(`${taskId}/${pageId}/`);
 					loadedAt.set(`${taskId}/${pageId}`, page.at);
 				}
-				body = PRELUDE + page.html;
+				body = PRELUDE + (page.filesRemoved ? FILES_REMOVED : "") + page.html;
 			} else body = note("This page is no longer available.");
 		} catch (e) {
 			body = note(`Could not load this page: ${e instanceof Error ? e.message : String(e)}`);

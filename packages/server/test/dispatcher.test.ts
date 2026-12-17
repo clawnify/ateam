@@ -187,6 +187,53 @@ describe("createDispatcher", () => {
 		}
 	});
 
+	it("tells main when a page's files were removed to keep the pages within their budget", async () => {
+		const db = createTestDb();
+		const dir = await mkdtemp(join(tmpdir(), "ateam-dispatch-page-budget-"));
+		try {
+			const { engine } = makeEngine(db);
+			const pageFiles = new PageFiles(join(dir, "page-files"), 15); // one 10-byte page fits
+			engine.services.pageFiles = pageFiles;
+			const dispatcher = createDispatcher(engine);
+			const project = repo.upsertProject(db, { repoPath: "/tmp/budget", name: "budget" });
+			if (!project) throw new Error("seed");
+			const task = repo.createTask(db, {
+				projectId: project.id,
+				name: "budget",
+				slug: "budget",
+				branch: "budget",
+				baseBranch: "main",
+				worktreePath: "/tmp/budget/budget",
+			});
+			await writeFile(join(dir, "rows.json"), "0123456789");
+			const ids: string[] = [];
+			for (const at of [100, 200]) {
+				const res = await applyShowPage(
+					db,
+					{
+						taskId: task.id,
+						html: `p${at}`,
+						files: [{ path: "rows.json", from: join(dir, "rows.json") }],
+					},
+					() => {},
+					at,
+					pageFiles,
+				);
+				expect(res.ok).toBe(true);
+				ids.push(repo.getTask(db, task.id)?.page?.id as string);
+			}
+			await pageFiles.trim((id) => repo.getSavedPageMeta(db, id)?.page.at);
+			const [old, current] = await Promise.all(
+				ids.map((id) => dispatcher.handle(CH.tasksPage, [task.id, id])),
+			);
+			expect(old).toMatchObject({ html: "p100", filesRemoved: true });
+			expect(current).toMatchObject({ html: "p200" });
+			expect((current as { filesRemoved?: boolean }).filesRemoved).toBeUndefined();
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	// Mission Control listens for taskUpdated rather than polling every task's
 	// sessions, so a session that doesn't announce itself is invisible to other
 	// windows and to the phone. The agent spawn always broadcast; the shell spawn

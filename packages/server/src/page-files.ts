@@ -18,16 +18,36 @@
  * page row names it, so the page served always matches its files, and a
  * failed or interrupted show leaves the page as it was. Folders no saved page
  * names are swept (PageFiles.sweep).
+ *
+ * All of them together stay under a budget (MAX_TOTAL_FILES_BYTES, per engine):
+ * past it the oldest pages lose their files, and keep their HTML and a marker
+ * that says so (PageFiles.trim), which the page's frame shows.
  */
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { copyFile, link, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+	copyFile,
+	link,
+	lstat,
+	mkdir,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 export const MAX_PAGE_FILE_BYTES = 10_000_000;
 export const MAX_PAGE_FILES_BYTES = 50_000_000;
 export const MAX_PAGE_FILES = 1000;
+/** Every page's files on one engine. A page of 50 MB is a tenth of it. */
+export const MAX_TOTAL_FILES_BYTES = 500_000_000;
+
+/** In a page's folder, beside its revision folders: its files were removed to
+ *  free disk. Not a number, so no revision is ever mistaken for it. */
+const EVICTED = "evicted";
 
 /** Where a revision's files are. */
 const revisionDir = (root: string, pageId: string, at: number) => join(root, pageId, String(at));
@@ -50,6 +70,17 @@ async function copyOne(from: string, to: string): Promise<void> {
 		}
 	}
 	await copyFile(from, to, constants.COPYFILE_FICLONE);
+}
+
+/** Bytes of the files under a folder (0 when it is not there). */
+async function folderBytes(dir: string): Promise<number> {
+	let total = 0;
+	for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+		const path = join(dir, e.name);
+		if (e.isDirectory()) total += await folderBytes(path);
+		else if (e.isFile()) total += (await lstat(path).catch(() => null))?.size ?? 0;
+	}
+	return total;
 }
 
 /** A path as the page names it ("rows.json", "pages/p025.webp"), checked
@@ -125,7 +156,22 @@ export class PageFiles {
 	 *  sweep leaves them alone. */
 	private readonly busy = new Map<string, Promise<unknown>>();
 
-	constructor(readonly root: string) {}
+	private trimming: Promise<void> | null = null;
+	private trimAgain = false;
+
+	constructor(
+		readonly root: string,
+		private readonly maxTotalBytes = MAX_TOTAL_FILES_BYTES,
+	) {}
+
+	/** Whether the page's files were removed to free disk (see trim). */
+	async isEvicted(pageId: string): Promise<boolean> {
+		if (!safeId(pageId)) return false;
+		return stat(join(this.root, pageId, EVICTED)).then(
+			() => true,
+			() => false,
+		);
+	}
 
 	/** Run `fn` with the page's files to itself. A revision reads the page,
 	 *  stages, saves and commits inside it, so two revisions of one page never
@@ -162,6 +208,11 @@ export class PageFiles {
 		const list = (changes ?? []) as unknown[];
 		if (!safeId(pageId)) return fail("bad page id");
 		if (list.length > MAX_PAGE_FILES) return fail(`at most ${MAX_PAGE_FILES} entries`);
+		// A revision builds on the last one's files, and there are none to build on.
+		if (previousAt !== undefined && (await this.isEvicted(pageId)))
+			return fail(
+				"this page's files were removed to free disk space, so a revision would leave most of them missing; show the page again as a new one (no pageId) with all its files",
+			);
 
 		const files =
 			previousAt === undefined
@@ -293,7 +344,64 @@ export class PageFiles {
 			}
 			// A revision staged from here on is newer than every name listed.
 			for (const r of revisions)
-				if (r !== String(at)) await rm(join(this.root, id, r), { recursive: true, force: true });
+				if (r !== String(at) && r !== EVICTED)
+					await rm(join(this.root, id, r), { recursive: true, force: true });
+		}
+	}
+
+	/**
+	 * Keep every page's files under the budget: past it, the pages shown longest
+	 * ago lose their files and gain the marker (isEvicted), their HTML staying. One
+	 * trim runs at a time; a call during one asks for another when it ends.
+	 * `liveAt` is sweep's.
+	 */
+	trim(liveAt: (pageId: string) => number | undefined): Promise<void> {
+		if (this.trimming) {
+			this.trimAgain = true;
+			return this.trimming;
+		}
+		const run = (async () => {
+			do {
+				this.trimAgain = false;
+				await this.trimOnce(liveAt);
+			} while (this.trimAgain);
+		})().finally(() => {
+			this.trimming = null;
+		});
+		this.trimming = run;
+		return run;
+	}
+
+	private async trimOnce(liveAt: (pageId: string) => number | undefined): Promise<void> {
+		// shortcut: sizes every page's live files on each trim; keep a size per
+		// revision if pages kept ever run to the tens of thousands.
+		const pages: { id: string; at: number; bytes: number }[] = [];
+		let total = 0;
+		for (const id of await readdir(this.root).catch(() => [] as string[])) {
+			// A page being shown counts too: only taking from one waits for its lock.
+			const at = liveAt(id);
+			if (at === undefined) continue; // no saved page: the sweep's
+			const bytes = await folderBytes(revisionDir(this.root, id, at));
+			if (!bytes) continue;
+			pages.push({ id, at, bytes });
+			total += bytes;
+		}
+		pages.sort((a, b) => a.at - b.at);
+		for (const page of pages) {
+			if (total <= this.maxTotalBytes) return;
+			const freed = await this.exclusive(page.id, async () => {
+				// Revised or deleted since it was counted: not the one to take from.
+				if (liveAt(page.id) !== page.at) return 0;
+				const dir = join(this.root, page.id);
+				await rm(dir, { recursive: true, force: true });
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, EVICTED), "");
+				return page.bytes;
+			}).catch((e) => {
+				console.warn("[page-files] removing a page's files failed:", e);
+				return 0;
+			});
+			total -= freed;
 		}
 	}
 }

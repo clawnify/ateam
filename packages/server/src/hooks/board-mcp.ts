@@ -407,7 +407,7 @@ const TOOLS = [
 				files: {
 					...PAGE_FILES_SCHEMA,
 					description:
-						'Optional: files on this machine to serve beside the page, so their bytes need not pass through html, e.g. [{"path": "pages", "from": "/abs/out/pages"}, {"path": "rows.json", "from": "/abs/rows.json"}]. Copied as they are when the page is shown: after changing one on disk, show the page again naming it. At most 10 MB a file and 50 MB and 1000 files a page. When revising with pageId, only the paths named change; the rest stay.',
+						'Optional: files on this machine to serve beside the page, so their bytes need not pass through html, e.g. [{"path": "pages", "from": "/abs/out/pages"}, {"path": "rows.json", "from": "/abs/rows.json"}]. Copied as they are when the page is shown: after changing one on disk, show the page again naming it. At most 10 MB a file and 50 MB and 1000 files a page, and 500 MB for all pages together: past that the oldest pages lose their files (the page says so, and cannot be revised, only shown again as a new page). When revising with pageId, only the paths named change; the rest stay.',
 				},
 			},
 			additionalProperties: false,

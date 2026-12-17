@@ -76,7 +76,7 @@ import {
 } from "./sessions";
 import { PermissionBridge } from "./permissions";
 import { PageFiles } from "./page-files";
-import { applyShowPage, sweepPageFiles } from "./pages";
+import { applyShowPage, sweepPageFiles, trimPageFiles } from "./pages";
 import {
 	applyPropose,
 	applyProposeTerminal,
@@ -389,9 +389,11 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	const peerSecret = await ensurePeerSecret(dataDir);
 	const hooksDir = join(dataDir, "hooks");
 	repo.updateSettings(db, { hookPort });
-	// What pages load beside them; a sweep drops what a deleted task left.
+	// What pages load beside them; a sweep drops what a deleted task left, and a
+	// trim keeps them within their budget.
 	const pageFiles = new PageFiles(join(dataDir, "page-files"));
 	sweepPageFiles(db, pageFiles);
+	trimPageFiles(db, pageFiles);
 
 	const mergeQueue = new MergeQueue({ db, onTaskUpdated: sendTaskUpdated });
 	const followUps = new FollowUps();

@@ -477,7 +477,10 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		[CH.tasksPage]: async (id: string, pageId?: string): Promise<TaskPageContentDTO | null> => {
 			const task = repo.getTask(db, id);
 			if (!task) throw new Error(`Task not found: ${id}`);
-			return repo.getTaskPage(db, id, pageId);
+			const page = repo.getTaskPage(db, id, pageId);
+			return page && (await services.pageFiles.isEvicted(page.id))
+				? { ...page, filesRemoved: true }
+				: page;
 		},
 		// A file a page loads by relative URL (page-files.ts), base64; null when
 		// the page serves none at that path.

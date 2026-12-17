@@ -384,6 +384,9 @@ export interface TaskPageDTO {
 /** tasks:page: a saved page by id, or the latest page when the id is omitted. */
 export interface TaskPageContentDTO extends TaskPageDTO {
 	html: string;
+	/** The files the page loaded were removed to free disk space (the engine keeps
+	 *  every page's files within a budget, oldest first). Absent from older engines. */
+	filesRemoved?: boolean;
 }
 
 /** One option of a question, as a card (select one) or a checklist row (many). */

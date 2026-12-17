@@ -117,7 +117,10 @@ export async function applyShowPage(
 			reason: `Shown${count ? ` with ${filesNote(count, staged?.staged.bytes ?? 0)}, copied as they are now` : ""}. Artifact id: ${pageId}. The user sees it on this task's panel in Ateam and in the Lead chat if they follow this task (not on the phone yet). Other artifacts stay saved. To revise this artifact, pass its pageId to show_page${count ? ", with files naming only the paths that changed" : ""}. Do not paste the HTML into your reply; say in a line what it shows.`,
 		};
 	};
-	return pageFiles ? pageFiles.exclusive(pageId, show) : show();
+	const result = await (pageFiles ? pageFiles.exclusive(pageId, show) : show());
+	// After the page's lock is let go: taking from a page waits on its lock.
+	if (pageFiles && result.ok && req.files != null) trimPageFiles(db, pageFiles);
+	return result;
 }
 
 /** tasks:pageFile: a file a task's page loads, as base64, or null. Only the
@@ -141,6 +144,14 @@ export function sweepPageFiles(db: AteamDb, pageFiles: PageFiles): void {
 	pageFiles
 		.sweep((pageId) => repo.getSavedPageMeta(db, pageId)?.page.at)
 		.catch((e) => console.warn("[pages] sweeping page files failed:", e));
+}
+
+/** Keep the pages' files within their budget: the oldest pages lose theirs. In
+ *  the background, after a show and when the engine starts. */
+export function trimPageFiles(db: AteamDb, pageFiles: PageFiles): void {
+	pageFiles
+		.trim((pageId) => repo.getSavedPageMeta(db, pageId)?.page.at)
+		.catch((e) => console.warn("[pages] trimming page files failed:", e));
 }
 
 /** The first line of a question as a page title: markdown marks dropped. */
