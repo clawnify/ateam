@@ -185,6 +185,17 @@ describe("pty.watch (v47)", () => {
 		expect(calls).toEqual([{ method: CH.ptyWatch, args: ["t1"] }]);
 	});
 
+	it("takes a wrapped or non-Error 'Unknown method' for the same old box", async () => {
+		const wrapped = stubRpc(async () => {
+			throw new Error("box a: Unknown method: pty:watch");
+		});
+		await buildAteamApi(wrapped.rpc, native).pty.watch("t1");
+		const plain = stubRpc(async () => {
+			throw "Unknown method: pty:watch";
+		});
+		await buildAteamApi(plain.rpc, native).pty.watch("t1");
+	});
+
 	it("rejects on any other failure: the terminal would then never be sent", async () => {
 		const { rpc } = stubRpc(async () => {
 			throw new Error("RPC connection closed");

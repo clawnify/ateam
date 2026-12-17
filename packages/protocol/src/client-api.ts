@@ -331,7 +331,8 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 				} catch (err) {
 					// A box before v47 has no such method and sends every terminal to
 					// every client, so there is nothing to ask for: the output comes.
-					if (!(err instanceof Error && err.message.startsWith("Unknown method"))) throw err;
+					// Matched loosely, as lead/tools.ts does: the reply may arrive wrapped.
+					if (!/Unknown method/.test(err instanceof Error ? err.message : String(err))) throw err;
 					return () => {};
 				}
 				let released = false;
