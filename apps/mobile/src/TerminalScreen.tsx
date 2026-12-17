@@ -85,6 +85,7 @@ export function TerminalScreen({
 		let cancelled = false;
 		let offData = () => {};
 		let offExit = () => {};
+		let unwatch = () => {};
 
 		(async () => {
 			try {
@@ -117,6 +118,16 @@ export function TerminalScreen({
 					}
 				});
 
+				// The box sends this phone the output of the terminals it asks for only
+				// (v47): asked after listening, before the snapshot the webview's ready
+				// triggers, so what follows is buffered behind that snapshot's seq.
+				const release = await api.pty.watch(id);
+				if (cancelled) {
+					release();
+					return;
+				}
+				unwatch = release;
+
 				setTerminalId(id);
 				setStatus("live");
 			} catch (err) {
@@ -130,6 +141,7 @@ export function TerminalScreen({
 			cancelled = true;
 			offData();
 			offExit();
+			unwatch();
 			for (const t of redrawTimers.current) clearTimeout(t);
 			// Detach only — the session (and the running agent) lives on.
 		};

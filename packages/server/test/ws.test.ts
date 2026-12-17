@@ -6,6 +6,7 @@ import {
 	buildAteamApi,
 	createRpcClient,
 	type NativeClientApi,
+	serverHandshake,
 	wsClientTransport,
 } from "@ateam/protocol";
 import { WebSocketServer } from "ws";
@@ -92,6 +93,61 @@ describe("buildAteamApi over a real WebSocket (the phone's transport)", () => {
 		expect(updated).toContain(task.id);
 
 		client.close();
+		wss.close();
+	});
+});
+
+// A phone on a busy box was sent every terminal's output and dropped what it did
+// not show (v47). Over the socket it really uses: scoped, it is sent the terminals
+// it watches, and a desktop on the same box is still sent them all.
+describe("terminal output scoped to what a client shows, over a real WebSocket", () => {
+	it("sends a scoped phone only the terminals it watches, and an unscoped client all", async () => {
+		const db = createTestDb();
+		const engine = makeEngine(db);
+		const ee = new EventEmitter();
+		(engine as unknown as { on: unknown }).on = (event: string, cb: (p: unknown) => void) => {
+			ee.on(event, cb);
+			return () => ee.off(event, cb);
+		};
+		const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		wss.on("connection", (sock) =>
+			serveRpc(engine, createDispatcher(engine), wsServerTransport(sock)),
+		);
+		await new Promise<void>((resolve) => wss.once("listening", resolve));
+		const { port } = wss.address() as AddressInfo;
+
+		const phoneWire = wsClientTransport(`ws://127.0.0.1:${port}`);
+		const phoneRpc = createRpcClient(phoneWire.transport);
+		const phone = buildAteamApi(phoneRpc, native);
+		const deskWire = wsClientTransport(`ws://127.0.0.1:${port}`);
+		const deskRpc = createRpcClient(deskWire.transport);
+		const desk = buildAteamApi(deskRpc, native);
+		await serverHandshake(phoneRpc, undefined, undefined, true);
+		await serverHandshake(deskRpc);
+
+		const onPhone: string[] = [];
+		const onDesk: string[] = [];
+		phone.pty.onData((e) => onPhone.push(e.terminalId));
+		desk.pty.onData((e) => onDesk.push(e.terminalId));
+		const chunk = (terminalId: string, seq: number) => ({ terminalId, data: "x", seq });
+		const settle = () => new Promise((r) => setTimeout(r, 30));
+
+		const release = await phone.pty.watch("shown");
+		ee.emit("ptyData", chunk("shown", 1));
+		ee.emit("ptyData", chunk("hidden", 1));
+		await settle();
+		expect(onPhone).toEqual(["shown"]);
+		expect(onDesk).toEqual(["shown", "hidden"]);
+
+		release();
+		await settle();
+		ee.emit("ptyData", chunk("shown", 2));
+		await settle();
+		expect(onPhone).toEqual(["shown"]);
+		expect(onDesk).toEqual(["shown", "hidden", "shown"]);
+
+		phoneWire.close();
+		deskWire.close();
 		wss.close();
 	});
 });

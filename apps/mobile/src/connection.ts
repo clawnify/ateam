@@ -218,9 +218,12 @@ export async function connect(
 	try {
 		// A bad host / firewalled port leaves the socket hanging with no error, so
 		// cap the handshake — the UI must not wait forever on connect.
-		// With the phone's time zone (v44), for the reminders agents set there.
+		// With the phone's time zone (v44), for the reminders agents set there. And
+		// scoped (v47): the box sends the output of the terminals the phone shows
+		// (usePty asks for each), not of every terminal on it; one before v47 ignores
+		// this and sends all, which the screens filter by id as they always did.
 		const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-		info = await withTimeout(serverHandshake(raw, opts.token, timeZone), CONNECT_TIMEOUT_MS);
+		info = await withTimeout(serverHandshake(raw, opts.token, timeZone, true), CONNECT_TIMEOUT_MS);
 		// A locked box gives an unpaired phone nothing but a way to pair: say so
 		// rather than hold a connection that can't be used.
 		if (info.pairing?.state === "needed") throw new Error(NEEDS_PAIRING);

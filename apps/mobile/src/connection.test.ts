@@ -67,6 +67,20 @@ describe("connect", () => {
 		}
 	});
 
+	test("says in its hello that it shows only some terminals, so the box scopes its output (v47)", async () => {
+		const hellos: unknown[][] = [];
+		const box = fakeBox(PROTOCOL_VERSION, undefined, (method, args) => {
+			if (method === "system:hello") hellos.push(args);
+		});
+		try {
+			const c = await connect(`ws://127.0.0.1:${box.port}`);
+			c.close();
+			expect(hellos[0]?.[0]).toMatchObject({ ptyScoped: true });
+		} finally {
+			box.stop(true);
+		}
+	});
+
 	test("a box on this protocol is not flagged", async () => {
 		const c = await connect(`ws://127.0.0.1:${level.port}`);
 		try {
