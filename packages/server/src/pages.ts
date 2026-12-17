@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, repo, type TaskPage } from "@ateam/db";
-import type { PageFiles } from "./page-files";
+import { copyRoots, type PageFiles } from "./page-files";
 
 /** Room for a self-contained page with its data inlined; libraries load from a CDN. */
 export const MAX_PAGE_BYTES = 200_000;
@@ -100,7 +100,9 @@ export async function applyShowPage(
 		);
 		if (!verdict.ok) return verdict;
 		const at = previous ? Math.max(now, previous.at + 1) : now;
-		const staged = pageFiles ? await pageFiles.stage(pageId, previous?.at, req.files, at) : null;
+		const staged = pageFiles
+			? await pageFiles.stage(pageId, previous?.at, req.files, at, copyRoots(task.worktreePath))
+			: null;
 		if (staged && !staged.ok) return staged;
 		try {
 			savePage(db, task.id, verdict.title, verdict.html, at, false, pageId);

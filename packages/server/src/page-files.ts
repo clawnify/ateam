@@ -19,6 +19,13 @@
  * failed or interrupted show leaves the page as it was. Folders no saved page
  * names are swept (PageFiles.sweep).
  *
+ * What a page may copy from is limited to places its agent already reaches
+ * without asking: its task's folder and the temp folders (copyRoots). The
+ * engine reads with the user's full rights and the page may send what it holds
+ * to any https host, so a path anywhere else (an ssh key, a token file) would
+ * let an agent past its own CLI's read permission. Links are followed and the
+ * place they lead to is checked.
+ *
  * All of them together stay under a budget (MAX_TOTAL_FILES_BYTES, per engine):
  * past it the oldest pages lose their files, and keep their HTML and a marker
  * that says so (PageFiles.trim), which the page's frame shows.
@@ -32,11 +39,13 @@ import {
 	mkdir,
 	readdir,
 	readFile,
+	realpath,
 	rm,
 	stat,
 	writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 
 export const MAX_PAGE_FILE_BYTES = 10_000_000;
@@ -83,6 +92,22 @@ async function folderBytes(dir: string): Promise<number> {
 	return total;
 }
 
+/** Where a page may copy from for a task whose folder is `worktree`. */
+export const copyRoots = (worktree: string): string[] => [worktree, tmpdir(), "/tmp", "/var/tmp"];
+
+/** The roots as the filesystem names them (links resolved), the ones that exist. */
+async function realRoots(roots: string[]): Promise<string[]> {
+	const out: string[] = [];
+	for (const root of roots) {
+		const real = await realpath(root).catch(() => null);
+		if (real) out.push(real);
+	}
+	return out;
+}
+
+const within = (path: string, roots: string[]) =>
+	roots.some((root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep));
+
 /** A path as the page names it ("rows.json", "pages/p025.webp"), checked
  *  before it touches a filesystem path: no absolute paths, no `..`. */
 export function servedPathError(path: string): string | null {
@@ -106,20 +131,31 @@ type Source = { from: string; size: number; kept?: boolean };
 /** Every file under a folder, by its path inside it; dot files and folders,
  *  names no page could load, and links to folders left out. Stops past the
  *  page's file cap. */
-async function walk(dir: string, prefix: string, out: Map<string, Source>): Promise<string | null> {
+async function walk(
+	dir: string,
+	prefix: string,
+	out: Map<string, Source>,
+	/** Where a link may lead (real paths); not given for a folder of our own. */
+	roots?: string[],
+): Promise<string | null> {
 	const entries = await readdir(dir, { withFileTypes: true });
 	for (const e of entries) {
 		if (servedPathError(e.name)) continue;
 		const from = join(dir, e.name);
 		const path = prefix ? `${prefix}/${e.name}` : e.name;
 		if (e.isDirectory()) {
-			const err = await walk(from, path, out);
+			const err = await walk(from, path, out, roots);
 			if (err) return err;
 			continue;
 		}
 		if (!e.isFile() && !e.isSymbolicLink()) continue;
 		const s = await stat(from).catch(() => null);
 		if (!s?.isFile()) continue;
+		if (e.isSymbolicLink() && roots) {
+			const target = await realpath(from).catch(() => null);
+			if (!target || !within(target, roots))
+				return `"${path}" is a link that leaves the folders a page may copy from`;
+		}
 		out.set(path, { from, size: s.size });
 		if (out.size > MAX_PAGE_FILES) return `more than ${MAX_PAGE_FILES} files`;
 	}
@@ -201,6 +237,8 @@ export class PageFiles {
 		previousAt: number | undefined,
 		changes: unknown,
 		at: number,
+		/** Where `from` may be (copyRoots of the task). */
+		roots: string[],
 	): Promise<StageResult> {
 		const fail = (reason: string) => ({ ok: false as const, reason: `files: ${reason}` });
 		if (changes !== undefined && changes !== null && !Array.isArray(changes))
@@ -214,6 +252,7 @@ export class PageFiles {
 				"this page's files were removed to free disk space, so a revision would leave most of them missing; show the page again as a new one (no pageId) with all its files",
 			);
 
+		const realFrom = await realRoots(roots);
 		const files =
 			previousAt === undefined
 				? new Map<string, Source>()
@@ -238,12 +277,18 @@ export class PageFiles {
 			if (!isAbsolute(from)) return fail(`"${from}" is not an absolute path`);
 			const s = await stat(from).catch(() => null);
 			if (!s) return fail(`"${from}" does not exist`);
+			// Copied from where it really is, checked now: a link is followed here, once.
+			const where = await realpath(from).catch(() => null);
+			if (!where || !within(where, realFrom))
+				return fail(
+					`"${from}" is outside this task's folder and the temp folders, the only places a page copies from; copy it into one of them first`,
+				);
 			if (s.isFile()) {
 				if (whole) return fail(`"." takes a folder, and "${from}" is a file`);
-				files.set(path, { from, size: s.size });
+				files.set(path, { from: where, size: s.size });
 			} else if (s.isDirectory()) {
 				const found = new Map<string, Source>();
-				const err = await walk(from, "", found).catch((e: Error) => e.message);
+				const err = await walk(where, "", found, realFrom).catch((e: Error) => e.message);
 				if (err) return fail(`"${from}": ${err}`);
 				if (!found.size) return fail(`the folder "${from}" has no files to serve`);
 				for (const [rel, src] of found) files.set(whole ? rel : `${path}/${rel}`, src);

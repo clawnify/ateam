@@ -156,7 +156,7 @@ const PAGE_FILES_SCHEMA = {
 			from: {
 				type: "string",
 				description:
-					"Absolute path of a file or a folder on this machine. A folder serves every file under it (dot files left out).",
+					"Absolute path of a file or a folder on this machine, inside this task's folder or a temp folder (copy it into one first; a page copies from nowhere else, links included). A folder serves every file under it (dot files left out).",
 			},
 			remove: {
 				type: "boolean",

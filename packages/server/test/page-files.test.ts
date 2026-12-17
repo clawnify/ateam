@@ -432,3 +432,64 @@ describe("the budget across pages", () => {
 		expect(existsSync(join(small.root, a))).toBe(false);
 	});
 });
+
+describe("where a page may copy from", () => {
+	// This file is outside every allowed place (not in a worktree under test, not in a temp folder).
+	const outside = import.meta.path;
+	const refused = /outside this task's folder and the temp folders/;
+
+	it("refuses a file or folder elsewhere on the machine, and saves no page", async () => {
+		for (const from of [outside, dirname(outside)]) {
+			const res = await show({ html: "x", files: [{ path: "k", from }] });
+			expect(res.ok).toBe(false);
+			expect(res.reason).toMatch(refused);
+		}
+		expect(repo.getTask(db, task.id)?.page).toBeNull();
+		expect(existsSync(store.root) ? await readdir(store.root) : []).toEqual([]);
+	});
+
+	it("is not fooled by .. in the path", async () => {
+		const sneaky = `${tmp}/../../../../../../../../../../etc/hosts`;
+		const res = await show({ html: "x", files: [{ path: "h", from: sneaky }] });
+		expect(res.ok).toBe(false);
+		expect(res.reason).toMatch(refused);
+	});
+
+	it("follows a link to where it leads: out is refused, in is fine", async () => {
+		await mkdir(src, { recursive: true });
+		await symlink(outside, join(src, "leak.txt"));
+		const direct = await show({ html: "x", files: [{ path: "k", from: join(src, "leak.txt") }] });
+		expect(direct.ok).toBe(false);
+		expect(direct.reason).toMatch(refused);
+
+		const inFolder = await show({ html: "x", files: [{ path: "d", from: src }] });
+		expect(inFolder.ok).toBe(false);
+		expect(inFolder.reason).toContain("is a link that leaves the folders a page may copy from");
+		expect(repo.getTask(db, task.id)?.page).toBeNull();
+
+		// A link between two allowed places is an ordinary file.
+		const real = await put("real.txt", "inside");
+		await rm(join(src, "leak.txt"));
+		await symlink(real, join(src, "alias.txt"));
+		const ok = await show({ html: "x", files: [{ path: "a.txt", from: join(src, "alias.txt") }] });
+		expect(ok.ok).toBe(true);
+		expect(await served(latestPageId(), "a.txt")).toBe("inside");
+	});
+
+	it("copies from the task's own folder even where that is not a temp folder", async () => {
+		const wt = join(tmp, "worktree");
+		await mkdir(join(wt, "out"), { recursive: true });
+		await mkdir(join(tmp, "elsewhere"), { recursive: true });
+		await writeFile(join(wt, "out", "a.txt"), "mine");
+		await writeFile(join(tmp, "elsewhere", "b.txt"), "not mine");
+		// Roots are what the caller says: here only the worktree, not the temp folder holding it.
+		const roots = [wt];
+		const stage = (from: string) =>
+			store.exclusive("p1", () => store.stage("p1", undefined, [{ path: "f", from }], 100, roots));
+		const inside = await stage(join(wt, "out", "a.txt"));
+		expect(inside.ok).toBe(true);
+		if (inside.ok) await inside.staged.abort();
+		const outsideRoots = await stage(join(tmp, "elsewhere", "b.txt"));
+		expect(outsideRoots.ok).toBe(false);
+	});
+});
