@@ -16,8 +16,11 @@ function fixture() {
 	let awake = true;
 	let connection = randomUUID();
 	const sent: string[] = [];
+	let asked = 0;
 	const host = new MacBrowser(
-		() => {},
+		(request) => {
+			if (request) asked++;
+		},
 		() => awake,
 		async (scope) => {
 			sent.push(scope);
@@ -42,6 +45,7 @@ function fixture() {
 	return {
 		host,
 		sent,
+		asked: () => asked,
 		reconnect: () => {
 			connection = randomUUID();
 		},
@@ -85,13 +89,13 @@ test("two tasks and a second terminal of the same task need separate decisions",
 
 test("Stop, session exit, lock and wake, and a restart require fresh approval", async () => {
 	const { host, call, sent, pending, lock, wake } = fixture();
-	for (const reason of ["stop", "exit", "lock"]) {
+	for (const reason of ["stop", "lock", "exit"]) {
 		const running = call();
 		const id = await pending();
 		host.decide(id, true);
 		await running;
 		if (reason === "stop") host.decide(id, false);
-		if (reason === "exit") host.end("box", a.terminalId);
+		if (reason === "exit") host.sessionEnded("box", a.terminalId);
 		if (reason === "lock") {
 			lock();
 			await expect(call()).rejects.toThrow("unavailable");
@@ -106,7 +110,16 @@ test("Stop, session exit, lock and wake, and a restart require fresh approval", 
 			() => true,
 		).list(),
 	).toEqual([]);
-	expect(new Set(sent).size).toBe(3);
+	// After Stop and after a lock, the next Allow finds the session's own tab
+	// group again. Once the session has ended, its group is not handed out.
+	const after = call();
+	host.decide(await pending(), true);
+	await after;
+	expect(sent).toHaveLength(4);
+	expect(sent[1]).toBe(sent[0]);
+	expect(sent[2]).toBe(sent[0]);
+	expect(sent[3]).not.toBe(sent[0]);
+	host.end();
 });
 
 test("expiry is enforced even if the OS delays timers", async () => {
@@ -180,24 +193,91 @@ test("Stop during dispatch aborts the request and suppresses a late reply", asyn
 	await expect(operation).rejects.toThrow("ended");
 });
 
-test("cancelling the waiting read removes its prompt; changing Chrome requires new consent", async () => {
-	const { host, call, sent, pending, reconnect } = fixture();
+test("a cancelled read leaves its prompt up for the retry; changing Chrome requires new consent", async () => {
+	const { host, call, sent, pending, reconnect, asked } = fixture();
 	const abandoned = call();
-	await pending();
+	const id = await pending();
 	const rejected = abandoned.then(() => "", (err) => err.message);
 	await call(
 		a,
 		JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }),
 	);
 	expect(await rejected).toContain("ended");
-	expect(host.list()).toHaveLength(0);
 	expect(sent).toHaveLength(0);
+	// The agent's client gave up waiting; its retry joins the same prompt.
 	const first = call();
-	host.decide(await pending(), true);
+	expect(await pending()).toBe(id);
+	expect(asked()).toBe(1);
+	host.decide(id, true);
 	await first;
 	reconnect();
 	const second = call();
 	host.decide(await pending(), false);
 	await expect(second).rejects.toThrow();
 	expect(sent).toHaveLength(1);
+});
+
+test("a dropped box connection ends the calls in flight, not the grant or a waiting request", async () => {
+	const { host, call, sent, pending, asked } = fixture();
+	try {
+		const waiting = call();
+		const id = await pending();
+		const dropped = waiting.then(
+			() => "",
+			(err) => err.message,
+		);
+		host.disconnected("box");
+		expect(await dropped).toContain("ended");
+		expect(host.list().map((s) => s.id)).toEqual([id]);
+		const retry = call();
+		expect(await pending()).toBe(id);
+		host.decide(id, true);
+		await retry;
+		host.disconnected("box");
+		await call();
+		expect(host.list().map((s) => [s.id, s.state])).toEqual([[id, "allowed"]]);
+		expect(sent).toHaveLength(2);
+		expect(sent[1]).toBe(sent[0]);
+		expect(asked()).toBe(1);
+	} finally {
+		host.end();
+	}
+});
+
+test("a dropped box connection aborts a dispatch in flight", async () => {
+	let signal: AbortSignal | undefined;
+	let began!: () => void;
+	const started = new Promise<void>((resolve) => {
+		began = resolve;
+	});
+	const host = new MacBrowser(
+		() => {},
+		() => true,
+		async (_scope, _raw, cancel) => {
+			signal = cancel;
+			began();
+			await new Promise((resolve) => cancel.addEventListener("abort", resolve));
+			return { status: 200, body: "late result" };
+		},
+		async () => "test-connection",
+	);
+	const operation = host.call(
+		"box",
+		a,
+		raw,
+		async () => "First",
+		() => true,
+	);
+	await Bun.sleep(0);
+	const [request] = host.list();
+	assert(request);
+	host.decide(request.id, true);
+	await started;
+	host.disconnected("other box");
+	expect(signal?.aborted).toBe(false);
+	host.disconnected("box");
+	expect(signal?.aborted).toBe(true);
+	await expect(operation).rejects.toThrow("ended");
+	expect(host.list().map((s) => s.state)).toEqual(["allowed"]);
+	host.end();
 });

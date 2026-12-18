@@ -126,7 +126,7 @@ export function startMacLink(
 			on() && host.boxLink(alias) === link && joined.get(alias)?.browserSelected === true;
 		const endSession = (event: unknown) => {
 			const id = (event as { terminalId?: string })?.terminalId;
-			if (id) browser?.end(alias, id);
+			if (id) browser?.sessionEnded(alias, id);
 		};
 		const exit = link.rpc.on("ptyExit", endSession);
 		const quit = link.rpc.on("agentQuit", endSession);
@@ -157,7 +157,8 @@ export function startMacLink(
 		const stop = () => {
 			exit();
 			quit();
-			browser?.end(alias);
+			// Only this connection ended: Mac Chrome grants carry over to the next one.
+			browser?.disconnected(alias);
 			stopServing();
 			// serveRpc keeps answering until its connection ends: take the reader away.
 			link.back.onFrame(() => {});
@@ -182,6 +183,8 @@ export function startMacLink(
 			return;
 		}
 		problems.delete(alias);
+		// Chrome on this Mac was turned off for the box while it was away.
+		if (browserSelected !== true) browser?.end(alias);
 		const detach = links.attach(alias, link.rpc, BOX_AWAY);
 		attached.add(alias);
 		joined.set(alias, {
@@ -203,10 +206,12 @@ export function startMacLink(
 			() => {},
 		);
 		leave(alias);
+		browser?.end(alias);
 	};
 
 	const leaveAll = async () => {
 		await Promise.all([...joined].map(([alias, j]) => withdraw(alias, j)));
+		browser?.end();
 		for (const alias of attached) links.drop(alias);
 		attached.clear();
 		problems.clear();
@@ -219,6 +224,7 @@ export function startMacLink(
 		);
 		for (const alias of [...attached]) {
 			if (!out(alias)) continue;
+			browser?.end(alias);
 			links.drop(alias);
 			attached.delete(alias);
 			problems.delete(alias);
@@ -246,6 +252,7 @@ export function startMacLink(
 		leave(alias);
 		problems.delete(alias);
 		if (change === "forgotten") {
+			browser?.end(alias);
 			links.drop(alias);
 			attached.delete(alias);
 		}

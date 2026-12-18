@@ -362,11 +362,14 @@ browser operations. Desktop control, shortcuts and batches are unavailable.
 
 After approval, the session toolbar shows **Mac Chrome** and its end time.
 Choose **Stop** there to end access. Access also ends when the terminal
-exits, the connection drops, the Mac locks or sleeps, Ateam restarts, or one
-hour passes. Changing the connected Chrome profile requires fresh approval. A
-cancelled request waiting for approval is discarded. A browser action already
-sent to Chrome can finish. Waking the
-Mac requires a fresh approval. Drag the box's wire off, or choose **Use its own
+exits, the Mac locks or sleeps, Ateam restarts, or one hour passes. Changing
+the connected Chrome profile requires fresh approval. When the box's connection
+drops, the browser action in progress ends, and access carries on once the box
+reconnects, until its end time. A request waiting for approval stays open for
+its 90 seconds even if the agent stops waiting; the agent's next browser action
+waits on the same request. A browser action already sent to Chrome can finish.
+Waking the Mac requires a fresh approval. A session approved again gets back
+the tab group it already had. Drag the box's wire off, or choose **Use its own
 Chrome** in its **···** menu, to turn off the route for that box. Lead fallback still takes messages while the Mac sleeps.
 
 #### Share Chrome hosted on a box
