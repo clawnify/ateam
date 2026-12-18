@@ -825,6 +825,19 @@ seconds later and its agents never stop. `systemctl stop` and `restart` are
 unaffected. A unit written by an older installer lacks the line until the box is
 updated; `journalctl -u ateam` then shows `code=killed, signal=TERM` and no restart.
 
+The third cause freezes the whole box rather than the daemon. One runaway process,
+such as a test run that crawls the whole disk, fills memory and then swap, and the
+kernel's OOM killer waits until both are completely gone. Until then the box only
+swaps: every agent, the engine and Tailscale stop answering, while Tailscale can
+still list the box as online. We measured 22 minutes of that on a 16 GB box. So
+wherever it installs the system unit, the installer also installs
+[earlyoom](https://github.com/rfjakob/earlyoom), which ends the largest process once
+available memory and free swap are both under 10% and passes over the engine for
+the same `OOMScoreAdjust=-500`. Not `systemd-oomd`: it ends whole cgroups, and all
+of a box's agents share the PTY daemon's, so it would end every agent at once. A box
+set up before this gets earlyoom on its next update; a re-run leaves one you turned
+off as it is. `journalctl -u earlyoom | grep sending` lists what it ended.
+
 Which one you have:
 
 ```bash
@@ -851,6 +864,7 @@ The connection menu surfaces the real error inline. Common ones:
 | The agent picker is empty | The agent CLI isn't on the box's interactive login PATH: `ssh <box> "bash -ilc 'command -v claude'"`. |
 | **"<Agent> isn't installed here"** when a task or loop starts | Exactly what it says, checked against the login shell the launch uses. It is normal for an agent that *used* to work: an uninstall, or a PATH that moved under a reboot, takes it away from a task or loop that is still pinned to it. Install it from the composer's agent picker (**Install** next to the greyed-out agent, which runs the official installer on that environment), or repoint the task/loop at an agent the machine has. Installing anywhere else works too — a terminal, `brew` — and the app picks it up without a restart. A loop keeps its task across the failure, so nothing accumulates while it is broken. |
 | The iOS app won't connect (but the desktop does) | The daemon is down — the desktop restarts one over SSH just by connecting, so it hides this. Check `systemctl status ateam` (or `--user`, depending on the unit); if it was OOM-killed, `journalctl -u ateam \| grep oom` shows it. See [Keeping the daemon alive](#keeping-the-daemon-alive). |
+| The Mac, the phone and other boxes all lose a box at once, though Tailscale lists it as online | The box is out of memory and swapping, so nothing on it gets to run. It comes back when the kernel or earlyoom ends the runaway process; `journalctl -k \| grep -i 'killed process'` and `journalctl -u earlyoom \| grep sending` name it. A box without earlyoom (set up before it, or with no apt) can stay frozen for many minutes: update the box once it answers, or restart it from the provider's console. See [Keeping the daemon alive](#keeping-the-daemon-alive). |
 | The iOS app won't connect | In order: is Tailscale's VPN toggle on on the phone (green only proves the path, not that anything is listening); is a daemon running at all (`systemctl status ateam`, or `--user` for a user unit); does it say `also listening on ws://…` (if not, it started before the address was set: check `~/.ateam/ws-addr` and restart it); does `sudo ufw status` allow the **tailscale0 interface**, not just port 22. |
 
 ## Notes

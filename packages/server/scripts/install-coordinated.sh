@@ -15,7 +15,9 @@
 #                   otherwise: only the former can stop the kernel from picking the
 #                   daemon over the agents it supervises. On a Sprite (no systemd), a
 #                   Sprite service, which starts the engine when the Sprite boots.
-#                   A re-run on a box that already has either keeps it.
+#                   A re-run on a box that already has either keeps it. With the
+#                   system unit it also installs earlyoom (apt), which ends a runaway
+#                   process before it freezes the box.
 #   --tailscale     also join your tailnet and open the phone's port on it (implies
 #                   --service). Installs Tailscale if it's missing and starts it,
 #                   then prints a link to approve the box with, unless TS_AUTHKEY is
@@ -861,6 +863,41 @@ elif [ "$WANT_SERVICE" = 1 ]; then
 	*) die "service is up but the handshake failed: ${HELLO:-<no reply>} ($SYSTEMCTL status ateam)" ;;
 	esac
 	info "serving: $HELLO"
+
+	# A runaway process must not freeze the box. The kernel's OOM killer acts only once
+	# memory AND swap are both gone, and until then the box swaps without end: on
+	# 2026-12-18 one agent's runaway test (9.1 GB) kept a 16 GB box swapping for 22
+	# minutes, every agent, this engine and Tailscale frozen with it, the phone and the
+	# Mac unable to reach it, before the kernel killed it. earlyoom, with its package
+	# defaults, ends the largest process once available memory and free swap are both
+	# under 10%, and passes over this daemon thanks to the OOMScoreAdjust above. Not
+	# systemd-oomd: it kills whole cgroups, and every agent on a box shares the PTY
+	# daemon's, so it would end them all at once. Installed once: a re-run leaves an
+	# installed earlyoom as it is, so an owner who turned it off keeps it off. Never
+	# fatal: without it the box works as it did before.
+	if [ "$SERVICE_SCOPE" = system ]; then
+		if ! command -v earlyoom >/dev/null 2>&1; then
+			step "install earlyoom (ends a runaway process before it freezes the box)"
+			if ! command -v apt-get >/dev/null 2>&1; then
+				info "WARNING: no apt-get on this box: install earlyoom with its package manager"
+			else
+				# Best effort: one broken third-party source fails `update` without
+				# stopping the install, which then decides.
+				sudo apt-get -o DPkg::Lock::Timeout=60 update -qq >/dev/null 2>&1 || true
+				if sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 \
+					install -y -qq earlyoom >/dev/null 2>&1; then
+					sudo systemctl enable --now earlyoom.service >/dev/null 2>&1 || true
+				else
+					info "WARNING: apt-get could not install earlyoom (sudo apt-get install earlyoom shows why)"
+				fi
+			fi
+		fi
+		if systemctl is-active --quiet earlyoom.service; then
+			info "earlyoom active: a runaway process is ended before it freezes the box"
+		elif command -v earlyoom >/dev/null 2>&1; then
+			info "earlyoom is installed but not running: sudo systemctl enable --now earlyoom"
+		fi
+	fi
 
 	if [ "$SERVICE_SCOPE" = user ]; then
 		info ""
