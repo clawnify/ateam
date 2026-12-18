@@ -151,8 +151,12 @@ export class MacBrowser {
 		this.scopes.delete(key);
 		this.scopes.set(key, scope);
 		if (this.scopes.size > MAX_SCOPES) {
-			const oldest = this.scopes.keys().next().value;
-			if (oldest !== undefined) this.scopes.delete(oldest);
+			const live = new Set([...this.grants.values()].map((g) => g.scope));
+			for (const [other, held] of this.scopes) {
+				if (other === key || live.has(held)) continue;
+				this.scopes.delete(other);
+				break;
+			}
 		}
 		return scope;
 	}

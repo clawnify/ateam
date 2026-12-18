@@ -281,3 +281,28 @@ test("a dropped box connection aborts a dispatch in flight", async () => {
 	expect(host.list().map((s) => s.state)).toEqual(["allowed"]);
 	host.end();
 });
+
+test("a session with a live grant keeps its tab group when the remembered list is full", async () => {
+	const { host, call, sent, pending } = fixture();
+	try {
+		const first = call();
+		const id = await pending();
+		host.decide(id, true);
+		await first;
+		// 256 other sessions ask and are declined, filling the remembered list.
+		for (let i = 0; i < 256; i++) {
+			const other = { taskId: randomUUID(), terminalId: randomUUID() };
+			const asking = call(other).catch(() => {});
+			host.decide(await pending(other), false);
+			await asking;
+		}
+		host.decide(id, false);
+		const again = call();
+		host.decide(await pending(), true);
+		await again;
+		expect(sent).toHaveLength(2);
+		expect(sent[1]).toBe(sent[0]);
+	} finally {
+		host.end();
+	}
+});

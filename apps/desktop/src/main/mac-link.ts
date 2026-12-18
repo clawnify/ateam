@@ -70,6 +70,18 @@ async function liveTaskName(link: BoxLink, { taskId, terminalId }: BrowserCaller
 	return task.name;
 }
 
+/** Whether the box still runs an agent in this task session's terminal. */
+async function sessionRuns(link: BoxLink, { taskId, terminalId }: BrowserCaller) {
+	const sessions = await withTimeout(
+		link.rpc.call(CH.ptyListForTask, [taskId]) as Promise<SessionDTO[] | undefined>,
+		OFFER_TIMEOUT_MS,
+		"the task session",
+	);
+	return (sessions ?? []).some(
+		(s) => s.taskId === taskId && s.terminalId === terminalId && runsAgent(s),
+	);
+}
+
 /** `name` is what this Mac is called on the boxes (host.ts macLabel). Free of
  *  Electron, so a script can run it against a real box (wiki, testing/box-e2e). */
 export function startMacLink(
@@ -94,6 +106,9 @@ export function startMacLink(
 	const attached = new Set<string>();
 	const joining = new Map<string, Promise<void>>();
 	const problems = new Map<string, string>();
+	// The box (its installation) each alias last linked as. Mac Chrome grants
+	// carry over a reconnect only to that same box.
+	const identities = new Map<string, string | undefined>();
 	const on = () => readSettings().settings.client.macLink;
 	/** A box taken out of Linked on the Settings → Boxes map isn't linked with this Mac. */
 	const out = (alias: string) => (readSettings().settings.client.unlinked ?? []).includes(alias);
@@ -183,8 +198,12 @@ export function startMacLink(
 			return;
 		}
 		problems.delete(alias);
-		// Chrome on this Mac was turned off for the box while it was away.
-		if (browserSelected !== true) browser?.end(alias);
+		// Chrome on this Mac was turned off for the box while it was away, or
+		// another box now answers to its name.
+		const sameBox =
+			!identities.has(alias) || (!!link.identity && identities.get(alias) === link.identity);
+		if (browserSelected !== true || !sameBox) browser?.end(alias);
+		identities.set(alias, link.identity);
 		const detach = links.attach(alias, link.rpc, BOX_AWAY);
 		attached.add(alias);
 		joined.set(alias, {
@@ -196,6 +215,16 @@ export function startMacLink(
 			},
 		});
 		log(`[ateam] this Mac is linked with ${alias}`);
+		if (browser) void endGone(alias, link);
+	};
+
+	// A session that ended while its box was away sent an exit this Mac never heard.
+	const endGone = async (alias: string, link: BoxLink) => {
+		for (const s of browser?.list() ?? []) {
+			if (s.box !== alias) continue;
+			const runs = await sessionRuns(link, s).catch(() => true);
+			if (!runs && host.boxLink(alias) === link) browser?.sessionEnded(alias, s.terminalId);
+		}
 	};
 
 	const joinAll = () => Promise.all(host.heldBoxes().map((alias) => join(alias)));
@@ -253,6 +282,7 @@ export function startMacLink(
 		problems.delete(alias);
 		if (change === "forgotten") {
 			browser?.end(alias);
+			identities.delete(alias);
 			links.drop(alias);
 			attached.delete(alias);
 		}
