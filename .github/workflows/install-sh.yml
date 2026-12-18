@@ -200,6 +200,10 @@ jobs:
           echo "oom_score_adj $(cat "/proc/$main/oom_score_adj")"
           [ "$(cat "/proc/$main/oom_score_adj")" = -500 ]
           echo "$main" >"$RUNNER_TEMP/main.pid"
+          # Beside the system unit: earlyoom, so a runaway process can't freeze the box.
+          grep -F 'install earlyoom' "$RUNNER_TEMP/install.log"
+          grep -F 'earlyoom active' "$RUNNER_TEMP/install.log"
+          systemctl is-active earlyoom.service
       # A box whose browser an older release installed: TaskWindow behind this
       # release's pin, run by the system unit install-browser.sh writes. Chrome
       # itself isn't needed to update the daemon.
@@ -243,6 +247,12 @@ jobs:
           echo "MainPID $old -> $main; daemons: $daemons"
           [ "$main" != "$old" ]
           [ "$daemons" = "$main" ]
+          # Installed once: the re-run finds earlyoom and leaves it as it is. (Not
+          # `! grep`: bash's -e ignores a negated command, so it could never fail.)
+          if grep -F 'install earlyoom' "$RUNNER_TEMP/rerun.log"; then
+            echo "the re-run installed earlyoom again"; exit 1
+          fi
+          grep -F 'earlyoom active' "$RUNNER_TEMP/rerun.log"
       # An agent on the box freeing port 8787 for wrangler dev SIGTERMs whatever
       # listens there, as the box user. systemd counts that as a clean exit, so
       # the unit must force a restart or the engine stays down (2026-12-09).
@@ -266,6 +276,24 @@ jobs:
           done
           echo "daemons: $daemons"
           [ "$daemons" = "$main" ]
+      # What earlyoom is for (2026-12-18): one agent's runaway test filled memory and
+      # swap, and the box swapped for 22 minutes with every agent, the engine and
+      # Tailscale frozen, until the kernel killed it. A runaway started as the box
+      # user must be ended by earlyoom, not the kernel, and the engine must outlive it.
+      - name: Check earlyoom ends a runaway process and spares the engine
+        run: |
+          free -m
+          engine="$(systemctl show -p MainPID --value ateam.service)"
+          since="$(date '+%Y-%m-%d %H:%M:%S')"
+          rc=0
+          sudo -u tester timeout 300 tail /dev/zero || rc=$?
+          echo "runaway exited $rc (124: still running after 300 s, nothing ended it)"
+          [ "$rc" != 124 ]
+          sudo journalctl -u earlyoom --since "$since" --no-pager | grep -E 'sending SIG(TERM|KILL) to process [0-9]+ uid [0-9]+ "tail"'
+          systemctl is-active ateam.service
+          main="$(systemctl show -p MainPID --value ateam.service)"
+          echo "engine MainPID $engine -> $main"
+          [ "$main" = "$engine" ]
       - name: Check the re-run moved TaskWindow to this release's pin
         run: |
           pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
