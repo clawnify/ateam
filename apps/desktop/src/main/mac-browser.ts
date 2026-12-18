@@ -21,6 +21,9 @@ interface Grant {
 
 const APPROVAL_MS = 90_000;
 const GRANT_MS = 60 * 60_000;
+// Task sessions whose TaskWindow scope is remembered; past this the oldest is
+// forgotten (its next grant starts a new tab group).
+const MAX_SCOPES = 256;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const discovery = new Set(["initialize", "ping", "notifications/initialized", "tools/list"]);
 
@@ -85,12 +88,15 @@ async function dispatch(scope: string, body: string, signal: AbortSignal, connec
 }
 
 /** Mac-local authority. The renderer sees decision IDs, never the browser capability.
- * Each call captures its grant object, so Stop followed by Allow cannot revive it. */
+ * Each call captures its grant object, so Stop followed by Allow cannot revive it.
+ * A task session keeps one TaskWindow scope across its grants, so a new Allow
+ * finds the tab group it already had instead of opening another. */
 export class MacBrowser {
 	private readonly grants = new Map<string, Grant>();
+	private readonly scopes = new Map<string, string>();
 	private readonly calls = new Map<
 		string,
-		{ box: string; terminalId: string; cancel: AbortController; grant?: Grant }
+		{ box: string; terminalId: string; cancel: AbortController }
 	>();
 
 	constructor(
@@ -121,6 +127,38 @@ export class MacBrowser {
 			if ((!box || g.view.box === box) && (!terminalId || g.view.terminalId === terminalId))
 				this.remove(g);
 		}
+	}
+
+	/** The task session is over: its grant ends and its tab group is not handed out again. */
+	sessionEnded(box: string, terminalId: string) {
+		this.end(box, terminalId);
+		for (const key of this.scopes.keys()) {
+			const [b, , t] = JSON.parse(key) as string[];
+			if (b === box && t === terminalId) this.scopes.delete(key);
+		}
+	}
+
+	/** The box's connection ended. Its calls in flight end; grants and waiting
+	 * requests stay, and the box's next connection carries on with them. */
+	disconnected(box: string) {
+		for (const op of this.calls.values()) if (op.box === box) op.cancel.abort();
+	}
+
+	private scopeFor(box: string, caller: BrowserCaller) {
+		const key = JSON.stringify([box, caller.taskId, caller.terminalId]);
+		const scope = this.scopes.get(key) ?? randomUUID();
+		// Last used goes last, so the first key is the one to forget.
+		this.scopes.delete(key);
+		this.scopes.set(key, scope);
+		if (this.scopes.size > MAX_SCOPES) {
+			const live = new Set([...this.grants.values()].map((g) => g.scope));
+			for (const [other, held] of this.scopes) {
+				if (other === key || live.has(held)) continue;
+				this.scopes.delete(other);
+				break;
+			}
+		}
+		return scope;
 	}
 
 	decide(id: string, allow: boolean) {
@@ -163,7 +201,7 @@ export class MacBrowser {
 				state: "pending",
 				expiresAt: Date.now() + APPROVAL_MS,
 			},
-			scope: randomUUID(),
+			scope: this.scopeFor(box, caller),
 			connection,
 			cancel: new AbortController(),
 			permission,
@@ -227,18 +265,15 @@ export class MacBrowser {
 		if (this.calls.has(key)) throw new Error("Browser request already in flight.");
 		if (this.calls.size >= 64) throw new Error("Too many browser requests in flight.");
 		const cancel = new AbortController();
-		const op: { box: string; terminalId: string; cancel: AbortController; grant?: Grant } = {
-			box,
-			terminalId: caller.terminalId,
-			cancel,
-		};
-		this.calls.set(key, op);
+		this.calls.set(key, { box, terminalId: caller.terminalId, cancel });
 		try {
 			const [task, connection] = await Promise.all([verify(caller), this.connection()]);
 			cancel.signal.throwIfAborted();
 			if (!linked() || !this.available()) throw new Error("Mac browser access ended.");
+			// A request stays up for its whole approval window even when the call
+			// that raised it gives up (an agent's MCP client may stop waiting first):
+			// the agent's retry waits on the same request, and an Allow still counts.
 			const g = this.request(box, caller, task, connection);
-			op.grant = g;
 			if (g.view.state === "pending") {
 				const stopped = new Promise<boolean>((resolve) => {
 					cancel.signal.addEventListener("abort", () => resolve(false), { once: true });
@@ -257,13 +292,6 @@ export class MacBrowser {
 			return reply;
 		} finally {
 			this.calls.delete(key);
-			const g = op.grant;
-			if (
-				g?.view.state === "pending" &&
-				this.grants.has(g.view.id) &&
-				![...this.calls.values()].some((other) => other.grant === g)
-			)
-				this.remove(g);
 		}
 	}
 }
