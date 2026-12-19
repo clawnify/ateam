@@ -27,8 +27,13 @@ import { dirname, join } from "node:path";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Terminal } from "@xterm/headless";
 import * as pty from "node-pty";
+import { resetOomPriority } from "./oom-priority";
 import { createResizePacer, type ResizePacer } from "./resize-pacer";
 import { trackMouseEncoding } from "./snapshot-modes";
+
+// Before any agent starts: they inherit this, and must not inherit the engine's
+// protected -500 (see oom-priority.ts).
+resetOomPriority();
 
 const SOCK = process.env.ATEAM_PTY_SOCK || join(homedir(), ".ateam", "pty-daemon.sock");
 // Identity of the code this process runs, reported in `hello` so the app can

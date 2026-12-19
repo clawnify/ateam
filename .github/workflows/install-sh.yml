@@ -25,6 +25,8 @@ on:
       - packages/server/scripts/test-install-lifecycle.py
       - packages/server/src/cli.ts
       - packages/server/src/daemon-ownership.ts
+      - packages/server/src/pty/daemon.ts
+      - packages/server/src/pty/oom-priority.ts
       - .github/workflows/install-sh.yml
   schedule:
     - cron: "23 5 * * *"
@@ -200,6 +202,10 @@ jobs:
           echo "oom_score_adj $(cat "/proc/$main/oom_score_adj")"
           [ "$(cat "/proc/$main/oom_score_adj")" = -500 ]
           echo "$main" >"$RUNNER_TEMP/main.pid"
+          # Beside the system unit: earlyoom, so a runaway process can't freeze the box.
+          grep -F 'install earlyoom' "$RUNNER_TEMP/install.log"
+          grep -F 'earlyoom active' "$RUNNER_TEMP/install.log"
+          systemctl is-active earlyoom.service
       # A box whose browser an older release installed: TaskWindow behind this
       # release's pin, run by the system unit install-browser.sh writes. Chrome
       # itself isn't needed to update the daemon.
@@ -243,6 +249,12 @@ jobs:
           echo "MainPID $old -> $main; daemons: $daemons"
           [ "$main" != "$old" ]
           [ "$daemons" = "$main" ]
+          # Installed once: the re-run finds earlyoom and leaves it as it is. (Not
+          # `! grep`: bash's -e ignores a negated command, so it could never fail.)
+          if grep -F 'install earlyoom' "$RUNNER_TEMP/rerun.log"; then
+            echo "the re-run installed earlyoom again"; exit 1
+          fi
+          grep -F 'earlyoom active' "$RUNNER_TEMP/rerun.log"
       # An agent on the box freeing port 8787 for wrangler dev SIGTERMs whatever
       # listens there, as the box user. systemd counts that as a clean exit, so
       # the unit must force a restart or the engine stays down (2026-12-09).
@@ -266,6 +278,56 @@ jobs:
           done
           echo "daemons: $daemons"
           [ "$daemons" = "$main" ]
+      # What earlyoom is for (2026-12-18): one agent's runaway test filled memory and
+      # swap, and the box swapped for 22 minutes with every agent, the engine and
+      # Tailscale frozen, until the kernel killed it. A runaway started as the box
+      # user must be ended by earlyoom, not the kernel, and the engine must outlive it.
+      - name: Check earlyoom ends a runaway process and spares the engine
+        run: |
+          free -m
+          engine="$(systemctl show -p MainPID --value ateam.service)"
+          since="$(date '+%Y-%m-%d %H:%M:%S')"
+          rc=0
+          sudo -u tester timeout 300 tail /dev/zero || rc=$?
+          echo "runaway exited $rc (124: still running after 300 s, nothing ended it)"
+          [ "$rc" != 124 ]
+          sudo journalctl -u earlyoom --since "$since" --no-pager | grep -E 'sending SIG(TERM|KILL) to process [0-9]+ uid [0-9]+ "tail"'
+          systemctl is-active ateam.service
+          main="$(systemctl show -p MainPID --value ateam.service)"
+          echo "engine MainPID $engine -> $main"
+          [ "$main" = "$engine" ]
+      # Agents run under the PTY daemon and inherit its OOM priority. One the service's
+      # engine starts (after a reboot, an idle exit or an update) inherited the
+      # engine's -500, and every agent with it: a runaway then ranked below tailscaled
+      # and Chrome for the kernel and earlyoom. Make the service start it, then check
+      # it went back to 0 while the engine kept -500.
+      - name: Check a PTY daemon the service starts runs at OOM priority 0
+        run: |
+          sudo systemctl stop ateam.service
+          sudo pkill -f 'ateam-app/daemon\.js' || true
+          for _ in $(seq 1 20); do pgrep -f 'ateam-app/daemon\.js' >/dev/null || break; sleep 0.5; done
+          sudo systemctl start ateam.service
+          pty=""
+          for _ in $(seq 1 40); do
+            pty="$(pgrep -f 'ateam-app/daemon\.js' | head -1)"
+            [ -n "$pty" ] && break
+            sleep 0.5
+          done
+          [ -n "$pty" ]
+          # Started by the service's engine, so this exercises the inheritance.
+          grep -E '/ateam\.service$' "/proc/$pty/cgroup"
+          engine="$(systemctl show -p MainPID --value ateam.service)"
+          echo "engine $engine adj $(cat "/proc/$engine/oom_score_adj")"
+          [ "$(cat "/proc/$engine/oom_score_adj")" = -500 ]
+          # The reset runs as the daemon's code loads, a moment after the process exists.
+          adj=""
+          for _ in $(seq 1 20); do
+            adj="$(cat "/proc/$pty/oom_score_adj")"
+            [ "$adj" = 0 ] && break
+            sleep 0.5
+          done
+          echo "pty daemon $pty adj $adj"
+          [ "$adj" = 0 ]
       - name: Check the re-run moved TaskWindow to this release's pin
         run: |
           pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"
