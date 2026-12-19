@@ -17,11 +17,11 @@
 </p>
 
 <p align="center">
-  <img src="./assets/screenshot-hero.png" alt="Ateam — kanban board on the desktop with tasks across Backlog, In Progress, Needs You, Review, and Done, and the same board in the iOS app on a phone" width="900" />
+  <img src="./assets/screenshot-hero.png" alt="Ateam — the board on the desktop with tasks across Backlog, In Progress, Needs You, Review, and Done, and the Lead chat beside it with a question waiting on you, and the Ateam Go task list on an iPhone in front" width="900" />
 </p>
 
 <p align="center">
-  <img src="./assets/screenshot-changes.png" alt="Ateam — task panel with the changes view: file list and a GitHub-style diff beside the board" width="900" />
+  <img src="./assets/screenshot-changes.png" alt="Ateam — a task's changes told step by step: a file the agent's report never mentions flagged first, numbered steps with the agent's reason, the file diff, and the agent's own session beside it" width="900" />
 </p>
 
 A lean desktop app to orchestrate a crew of AI coding agents
