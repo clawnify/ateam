@@ -25,6 +25,8 @@ on:
       - packages/server/scripts/test-install-lifecycle.py
       - packages/server/src/cli.ts
       - packages/server/src/daemon-ownership.ts
+      - packages/server/src/pty/daemon.ts
+      - packages/server/src/pty/oom-priority.ts
       - .github/workflows/install-sh.yml
   schedule:
     - cron: "23 5 * * *"
@@ -294,6 +296,38 @@ jobs:
           main="$(systemctl show -p MainPID --value ateam.service)"
           echo "engine MainPID $engine -> $main"
           [ "$main" = "$engine" ]
+      # Agents run under the PTY daemon and inherit its OOM priority. One the service's
+      # engine starts (after a reboot, an idle exit or an update) inherited the
+      # engine's -500, and every agent with it: a runaway then ranked below tailscaled
+      # and Chrome for the kernel and earlyoom. Make the service start it, then check
+      # it went back to 0 while the engine kept -500.
+      - name: Check a PTY daemon the service starts runs at OOM priority 0
+        run: |
+          sudo systemctl stop ateam.service
+          sudo pkill -f 'ateam-app/daemon\.js' || true
+          for _ in $(seq 1 20); do pgrep -f 'ateam-app/daemon\.js' >/dev/null || break; sleep 0.5; done
+          sudo systemctl start ateam.service
+          pty=""
+          for _ in $(seq 1 40); do
+            pty="$(pgrep -f 'ateam-app/daemon\.js' | head -1)"
+            [ -n "$pty" ] && break
+            sleep 0.5
+          done
+          [ -n "$pty" ]
+          # Started by the service's engine, so this exercises the inheritance.
+          grep -E '/ateam\.service$' "/proc/$pty/cgroup"
+          engine="$(systemctl show -p MainPID --value ateam.service)"
+          echo "engine $engine adj $(cat "/proc/$engine/oom_score_adj")"
+          [ "$(cat "/proc/$engine/oom_score_adj")" = -500 ]
+          # The reset runs as the daemon's code loads, a moment after the process exists.
+          adj=""
+          for _ in $(seq 1 20); do
+            adj="$(cat "/proc/$pty/oom_score_adj")"
+            [ "$adj" = 0 ] && break
+            sleep 0.5
+          done
+          echo "pty daemon $pty adj $adj"
+          [ "$adj" = 0 ]
       - name: Check the re-run moved TaskWindow to this release's pin
         run: |
           pin="$(sed -n 's/^TASKWINDOW_VERSION="\${TASKWINDOW_VERSION:-\([0-9.]*\)}"$/\1/p' packages/server/scripts/install-browser.sh)"

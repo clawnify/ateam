@@ -808,8 +808,10 @@ new login does.
 So `--service` installs a **system** unit wherever it can escalate without a
 password, which is what the daemon actually is — the box's only ingress for the
 phone, on par with `sshd`. That unit sets `OOMScoreAdjust=-500` (the convention
-distros use for `udevd`, `dbus`, `journald`), so the kernel reaps an agent first,
-and `StartLimitIntervalSec=0`, so systemd never permanently gives up restarting
+distros use for `udevd`, `dbus`, `journald`), so the kernel reaps an agent first.
+Agents don't inherit it: the PTY daemon that runs them sets itself back to 0 as it
+starts, even when the engine started it. The unit also sets
+`StartLimitIntervalSec=0`, so systemd never permanently gives up restarting
 after a burst of kills. On a box with no sudo you get the user unit instead, and
 the installer says so — it still can't be protected from the OOM killer, because
 lowering the score needs `CAP_SYS_RESOURCE` and systemd *silently ignores* the
