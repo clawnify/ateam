@@ -1833,6 +1833,20 @@ export function App() {
 		if (!t?.isUnread) return;
 		void window.ateam.tasks.markRead(id).catch(() => {});
 	};
+	// Opening is not the only time you read it: a Stop or PermissionRequest that
+	// lands while the task's panel is on screen sets `isUnread` again, and the
+	// row stayed bold after you left even though you watched it happen. Clear it
+	// while the panel is showing and the window has focus, and when the window
+	// regains focus, so news that arrived while you were elsewhere stays bold.
+	const panelUnreadId = panelTask?.isUnread ? panelTask.id : null;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: markRead reads the live board and is recreated each render
+	useEffect(() => {
+		if (!panelUnreadId) return;
+		if (document.hasFocus()) markRead(panelUnreadId);
+		const onFocus = () => markRead(panelUnreadId);
+		window.addEventListener("focus", onFocus);
+		return () => window.removeEventListener("focus", onFocus);
+	}, [panelUnreadId]);
 	// From the sidebar → open full width over whichever view you're already in
 	// (the focused task covers Board / Mission Control / Loops alike, and closing
 	// it lands you back there). From the board → open on the side.
