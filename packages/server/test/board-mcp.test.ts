@@ -647,4 +647,13 @@ describe("propose_task and propose_loop", () => {
 	it("BOARD_INSTRUCTIONS stays free of quotes and backslashes for Codex TOML quoting", () => {
 		expect(BOARD_INSTRUCTIONS).not.toMatch(/['"\\]/);
 	});
+
+	it("BOARD_INSTRUCTIONS fits in the 4096 characters Claude Code keeps, waits included", () => {
+		// Past 4096 Claude Code cuts the text and marks it [truncated], so the
+		// closing sentences silently never reach the agent.
+		expect(BOARD_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
+		// Tools are listed by name only until loaded: without this sentence an
+		// agent tells the user to remind it tomorrow instead of parking the task.
+		expect(BOARD_INSTRUCTIONS).toContain("set_waiting");
+	});
 });

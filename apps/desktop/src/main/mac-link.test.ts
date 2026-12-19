@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CH } from "@ateam/protocol";
 import { type BoxLinks, type Engine, updateSettings } from "@ateam/server";
 import type { BoxChange, BoxLink, Host } from "./host";
+import type { MacBrowser } from "./mac-browser";
 import { startMacLink } from "./mac-link";
 
 const dispose: (() => void)[] = [];
@@ -13,15 +14,17 @@ afterEach(() => {
 });
 
 // A box that takes the offer and records what this Mac asks of it.
-function box() {
+function box(browserSelected = false, identity?: string, sessions: unknown[] = []) {
 	const calls: string[] = [];
 	const link = {
 		version: 42,
+		identity,
 		wsAddr: null,
 		rpc: {
 			call: async (method: string) => {
 				calls.push(method);
-				return method === CH.linksOffer ? { browserSelected: false } : undefined;
+				if (method === CH.linksOffer) return { browserSelected };
+				return method === CH.ptyListForTask ? sessions : undefined;
 			},
 			on: () => () => {},
 		},
@@ -30,7 +33,7 @@ function box() {
 	return { link, calls };
 }
 
-function fixture() {
+function fixture(browser?: MacBrowser, selected = false) {
 	const dir = mkdtempSync(join(tmpdir(), "mac-link-"));
 	const previous = process.env.ATEAM_CONFIG;
 	process.env.ATEAM_CONFIG = join(dir, "settings.json");
@@ -39,8 +42,8 @@ function fixture() {
 		else process.env.ATEAM_CONFIG = previous;
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const a = box();
-	const b = box();
+	const a = box(selected, "install-a");
+	const b = box(selected, "install-b");
 	const held = new Map([
 		["a", a.link],
 		["b", b.link],
@@ -78,7 +81,7 @@ function fixture() {
 		},
 	} as unknown as BoxLinks;
 	updateSettings({ client: { macLink: true, unlinked: [] } });
-	const mac = startMacLink(host, engine, links, "Mac");
+	const mac = startMacLink(host, engine, links, "Mac", () => {}, browser);
 	dispose.push(() => mac.dispose());
 	const linked = () =>
 		mac
@@ -122,4 +125,81 @@ it("leaves a box taken out of Linked, keeps it out when it reconnects, and rejoi
 	updateSettings({ client: { unlinked: [] } });
 	await mac.refresh();
 	expect(linked()).toEqual(["a", "b"]);
+});
+
+// What the link tells Chrome on this Mac, call by call.
+function chrome(grants: { box: string; taskId: string; terminalId: string }[] = []) {
+	const told: string[] = [];
+	const browser = {
+		list: () => grants,
+		end: (box?: string) => told.push(`end ${box ?? "all"}`),
+		sessionEnded: (box: string, id: string) => told.push(`sessionEnded ${box} ${id}`),
+		disconnected: (box: string) => told.push(`disconnected ${box}`),
+	} as unknown as MacBrowser;
+	return { browser, told };
+}
+
+it("keeps Mac Chrome grants when a box's connection drops, and ends them when the box is turned off or forgotten", async () => {
+	const { browser, told } = chrome();
+	const { mac, held, linked, change } = fixture(browser, true);
+	await mac.refresh();
+	expect(linked()).toEqual(["a", "b"]);
+	expect(told).toEqual([]);
+
+	// The connection drops and comes back: only the calls in flight end.
+	held.delete("a");
+	change("a", "released");
+	held.set("a", box(true, "install-a").link);
+	change("a", "held");
+	await mac.refresh();
+	expect(linked().sort()).toEqual(["a", "b"]);
+	expect(told).toEqual(["disconnected a"]);
+
+	// Another box now answers to the name: the grants were for the old one.
+	told.length = 0;
+	held.set("a", box(true, "install-other").link);
+	change("a", "held");
+	await mac.refresh();
+	expect(told).toEqual(["disconnected a", "end a"]);
+
+	// Back with Chrome on this Mac turned off for it while it was away.
+	told.length = 0;
+	held.set("a", box(false, "install-other").link);
+	change("a", "held");
+	await mac.refresh();
+	expect(told).toEqual(["disconnected a", "end a"]);
+
+	told.length = 0;
+	updateSettings({ client: { unlinked: ["b"] } });
+	await mac.refresh();
+	expect(told).toContain("end b");
+
+	told.length = 0;
+	change("a", "forgotten");
+	expect(told).toEqual(["disconnected a", "end a"]);
+
+	told.length = 0;
+	await mac.set(false);
+	expect(told).toContain("end all");
+});
+
+it("ends the Mac Chrome grants of sessions that ended while their box was away", async () => {
+	const grants = [
+		{ box: "a", taskId: "t1", terminalId: "live" },
+		{ box: "a", taskId: "t2", terminalId: "gone" },
+		{ box: "b", taskId: "t3", terminalId: "other" },
+	];
+	const { browser, told } = chrome(grants);
+	const { mac, held, change } = fixture(browser, true);
+	await mac.refresh();
+	told.length = 0;
+
+	held.delete("a");
+	change("a", "released");
+	const running = { taskId: "t1", terminalId: "live", agentId: "claude", status: "running" };
+	held.set("a", box(true, "install-a", [running]).link);
+	change("a", "held");
+	await mac.refresh();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	expect(told).toEqual(["disconnected a", "sessionEnded a gone"]);
 });
