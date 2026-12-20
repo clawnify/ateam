@@ -523,7 +523,11 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			answer: string | string[] | null;
 			via?: "lead";
 		}) => {
+			// The question's page goes with it (repo.removeTaskQuestion): free its files too.
+			const asked = repo.getTask(db, req.taskId)?.question;
+			const pageId = asked?.id === req.questionId ? asked.pageId : undefined;
 			await engine.answerQuestion(req);
+			if (pageId) sweepPageFiles(db, services.pageFiles);
 			return toTaskDTO(
 				repo.getTask(db, req.taskId)!,
 				false,
