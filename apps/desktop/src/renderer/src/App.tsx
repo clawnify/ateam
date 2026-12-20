@@ -149,6 +149,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { usePrompt } from "./components/usePrompt";
+import { BoardIcon, LoopsIcon } from "./components/ViewIcons";
 import { VscodeLogo } from "./components/VscodeLogo";
 import { WaitDialog } from "./components/WaitDialog";
 import {
@@ -715,8 +716,8 @@ export function App() {
 			set: setSidebarWidth,
 		});
 	// The Lead as a sidebar on the right, the mirror of this one: a full-height
-	// column with a draggable width, still open after a restart. The Lead tab
-	// keeps the full-width chat and hides the sidebar, so there is one copy.
+	// column with a draggable width, still open after a restart. The full-width
+	// Lead view hides the sidebar, so there is one copy.
 	const [leadSide, setLeadSideState] = useState(
 		() => localStorage.getItem("ateam.leadSide") === "1",
 	);
@@ -1484,7 +1485,7 @@ export function App() {
 		}
 		// The dialog creates in the active project (its machines, its remote) and
 		// the new card lands on its board, so the proposal's project becomes the
-		// active one. The view stays: the Lead tab, or the sidebar beside it.
+		// active one. The view stays: the full-width Lead, or the sidebar beside it.
 		if (!activeCard?.members.some((m) => m.projectId === item.projectId)) {
 			if (allProjects) setActiveProjectId(item.projectId);
 			else selectProject(item.projectId, view);
@@ -2874,23 +2875,20 @@ export function App() {
 					<div className="tabs">
 						{/* The tab stays lit while a task is focused over it: the focused
 						    task belongs to a view, and the lit tab is where closing it
-						    lands you. The Lead comes first: it's where the app opens. */}
-						<div
-							className={`tab ${view === "lead" ? "active" : ""}`}
-							onClick={() => goToView("lead")}
-						>
-							Lead
-						</div>
+						    lands you. The Lead has no tab: the app opens on it full
+						    width, and the Lead sidebar's Expand button goes back there. */}
 						<div
 							className={`tab ${view === "board" ? "active" : ""}`}
 							onClick={() => goToView("board")}
 						>
+							<BoardIcon filled={view === "board"} />
 							Board
 						</div>
 						<div
 							className={`tab ${view === "loops" ? "active" : ""}`}
 							onClick={() => goToView("loops")}
 						>
+							<LoopsIcon filled={view === "loops"} />
 							Loops
 						</div>
 					</div>
@@ -3022,8 +3020,8 @@ export function App() {
 							New task
 						</button>
 						{/* Opens the Lead as a sidebar on the right. Once open, the sidebar's
-						    own strip holds the hide toggle in this same spot. From the Lead
-						    tab, the chat moves beside the board. */}
+						    own strip holds the hide toggle in this same spot. From the
+						    full-width Lead, the chat moves beside the board. */}
 						{!leadShown && (
 							<button
 								type="button"
@@ -3307,8 +3305,8 @@ export function App() {
 							onOpenTask={openFromLead}
 							onOpenProposal={openLeadProposal}
 							onHide={() => setLeadSide(false)}
-							// The Lead tab: the sidebar steps aside while it shows, and
-							// comes back on the other views.
+							// The full-width Lead: the sidebar steps aside while it shows,
+							// and comes back on the other views.
 							onExpand={() => goToView("lead")}
 							scope={boundProject?.name}
 							home={leadHome}

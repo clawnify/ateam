@@ -35,6 +35,9 @@ function HomeIcon({ size, color, filled }: { size: number; color: string; filled
 	);
 }
 
+// The desktop top bar draws the Board and Loops icons too, copied into
+// apps/desktop/src/renderer/src/components/ViewIcons.tsx: change both.
+
 /** Two vertical columns (left full height, right shorter) representing a Kanban board. */
 function BoardIcon({ size, color, filled }: { size: number; color: string; filled: boolean }) {
 	if (filled) {
