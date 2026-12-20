@@ -5,7 +5,7 @@ import { bootstrap, repo } from "@ateam/db";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
 import { applyShowPage, MAX_PAGE_BYTES, titleFrom, validatePage } from "../src/pages";
-import { applyAskUser } from "../src/questions";
+import { answerQuestion, applyAskUser } from "../src/questions";
 
 let db: AteamDb;
 let task: Task;
@@ -160,6 +160,74 @@ describe("ask_user with a page", () => {
 				)
 			).ok,
 		).toBe(false);
+	});
+
+	describe("when its question is gone", () => {
+		const ask = async (text: string) => {
+			const res = await applyAskUser(
+				db,
+				{ taskId: task.id, text, options: ["A", "B"], page: `<p>${text}</p>` },
+				notify,
+			);
+			expect(res.ok).toBe(true);
+			return repo.getTask(db, task.id) as Task;
+		};
+		const send = () => ({ ok: true, reason: "sent" }) as const;
+		const answer = (questionId: string, value: string | null = "A") =>
+			answerQuestion(db, send, { taskId: task.id, questionId, answer: value }, notify);
+
+		it("is taken down with an answer: its buttons answer nothing any more", async () => {
+			await applyShowPage(db, { taskId: task.id, title: "Report", html: "<p>report</p>" }, notify);
+			const asked = await ask("Which schema?");
+			const pageId = asked.question?.pageId as string;
+			expect(repo.getTaskPage(db, task.id, pageId)?.html).toBe("<p>Which schema?</p>");
+
+			answer(asked.question?.id as string);
+
+			expect(repo.getTaskPage(db, task.id, pageId)).toBeNull();
+			expect(repo.listTaskPages(db, task.id).map((p) => p.title)).toEqual(["Report"]);
+			// The latest-page binding old clients read goes with it.
+			const after = repo.getTask(db, task.id) as Task;
+			expect(after.page).toBeNull();
+			expect(repo.getTaskPageHtml(db, task.id)).toBeUndefined();
+		});
+
+		it("is taken down when the question is dismissed too", async () => {
+			const asked = await ask("Which schema?");
+			answer(asked.question?.id as string, null);
+			expect(repo.listTaskPages(db, task.id)).toEqual([]);
+			expect((repo.getTask(db, task.id) as Task).page).toBeNull();
+		});
+
+		it("stays while the answer has not been delivered", async () => {
+			const asked = await ask("Which schema?");
+			expect(() =>
+				answerQuestion(
+					db,
+					() => ({ ok: false, reason: "rate limit" }),
+					{ taskId: task.id, questionId: asked.question?.id as string, answer: "A" },
+					notify,
+				),
+			).toThrow("rate limit");
+			expect(repo.listTaskPages(db, task.id)).toHaveLength(1);
+		});
+
+		it("leaves a later page and the next question's page alone", async () => {
+			const first = await ask("First?");
+			const second = await ask("Second?");
+			expect(second.question?.id).toBe(first.question?.id);
+			await applyShowPage(db, { taskId: task.id, title: "Later", html: "<p>later</p>" }, notify);
+			const queued = (repo.getTask(db, task.id) as Task).queuedQuestions?.[0];
+			expect(queued?.pageId).toBeTruthy();
+
+			answer(first.question?.id as string);
+
+			const titles = repo.listTaskPages(db, task.id).map((p) => p.title);
+			expect(titles).toEqual(["Second?", "Later"]);
+			// "Later" is still the latest page, so the binding does not move.
+			expect((repo.getTask(db, task.id) as Task).page?.title).toBe("Later");
+			expect(repo.getTaskPage(db, task.id, queued?.pageId)?.html).toBe("<p>Second?</p>");
+		});
 	});
 
 	it("files neither when the page is refused", async () => {

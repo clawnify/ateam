@@ -4614,8 +4614,13 @@ export function TaskPanel({
 		task.question?.pageId,
 		...(task.queuedQuestions ?? []).map((q) => q.pageId),
 	]);
+	// A question's page is the form for answering it, drawn by the question's card:
+	// its buttons answer nothing in a tab. So it is never one, pending or not (an
+	// answered one is deleted by the engine, but an older engine keeps it, and
+	// this list can be older than the engine's).
+	const isQuestionPage = (page: TaskPageDTO) => !!page.fromQuestion || questionPages.has(page.id);
 	const pageTabs = pages.filter(
-		(page) => !questionPages.has(page.id) && pageChoices.get(page.id) !== false,
+		(page) => !isQuestionPage(page) && pageChoices.get(page.id) !== false,
 	);
 	const side = companion?.taskId === task.id ? companion : null;
 
@@ -5183,7 +5188,7 @@ export function TaskPanel({
 						{ label: "Terminal", icon: SquareTerminal, onClick: shell },
 						{ label: "Resume last conversation", icon: History, onClick: resumeLast },
 						...pages
-							.filter((page) => pageChoices.get(page.id) === false && !questionPages.has(page.id))
+							.filter((page) => pageChoices.get(page.id) === false && !isQuestionPage(page))
 							.map((page) => ({
 								label: `Reopen ${page.title}`,
 								icon: FileText,
