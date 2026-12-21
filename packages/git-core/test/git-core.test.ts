@@ -931,12 +931,15 @@ describe("diff after a squash merge", () => {
 		expect(patch).not.toContain("+21");
 	});
 
-	it("hides a landed file when base moved code around its lines and the merge applies them twice", async () => {
+	// A name git could read as a glob, like a route file [id].tsx.
+	it.each([
+		"hooks.txt",
+		"[id].txt",
+	])("hides a landed file when base moved code around its lines and the merge applies them twice (%s)", async (file) => {
 		// The branch inserts a block after "two". The squash lands it, then base
 		// moves that block to the end of the file. Against the old fork point the
 		// merge sees two separate inserts, merges cleanly, and adds the block a
 		// second time: the file differs from base without conflicting.
-		const file = "hooks.txt";
 		const before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 		await advanceOrigin(repo, { file, content: before });
 		await simpleGit(repo.work).pull("origin", "main");
