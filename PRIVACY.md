@@ -39,7 +39,11 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
   in with. The password and key are kept in the iOS Keychain, are only ever used
   to log in to that machine, and are deleted when you remove it from the list.
   A key the app creates never leaves the phone; only its public half goes to
-  the machine, and
+  the machine,
+- secrets you save under Boxes, then Secrets on this phone: each a name and a
+  value, kept in the iOS Keychain on this device only (not backed up or
+  synced) and readable only with the Face ID set up when you saved it.
+  Removing a secret deletes it, and
 - reminders for tasks you parked until a date: the task's name, what it waits on and when it comes
   due, handed to iOS as local notifications that the phone itself delivers. No
   push service is involved, and the app asks for notification permission the
@@ -48,7 +52,8 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
 This exists solely so the app reopens where you left off, shows every machine's
 projects even while one is asleep, and never asks you to retype a machine. Apart
 from the provider key and machine name, which go to that provider as described
-below, and the SSH login, which goes only to its own machine, it never leaves the
+below, the SSH login, which goes only to its own machine, and the secrets you
+save, which go only to your own machines as described below, it never leaves the
 device, and deleting the app deletes it.
 
 The Ateam desktop app stores your projects, tasks, and settings in a local
@@ -90,6 +95,13 @@ paste is sent once to that machine, over the same connection, and Ateam Go
 keeps no copy. The machine stores it for its own git and checks with GitHub
 which of your repositories it reaches, under your own GitHub account. The button
 that helps you make a token opens GitHub's own page in your browser.
+
+If you save secrets on the phone, Ateam Go tells each of your machines it
+connects to the names of those secrets, never their values, so a command there
+can ask for one by name. When one does, the app shows which machine and task are
+asking, and sends the value only after you approve with Face ID, only to that
+machine, over the same connection. Face ID runs on the phone itself: the app
+learns only whether you approved.
 
 ### Waking a machine through its provider (optional)
 
