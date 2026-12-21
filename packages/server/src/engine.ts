@@ -97,6 +97,7 @@ import {
 import { answerQuestion, applyAskUser } from "./questions";
 import { SECRET_DECLINE, SecretRequests, secretQuestion } from "./secret-requests";
 import { readSettings } from "./settings-file";
+import { readTerminal } from "./terminal-read";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
 import { LIMIT_EVENT, UsageLimits } from "./usage-limits";
@@ -571,6 +572,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				{ taskId: session.taskId, ...req },
 				(id) => pty.has(id),
 				sendTaskUpdated,
+			);
+		},
+		readTerminal: async (req) => {
+			await ptyReady;
+			return readTerminal(
+				{ db, isLive: (id) => pty.has(id), snapshot: (id) => pty.snapshot(id) },
+				req,
 			);
 		},
 	});

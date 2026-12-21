@@ -359,8 +359,9 @@ terminal commands an agent proposes with `propose_terminal` when a step needs
 interactivity or a watched shell (login, OAuth, `sudo`, dev servers; an inline
 editable card appears above the terminal so you can inspect or edit the command
 and run it in a separate named shell tab beside the agent, and the agent learns
-that tab's `terminalId` on its next turn or via `list_sessions` to propose
-follow-up commands on the same shell),
+that tab's `terminalId` on its next turn or via `list_sessions`, to read what the
+command printed with `read_terminal` instead of asking you to paste it, and to
+propose follow-up commands on the same shell),
 task titles and summaries (a task you start without a name gets a short title
 a few seconds in, once, so other agents never lose track of it; when its prompt
 names nothing, such as a screenshot alone or "what's going on?", the title comes
