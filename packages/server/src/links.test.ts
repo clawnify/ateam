@@ -870,6 +870,31 @@ describe("a link whose machine went quiet without closing", () => {
 		links.dispose();
 	});
 
+	it("refuses a browser call to a Mac gone quiet at once, rather than after BROWSER_TIMEOUT", async () => {
+		let asleep = false;
+		const rpc = {
+			call: () => (asleep ? never : Promise.resolve({ status: 200, body: "ok" })),
+			on: () => () => {},
+		} as unknown as RpcClient;
+		const links = new BoxLinks({ dataDir: dir(), callTimeoutMs: 40, probeMs: 10 });
+		links.attach("studio-mac", rpc, OFFER_AWAY);
+		links.offerBrowserMac("device", rpc);
+		links.selectMac("device", true);
+		const session = { taskId: "task", terminalId: "terminal" };
+		expect(await links.request("mac:device", "taskwindow", "{}", session)).toEqual({
+			status: 200,
+			body: "ok",
+		});
+		asleep = true;
+		await new Promise((r) => setTimeout(r, 150));
+		const started = Date.now();
+		await expect(links.request("mac:device", "taskwindow", "{}", session)).rejects.toThrow(
+			"stopped answering",
+		);
+		expect(Date.now() - started).toBeLessThan(30);
+		links.dispose();
+	});
+
 	it("drops a stored one and dials it again, so a sleeping box is waited for once", async () => {
 		const beta = fakeBox([{ taskId: "t-api", name: "api", branch: "feat/api" }]);
 		const answer = beta.dispatcher.handle.bind(beta.dispatcher);
