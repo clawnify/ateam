@@ -931,6 +931,53 @@ describe("diff after a squash merge", () => {
 		expect(patch).not.toContain("+21");
 	});
 
+	// A name git could read as a glob, like a route file [id].tsx.
+	it.each([
+		"hooks.txt",
+		"[id].txt",
+	])("hides a landed file when base moved code around its lines and the merge applies them twice (%s)", async (file) => {
+		// The branch inserts a block after "two". The squash lands it, then base
+		// moves that block to the end of the file. Against the old fork point the
+		// merge sees two separate inserts, merges cleanly, and adds the block a
+		// second time: the file differs from base without conflicting.
+		const before = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+		await advanceOrigin(repo, { file, content: before });
+		await simpleGit(repo.work).pull("origin", "main");
+		const task = await createTask({ repoPath: repo.work, name: "moved" });
+		await commitFile(task.worktreePath, file, "one\ntwo\nX\nthree\nfour\nfive\nsix\nseven\n", "x");
+		await push({ worktreePath: task.worktreePath, branch: task.branch });
+		await squashMergeOnOrigin(repo, task.branch);
+		await advanceOrigin(repo, { file, content: `${before}X\n` });
+		await simpleGit(task.worktreePath).fetch("origin", "main");
+
+		const later = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
+		expect(later.files).toEqual([]);
+
+		// Work done after the merge still counts.
+		await Bun.write(
+			join(task.worktreePath, file),
+			"one\ntwo\nX\nthree\nfour\nfive\nsix\nseven\nY\n",
+		);
+		const after = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
+		expect(after.files).toMatchObject([{ path: file, additions: 1, deletions: 0 }]);
+	});
+
+	it("keeps counting a file base once held and then reverted to the fork's content", async () => {
+		// base lands the branch's change, then reverts it. The branch's work is
+		// not on base, so the file stays: base held its blob once, but not now.
+		const file = "reverted.txt";
+		await advanceOrigin(repo, { file, content: "A\n" });
+		await simpleGit(repo.work).pull("origin", "main");
+		const task = await createTask({ repoPath: repo.work, name: "reverted" });
+		await commitFile(task.worktreePath, file, "B\n", "b");
+		await advanceOrigin(repo, { file, content: "B\n" });
+		await advanceOrigin(repo, { file, content: "A\n" });
+		await simpleGit(task.worktreePath).fetch("origin", "main");
+
+		const d = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
+		expect(d.files).toMatchObject([{ path: file, additions: 1, deletions: 1 }]);
+	});
+
 	it("leaves an unmerged branch's counts alone, conflicts included", async () => {
 		await advanceOrigin(repo, { file: "big.txt", content: lines(1, 20) });
 		await simpleGit(repo.work).pull("origin", "main");

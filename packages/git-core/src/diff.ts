@@ -94,10 +94,11 @@ export interface DiffInput {
  * the branch is called, and even after base edits the same files again.
  *
  * `merge-tree --write-tree` (git >= 2.38) merges in memory: no index, no
- * working tree, no lock an agent could trip over. A conflicted path counts as
- * still contributing, so it keeps the merge-base numbers it had before this
- * existed. Returns null when git can't answer (older git), and callers then
- * keep the merge-base numbers for everything.
+ * working tree, no lock an agent could trip over. A path the merge would still
+ * change counts as still contributing, so it keeps the merge-base numbers it
+ * had before this existed, unless base once held HEAD's exact version of it.
+ * Returns null when git can't answer (older git), and callers then keep the
+ * merge-base numbers for everything.
  *
  * `head` is the commit asked about: HEAD, or a snapshot of the working tree
  * (see `withWorktreeSnapshot`), whose `git` must then be the snapshot's.
@@ -139,12 +140,26 @@ async function landedPaths(
 		committed.filter((path) => !stillContributing.has(path) && !conflicts.has(path)),
 	);
 
-	// A file that landed and was then edited again on base conflicts above
-	// whenever the merge can't line the two up: a file the branch created
-	// (add/add), or base rewriting the very lines the branch wrote. Those
-	// count as landed when base, at some commit since the fork, held exactly
-	// HEAD's version of the file.
-	const recheck = committed.filter((path) => conflicts.has(path));
+	// A file that landed and was then edited again on base can still look
+	// unlanded above: it conflicts when the merge can't line the two up (a file
+	// the branch created, or base rewriting the very lines the branch wrote), and
+	// it merges cleanly but wrongly when base moved code around the branch's
+	// lines, so the merge applies them a second time. Either way it counts as
+	// landed when base, at some commit since the fork, held exactly HEAD's
+	// version of the file. Only paths base now differs on can qualify: where
+	// base is back at the fork's content (a landed change that was reverted) the
+	// branch's work is not on base, and where base never touched the path there
+	// is nothing to look up.
+	const unlanded = committed.filter((path) => !landed.has(path));
+	const changedOnBase =
+		unlanded.length === 0
+			? new Set<string>()
+			: new Set(
+					nameOnly(
+						await safeRaw(git, ["diff", "--name-only", "--no-renames", "--merge-base", head, base]),
+					),
+				);
+	const recheck = unlanded.filter((path) => changedOnBase.has(path));
 	if (recheck.length > 0) {
 		const headBlobs = new Map<string, string>();
 		for (const line of (await safeRaw(git, ["ls-tree", head, "--", ...recheck])).split("\n")) {
