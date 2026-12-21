@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repo } from "@ateam/db";
 import { CH, type TaskDTO } from "@ateam/protocol";
-import { BoxLinks, createEngine, type Engine, readSettings, updateSettings } from "@ateam/server";
+import {
+	BoxLinks,
+	createEngine,
+	type Engine,
+	macLinkId,
+	readSettings,
+	updateSettings,
+} from "@ateam/server";
 import {
 	app,
 	BrowserWindow,
@@ -437,11 +444,14 @@ app
 			sleeping = false;
 			host.probeConnections();
 		});
+		// Which Mac this is to its boxes whatever its hostname, so the Lead's fallback
+		// finds it as the main on any network (links.ts macLinkId).
+		const macId = macLinkId(repo.getSettings(engine.services.db).installationId);
 		const macLink = startMacLink(
 			host,
 			engine,
 			macLinks,
-			macLabel(),
+			{ name: macLabel(), id: macId },
 			(line) => console.log(line),
 			process.platform === "darwin" ? macBrowser : undefined,
 			async (alias, id, request) => {
@@ -557,6 +567,7 @@ app
 						if (pid === project && !w.isDestroyed()) w.webContents.send(channel, payload);
 				},
 				boxes: host,
+				macId,
 			});
 			lead = started;
 			app.on("will-quit", () => started.dispose());

@@ -64,7 +64,7 @@ export {
 } from "@ateam/protocol";
 // Links between machines: a box holds them (cli.ts), and the desktop holds its
 // own to the boxes it reaches, so the Mac's tasks join them (v40).
-export { BoxLinks, SECRET_NAME } from "./links";
+export { BoxLinks, macLinkId, SECRET_NAME } from "./links";
 export { childShellEnv } from "./login-env";
 export { redactSecrets } from "./secrets";
 export type { ServerTransport } from "./rpc";

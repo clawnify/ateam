@@ -17,7 +17,7 @@
 // holds to this box (offerExtension), and on the Mac itself the boxes it holds.
 // Such a link is never stored or redialled: it lasts while its connection does.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -54,6 +54,17 @@ import { BROWSER_TIMEOUT, type BrowserReply, type BrowserService } from "./share
 import { needsTailscaleNc, tailscaleNc } from "./tailnet";
 
 export const LINKS_FILE = "links.json";
+
+/** Which Mac a link offer comes from, whatever it is called now: a Mac's hostname
+ *  changes with the network it is on. Its engine's installation id, hashed, since a
+ *  box is never told an installation id (rpc.ts system:hello). */
+export function macLinkId(installationId: string | null | undefined): string | undefined {
+	if (!installationId) return undefined;
+	return createHash("sha256").update(`ateam mac link ${installationId}`).digest("hex").slice(0, 32);
+}
+
+/** An attached link's key: the Mac's id when it sent one, else the name it gave. */
+const attachKey = (name: string, id?: string) => (id ? `id:${id}` : name);
 
 /** Waits before trying a link again; the last one repeats while it stays down. */
 export const LINK_RETRY_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000];
@@ -340,9 +351,11 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	private primaryLink(pair: LeadPair): Live | undefined {
-		return pair.mac
-			? this.attached.get(pair.main)
-			: [...this.lives.values()].find((l) => l.stored.name === pair.main);
+		if (!pair.mac) return [...this.lives.values()].find((l) => l.stored.name === pair.main);
+		// A Mac by its id, so it stays the main under a new hostname; a pair made
+		// before Macs sent one, by its name.
+		if (pair.mainId) return this.attached.get(attachKey(pair.main, pair.mainId));
+		return [...this.attached.values()].find((l) => l.stored.name === pair.main);
 	}
 
 	private mainReady(pair: LeadPair): boolean {
@@ -1038,19 +1051,31 @@ export class BoxLinks implements PeerRelay {
 	/** Hold a link to the machine `name` over `rpc`, a connection that machine
 	 *  opened or this one already holds: nothing is dialled or stored. Returns the
 	 *  call for when that connection ends; the link then stays, out of reach for
-	 *  the reason `away`, until it is attached again or dropped. */
+	 *  the reason `away`, until it is attached again or dropped. A Mac that sends
+	 *  its `id` (macLinkId) is held by it: back under a new name, it replaces the
+	 *  link it left rather than leaving it behind out of reach. */
 	attach(
 		name: string,
 		rpc: RpcClient,
 		away: string,
 		mainChat = false,
 		mainChatControl = false,
+		id?: string,
 	): (withdraw?: boolean) => void {
-		let l = this.attached.get(name);
+		const key = attachKey(name, id);
+		let l = this.attached.get(key);
+		if (l && l.stored.name !== name) {
+			this.drop(key);
+			l = undefined;
+		}
+		// Its link from before it sent an id, left when that connection ended (not one
+		// asleep on a connection still open, which may be another Mac of that name).
+		const before = id ? this.attached.get(name) : undefined;
+		if (before && !before.rpc && !before.quiet) this.drop(name);
 		const fresh = !l;
 		if (!l) {
 			l = this.make({ name, url: `attached:${name}`, token: null, device: null });
-			this.attached.set(name, l);
+			this.attached.set(key, l);
 			this.backends.push(l.backend);
 		}
 		const held = l;
@@ -1080,7 +1105,7 @@ export class BoxLinks implements PeerRelay {
 			// Only the connection this link is on now: an earlier one ending late is old news.
 			if (held.rpc !== rpc && held.quiet !== rpc) return;
 			if (withdraw) {
-				this.drop(name);
+				this.drop(key);
 				return;
 			}
 			if (held.timer) clearInterval(held.timer);
@@ -1093,11 +1118,12 @@ export class BoxLinks implements PeerRelay {
 		};
 	}
 
-	/** Forget an attached link (its machine withdrew, or was forgotten). */
-	drop(name: string): void {
-		const l = this.attached.get(name);
+	/** Forget an attached link (its machine withdrew, or was forgotten), by the
+	 *  name it was attached under, or `id:<id>` for a Mac that sent one. */
+	drop(key: string): void {
+		const l = this.attached.get(key);
 		if (!l) return;
-		this.attached.delete(name);
+		this.attached.delete(key);
 		if (l.timer) clearInterval(l.timer);
 		l.timer = null;
 		l.rpc = null;
@@ -1315,7 +1341,7 @@ export class BoxLinks implements PeerRelay {
 		if (l.rpc !== rpc) return;
 		l.rpc = null;
 		l.authorityConfirmed = false;
-		if (this.attached.get(l.stored.name) === l) {
+		if ([...this.attached.values()].includes(l)) {
 			l.quiet = rpc;
 			l.state = "unreachable";
 			l.reason = l.away;
@@ -1590,6 +1616,8 @@ export function offerExtension(
 ): RpcExtension & { close(): void } {
 	let rpc: RpcClient | null = null;
 	let name: string | null = null;
+	/** The Mac's id (macLinkId), from a Mac that sends one. */
+	let id: string | undefined;
 	let generation = 0;
 	let dropBrowser: ((withdraw?: boolean) => void) | undefined;
 	let dropSecrets: (() => void) | undefined;
@@ -1619,15 +1647,19 @@ export function offerExtension(
 				detach?.(true);
 				detach = null;
 				name = null;
+				id = undefined;
 				return;
 			}
 			const raw = (args[0] ?? {}) as {
 				name?: unknown;
+				id?: unknown;
 				sessionBrowser?: unknown;
 				secrets?: unknown;
 			};
 			const want = typeof raw.name === "string" ? raw.name.trim().slice(0, 100) : "";
 			if (!want) throw new Error("Say what this computer is called (name).");
+			const wantId =
+				typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : undefined;
 			if (links.status().some((l) => l.name === want))
 				throw new Error(`A box linked here is called "${want}" already.`);
 			rpc ??= createRpcClient(back);
@@ -1642,15 +1674,19 @@ export function offerExtension(
 			dropBrowser = undefined;
 			dropSecrets?.();
 			dropSecrets = undefined;
-			detach?.(name !== want);
+			// Withdrawn when it now says it is another machine; under a new name only,
+			// attach replaces its link itself.
+			detach?.(id !== wantId || (!wantId && name !== want));
 			detach = links.attach(
 				want,
 				rpc,
 				OFFER_AWAY,
 				(!!desktop || trusted) && info?.supportsMainChat === true,
 				(!!desktop || trusted) && info?.supportsMainChatControl === true,
+				wantId,
 			);
 			name = want;
+			id = wantId;
 			// Only a Mac paired with this box, as for its Chrome: a link from an open
 			// box's connection carries no desktop.
 			if (desktop && raw.secrets === true) dropSecrets = links.offerSecretMac(desktop, rpc);

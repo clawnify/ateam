@@ -128,10 +128,12 @@ export function MachineMap({
 	const isIn = (member: string) => (member === MAC ? macIn : boxIn(member));
 	const name = (member: string | null) =>
 		member === null || member === MAC ? "This Mac" : (rowOf(member)?.title ?? member);
-	const leadOn = actions.leadBox ?? MAC;
 	// The box whose Lead takes the messages while the Lead's machine sleeps (#612).
 	const pair = actions.role?.pair ?? null;
 	const fallbackOn = pair?.fallback ?? null;
+	// The machine that runs the Lead: with a fallback, the pair's main, even while the
+	// fallback has the Lead (its card says so); without one, where the chat lives.
+	const leadOn = pair ? (pair.mac ? MAC : pair.main) : (actions.leadBox ?? MAC);
 	/** A box that could be the fallback: connected, updated, linked with the Lead. */
 	const canFallBackTo = (alias: string) => {
 		const row = rowOf(alias);
@@ -312,21 +314,20 @@ export function MachineMap({
 	async function fallBackTo(member: string) {
 		if (member === fallbackOn) return;
 		const who = name(member);
-		const mainOn = pair ? (pair.mac ? MAC : pair.main) : leadOn;
 		if (member === MAC) return refuse("The fallback runs on a box: drag it onto one.");
-		if (member === mainOn) return refuse(`The Lead already runs on ${who}. Pick another box.`);
+		if (member === leadOn) return refuse(`The Lead already runs on ${who}. Pick another box.`);
 		const row = rowOf(member);
 		if (row?.state !== "connected" || !row.supportsLeadRole)
 			return refuse(`Connect and update ${who} before it can be the fallback.`);
 		if (!row.supportsMainChatControl)
 			return refuse(`Update ${who} first to enable remote control.`);
-		if (mainOn !== MAC && !rowOf(mainOn)?.supportsMainChatControl)
-			return refuse(`Update ${name(mainOn)} first to enable remote control.`);
-		if (!boxIn(member) || (mainOn === MAC && !macIn))
-			return refuse(`Link ${who} with ${name(mainOn)} first, so the fallback can reach the Lead.`);
+		if (leadOn !== MAC && !rowOf(leadOn)?.supportsMainChatControl)
+			return refuse(`Update ${name(leadOn)} first to enable remote control.`);
+		if (!boxIn(member) || (leadOn === MAC && !macIn))
+			return refuse(`Link ${who} with ${name(leadOn)} first, so the fallback can reach the Lead.`);
 		const ok = await confirm(
 			`Use ${who} as the Lead's fallback?`,
-			`While ${name(mainOn)} sleeps or can't be reached, the Lead on ${who} takes your messages. While ${name(mainOn)} is awake, ${who} can also relay messages, resets, permission answers, and live chat history from your phone to ${name(mainOn)}.${fallbackOn ? ` It replaces ${name(fallbackOn)} as the fallback.` : ""}`,
+			`While ${name(leadOn)} sleeps or can't be reached, the Lead on ${who} takes your messages. While ${name(leadOn)} is awake, ${who} can also relay messages, resets, permission answers, and live chat history from your phone to ${name(leadOn)}.${fallbackOn ? ` It replaces ${name(fallbackOn)} as the fallback.` : ""}`,
 		);
 		if (!ok) return;
 		await run("Setting the fallback…", async () => {
