@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { peerToken, secretToken, verifyPeerToken } from "../src/agent-setup";
+import { peerToken, secretToken, verifyPeerToken, verifySecretToken } from "../src/agent-setup";
 import { HookServer } from "../src/hooks/hook-server";
 import { runSecret } from "../src/secret-cli";
 
@@ -22,6 +22,7 @@ beforeAll(async () => {
 	server = new HookServer();
 	server.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(SECRET, terminalId, token),
+		verifySecret: (terminalId, token) => verifySecretToken(SECRET, terminalId, token),
 		wait: () => ({ result: new Promise(() => {}), cancel: () => {} }),
 		waitUser: () => ({ result: new Promise(() => {}), cancel: () => {} }),
 		ackUser: () => false,
@@ -76,8 +77,10 @@ describe("ateam secret", () => {
 		});
 		expect(r).toMatchObject({ code: 0, out: "v-QA_LOGIN\n" });
 		expect(asked.at(-1)?.terminalId).toBe(shell);
-		// The peer tools and inboxes check the peer token, which this is not.
-		expect(verifyPeerToken(SECRET, shell, secretToken(SECRET, shell))).toBe(false);
+		// The peer tools and inboxes check the peer token, which this is not, whatever
+		// terminal id it is shown with.
+		for (const id of [shell, `secret:${shell}`, `${shell}\0secret`])
+			expect(verifyPeerToken(SECRET, id, secretToken(SECRET, shell))).toBe(false);
 		// Nor does one terminal's token open another's.
 		const other = await run(["QA_LOGIN"], {
 			ATEAM_SHELL_ID: randomUUID(),

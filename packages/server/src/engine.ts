@@ -23,7 +23,13 @@ import {
 	runsAgent,
 	type TaskDTO,
 } from "@ateam/protocol";
-import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
+import {
+	ensureGhShim,
+	ensureNotifyScript,
+	ensurePeerSecret,
+	verifyPeerToken,
+	verifySecretToken,
+} from "./agent-setup";
 import { ARCHIVE_SWEEP_MS, archiveIdleTasks } from "./archive";
 import { BoardConnections } from "./board-connections";
 import { stampBrowserUse } from "./browser";
@@ -764,6 +770,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
+		verifySecret: (terminalId, token) => verifySecretToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.
 		wait: (terminalId, conversationId, generation, openCode) => {
 			boardConnections.up(terminalId, false);

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAC_SECRET_DECLINED } from "@ateam/protocol";
 import {
 	SECRET_PENDING_MS,
 	type SecretAsker,
@@ -188,20 +187,10 @@ describe("SecretRequests", () => {
 		});
 		const run = store.ask(agent, "API_TOKEN");
 		await Bun.sleep(5);
-		m.prompts[0]?.refuse("Nobody approved it on your Mac within 2 minutes.");
+		m.prompts[0]?.refuse("Not approved on your Mac.");
 		expect(await run).toMatchObject({ waiting: expect.stringContaining("in Ateam Go") });
 		expect(closed).toHaveLength(0);
 		expect(store.pending(opened[0]?.id)).toBe(true);
-	});
-
-	it("declines it when you turn it down at Touch ID, though a phone holds the name", async () => {
-		const m = mac();
-		const { store, closed } = setup({ mac: () => m.read, phoneHolds: true, runWaitMs: 5_000 });
-		const run = store.ask(agent, "API_TOKEN");
-		await Bun.sleep(5);
-		m.prompts[0]?.refuse(MAC_SECRET_DECLINED);
-		await expect(run).rejects.toThrow(MAC_SECRET_DECLINED);
-		expect(closed[0]?.end).toMatchObject({ how: "declined", reason: MAC_SECRET_DECLINED });
 	});
 
 	it("takes the Mac's refusal as the answer when no phone holds the name", async () => {

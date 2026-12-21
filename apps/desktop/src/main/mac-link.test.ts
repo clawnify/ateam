@@ -240,3 +240,12 @@ it("offers to read secrets only with a command set, says when that changes, and 
 	await plain.mac.refresh();
 	expect(plain.a.offers.at(-1)).toMatchObject({ secrets: false });
 });
+
+it("tells a box the secrets command changed while it was answering the offer", async () => {
+	let asked = 0;
+	// Not set when the offer goes out, set by the time the box has answered.
+	const secrets = { reads: () => asked++ > 0, disconnected: () => {} } as unknown as MacSecrets;
+	const { a, mac } = fixture(undefined, false, secrets);
+	await mac.refresh();
+	expect(a.offers).toEqual([expect.objectContaining({ secrets: false }), true]);
+});

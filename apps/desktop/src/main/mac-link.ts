@@ -210,11 +210,10 @@ export function startMacLink(
 			link.back.onFrame(() => {});
 		};
 		let browserSelected: boolean | undefined;
+		const reads = !!secrets?.reads();
 		try {
 			const offered = (await withTimeout(
-				link.rpc.call(CH.linksOffer, [
-					{ name, sessionBrowser: !!browser, secrets: !!secrets?.reads() },
-				]),
+				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser, secrets: reads }]),
 				OFFER_TIMEOUT_MS,
 				"the box",
 			)) as { browserSelected?: boolean } | undefined;
@@ -248,6 +247,9 @@ export function startMacLink(
 			},
 		});
 		log(`[ateam] this Mac is linked with ${alias}`);
+		// The secrets command was set or cleared while this box was answering the offer.
+		if (secrets && secrets.reads() !== reads)
+			void link.rpc.call(CH.linksSecrets, [secrets.reads()]).catch(() => {});
 		if (browser) void endGone(alias, link);
 	};
 

@@ -107,6 +107,8 @@ export type TurnNoteResolver = (terminalId: string) => string | undefined;
  */
 export interface PeerInboxHandlers {
 	verify(terminalId: string, token: string): boolean;
+	/** A Shell tab's token for `/secret/` (agent-setup secretToken). */
+	verifySecret?(terminalId: string, token: string): boolean;
 	wait(
 		terminalId: string,
 		conversationId?: string,
@@ -301,8 +303,7 @@ export class HookServer extends EventEmitter {
 						(req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) ||
 						!token ||
 						!(
-							this.inbox?.verify(terminalId, token) ||
-							this.inbox?.verify(`secret:${terminalId}`, token)
+							this.inbox?.verify(terminalId, token) || this.inbox?.verifySecret?.(terminalId, token)
 						)
 					)
 						return json(403, { error: "This terminal can't ask for secrets." });

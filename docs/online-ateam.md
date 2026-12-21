@@ -830,8 +830,9 @@ What a run does:
   **Needs You**. When you send the value, Ateam tells the agent to run the command again,
   and that run gets it. In a Shell tab, run it again yourself.
 - **Fails at once** when no device of yours holds the name, saying where to add it.
-- **Decline** on the card, from any client, declines it, and so does turning it down at
-  Touch ID on the Mac. The next run in that terminal is told so for 30 seconds.
+- **Decline** on the card, from any client, declines it. The next run in that terminal is
+  told so for 30 seconds. Turning it down at Touch ID declines it only when no phone holds
+  the name; otherwise Ateam Go can still send it.
 
 - **From agents and Shell tabs** of a task on the box. A Shell tab opened before the box
   was updated can't ask: open a new one. Capture the value with `$( )` or a pipe.

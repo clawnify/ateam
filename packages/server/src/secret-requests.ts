@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { TaskQuestion } from "@ateam/db";
-import { MAC_SECRET_DECLINED, SECRET_NAME } from "@ateam/protocol";
+import { SECRET_NAME } from "@ateam/protocol";
 
 /** How long a request waits for a device. */
 export const SECRET_PENDING_MS = 10 * 60_000;
@@ -181,11 +181,12 @@ export class SecretRequests {
 			(e) => {
 				if (r.mac !== prompt) return;
 				r.mac = undefined;
-				const reason = e instanceof Error ? e.message : String(e);
-				// A phone that holds it may still answer, unless you turned it down at
-				// Touch ID; otherwise this is the answer.
-				if (reason !== MAC_SECRET_DECLINED && this.sources.phone(r.name).holds) this.wake(r);
-				else this.settle(r, { reason });
+				// A phone that holds it may still answer; otherwise this is the answer.
+				// Not final even when Touch ID was turned down: the Mac reports a cancel, a
+				// lock and a lockout alike (promptTouchID documents no reasons), and
+				// Decline on the card ends it anyway.
+				if (this.sources.phone(r.name).holds) this.wake(r);
+				else this.settle(r, { reason: e instanceof Error ? e.message : String(e) });
 			},
 		);
 	}
