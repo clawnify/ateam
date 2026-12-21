@@ -2132,6 +2132,8 @@ export {
 } from "./board-snapshot";
 // The URL every client loads for a box's browser view (noVNC).
 export { browserViewUrl } from "./browser-view";
+// One line of Markdown as plain text (question headlines, page and project titles).
+export { plainLine } from "./plain-line";
 export type { NativeClientApi } from "./client-api";
 // Client-side binding of the AteamApi surface over an RpcClient.
 export {

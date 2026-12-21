@@ -52,6 +52,7 @@ import {
 	MIN_CLIENT_PROTOCOL,
 	NO_GIT_IDENTITY,
 	PROTOCOL_VERSION,
+	plainLine,
 	type RegisterProjectOptions,
 	type SettingsPatch,
 	type SettingsResult,
@@ -124,12 +125,7 @@ function checkLoopSchedule(input: { intervalMs?: number; cron?: string; timeZone
 
 /** Project display name from the repo's README H1 (md or HTML), if present. */
 function readmeTitle(repoPath: string): string | null {
-	const clean = (s: string) =>
-		s
-			.replace(/<[^>]+>/g, "")
-			.replace(/[*_`#]/g, "")
-			.trim()
-			.slice(0, 60);
+	const clean = (s: string) => plainLine(s.replace(/<[^>]+>/g, "")).slice(0, 60);
 	for (const f of ["README.md", "readme.md", "Readme.md"]) {
 		try {
 			const txt = readFileSync(join(repoPath, f), "utf8").slice(0, 4000);
