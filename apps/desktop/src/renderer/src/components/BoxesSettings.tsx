@@ -4,6 +4,7 @@ import { boxesNeedingYou } from "../boxes-settings";
 import { addTailscaleBox, installBox } from "../lib/box-actions";
 import { useSetups } from "../lib/setups";
 import { BoxPage, BoxSetupPage, useBoxActions, useBoxes } from "./BoxPage";
+import { BoxSecrets } from "./BoxSecrets";
 import { DotfilesDefault } from "./Dotfiles";
 import { EnvironmentPicker } from "./EnvironmentPicker";
 import { MachineMap } from "./MachineMap";
@@ -189,6 +190,7 @@ export function BoxesSettings({ title, intro }: { title: string; intro?: string 
 					</ul>
 				) : null}
 				<DotfilesDefault />
+				<BoxSecrets />
 			</div>
 		</>
 	);

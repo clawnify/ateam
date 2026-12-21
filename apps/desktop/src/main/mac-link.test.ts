@@ -7,6 +7,7 @@ import { type BoxLinks, type Engine, updateSettings } from "@ateam/server";
 import type { BoxChange, BoxLink, Host } from "./host";
 import type { MacBrowser } from "./mac-browser";
 import { startMacLink } from "./mac-link";
+import type { MacSecrets } from "./mac-secrets";
 
 const dispose: (() => void)[] = [];
 afterEach(() => {
@@ -16,13 +17,15 @@ afterEach(() => {
 // A box that takes the offer and records what this Mac asks of it.
 function box(browserSelected = false, identity?: string, sessions: unknown[] = []) {
 	const calls: string[] = [];
+	const offers: unknown[] = [];
 	const link = {
 		version: 42,
 		identity,
 		wsAddr: null,
 		rpc: {
-			call: async (method: string) => {
+			call: async (method: string, args?: unknown[]) => {
 				calls.push(method);
+				if (method === CH.linksOffer) offers.push(args?.[0]);
 				if (method === CH.linksOffer) return { browserSelected };
 				return method === CH.ptyListForTask ? sessions : undefined;
 			},
@@ -30,10 +33,10 @@ function box(browserSelected = false, identity?: string, sessions: unknown[] = [
 		},
 		back: { send() {}, onFrame() {}, onClose() {} },
 	} as unknown as BoxLink;
-	return { link, calls };
+	return { link, calls, offers };
 }
 
-function fixture(browser?: MacBrowser, selected = false) {
+function fixture(browser?: MacBrowser, selected = false, secrets?: MacSecrets) {
 	const dir = mkdtempSync(join(tmpdir(), "mac-link-"));
 	const previous = process.env.ATEAM_CONFIG;
 	process.env.ATEAM_CONFIG = join(dir, "settings.json");
@@ -81,7 +84,17 @@ function fixture(browser?: MacBrowser, selected = false) {
 		},
 	} as unknown as BoxLinks;
 	updateSettings({ client: { macLink: true, unlinked: [] } });
-	const mac = startMacLink(host, engine, links, "Mac", () => {}, browser);
+	const mac = startMacLink(
+		host,
+		engine,
+		links,
+		"Mac",
+		() => {},
+		browser,
+		undefined,
+		undefined,
+		secrets,
+	);
 	dispose.push(() => mac.dispose());
 	const linked = () =>
 		mac
@@ -202,4 +215,21 @@ it("ends the Mac Chrome grants of sessions that ended while their box was away",
 	await mac.refresh();
 	await new Promise((resolve) => setTimeout(resolve, 10));
 	expect(told).toEqual(["disconnected a", "sessionEnded a gone"]);
+});
+
+it("offers to read secrets only with a reader, and ends a box's requests when its connection drops", async () => {
+	const told: string[] = [];
+	const secrets = {
+		disconnected: (alias: string) => told.push(`disconnected ${alias}`),
+	} as unknown as MacSecrets;
+	const { a, mac, held, change } = fixture(undefined, false, secrets);
+	await mac.refresh();
+	expect(a.offers.at(-1)).toMatchObject({ name: "Mac", secrets: true });
+	held.delete("a");
+	change("a", "released");
+	expect(told).toEqual(["disconnected a"]);
+
+	const plain = fixture();
+	await plain.mac.refresh();
+	expect(plain.a.offers.at(-1)).toMatchObject({ secrets: false });
 });

@@ -105,7 +105,17 @@ export function spawnShellInTask(
 		shell: defaultShell(),
 		args: ["-l"],
 		cwd: task.worktreePath,
-		env: { ...process.env },
+		env: {
+			...process.env,
+			// Who this shell is, for `ateam secret` alone: under their own names, so
+			// an agent started by hand here isn't taken for this tab's (its hooks
+			// read ATEAM_TERMINAL_ID).
+			...(services.secrets && {
+				ATEAM_SHELL_ID: terminalId,
+				ATEAM_SHELL_TOKEN: peerToken(services.peerSecret, terminalId),
+				ATEAM_SHELL_PORT: String(services.hookPort),
+			}),
+		},
 	});
 	notifyTaskUpdated(task.id);
 	return { terminalId };

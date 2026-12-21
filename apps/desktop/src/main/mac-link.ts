@@ -31,6 +31,7 @@ import {
 } from "@ateam/server";
 import type { MacLinkStatusDTO } from "../shared/host";
 import type { BrowserCaller, MacBrowser } from "./mac-browser";
+import type { MacSecrets, SecretCaller } from "./mac-secrets";
 import type { BoxLink, Host } from "./host";
 
 /** How long a box may take to reach back and take the offer. */
@@ -70,6 +71,25 @@ async function liveTaskName(link: BoxLink, { taskId, terminalId }: BrowserCaller
 	return task.name;
 }
 
+/** The name of the task a secret's asker belongs to, as the box's own board has
+ *  it: any of the task's terminals, an agent's or a Shell tab's. */
+async function secretTaskName(link: BoxLink, { taskId, terminalId }: SecretCaller) {
+	const [task, sessions] = await withTimeout(
+		Promise.all([
+			link.rpc.call(CH.tasksGet, [taskId]) as Promise<TaskDTO | undefined>,
+			link.rpc.call(CH.ptyListForTask, [taskId]) as Promise<SessionDTO[] | undefined>,
+		]),
+		OFFER_TIMEOUT_MS,
+		"the task session",
+	);
+	if (
+		task?.id !== taskId ||
+		!(sessions ?? []).some((s) => s.taskId === taskId && s.terminalId === terminalId)
+	)
+		throw new Error("That terminal is not one of this task's.");
+	return task.name;
+}
+
 /** Whether the box still runs an agent in this task session's terminal. */
 async function sessionRuns(link: BoxLink, { taskId, terminalId }: BrowserCaller) {
 	const sessions = await withTimeout(
@@ -97,6 +117,7 @@ export function startMacLink(
 		id: unknown,
 		emit: (event: unknown) => void,
 	) => Promise<(() => void) | null>,
+	secrets?: MacSecrets,
 ): MacLink {
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
@@ -167,6 +188,12 @@ export function startMacLink(
 					browser &&
 					((identity, body) =>
 						browser.call(alias, identity, body, (caller) => liveTaskName(link, caller), active)),
+				secretRead:
+					secrets &&
+					(async (identity, request) => {
+						if (!on() || host.boxLink(alias) !== link) throw new Error("This Mac link ended.");
+						return secrets.read(alias, identity, request, (caller) => secretTaskName(link, caller));
+					}),
 			},
 		});
 		const stop = () => {
@@ -174,6 +201,8 @@ export function startMacLink(
 			quit();
 			// Only this connection ended: Mac Chrome grants carry over to the next one.
 			browser?.disconnected(alias);
+			// A secret's asker is gone with it: nothing is sent down another connection.
+			secrets?.disconnected(alias);
 			stopServing();
 			// serveRpc keeps answering until its connection ends: take the reader away.
 			link.back.onFrame(() => {});
@@ -181,7 +210,7 @@ export function startMacLink(
 		let browserSelected: boolean | undefined;
 		try {
 			const offered = (await withTimeout(
-				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser }]),
+				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser, secrets: !!secrets }]),
 				OFFER_TIMEOUT_MS,
 				"the box",
 			)) as { browserSelected?: boolean } | undefined;

@@ -62,7 +62,9 @@ export interface TaskQuestion {
 	askedAt: number;
 	choices?: QuestionChoice[];
 	select?: "one" | "many";
-	kind?: "permission" | "askUserQuestion" | "handoff";
+	kind?: "permission" | "askUserQuestion" | "handoff" | "secret";
+	/** secret: the name a terminal of the task asked for (secret-requests.ts). */
+	secret?: { name: string };
 	/** handoff: the tab whose agent hit its usage limit, and what it said. */
 	handoff?: { terminalId: string; agentId: string; message: string };
 	pageId?: string;

@@ -295,7 +295,8 @@ export const repo = {
 	 * one is a card nothing can answer, often over a terminal that is gone (a
 	 * quit on macOS never runs the engine's stop, which would have cleared it).
 	 * The card stays where it is on the board: if the agent survived, its own
-	 * dialog is still up in the terminal.
+	 * dialog is still up in the terminal. A secret request (kind "secret") lived
+	 * in that process's memory too, so its card goes the same way.
 	 */
 	clearStalePermissionPrompts(db: AteamDb) {
 		db.transaction((tx) => {
@@ -308,13 +309,16 @@ export const repo = {
 						inArray(sql`json_extract(${tasks.question}, '$.kind')`, [
 							"permission",
 							"askUserQuestion",
+							"secret",
 						]),
 					),
 				)
 				.all();
 			for (const { id, question, queued } of stale) {
 				const all = question ? [question, ...(queued ?? [])] : (queued ?? []);
-				const durable = all.filter((q) => q.kind !== "permission" && q.kind !== "askUserQuestion");
+				const durable = all.filter(
+					(q) => q.kind !== "permission" && q.kind !== "askUserQuestion" && q.kind !== "secret",
+				);
 				if (durable.length !== all.length || (!question && durable.length))
 					repo.updateTask(tx, id, questionFields(durable));
 			}

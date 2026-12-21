@@ -13,6 +13,7 @@ import type { LoopRunner } from "./loops/runner";
 import type { MergeQueue } from "./merge-queue";
 import type { PageFiles } from "./page-files";
 import type { PtyClient } from "./pty/pty-client";
+import type { SecretRequests } from "./secret-requests";
 import type { BrowserRoute, SharedBrowserHost } from "./shared-browser";
 import type { SessionBrowsers } from "./session-browsers";
 import { triageTask } from "./task-triage";
@@ -23,6 +24,8 @@ export interface Services {
 	browserRoute?: BrowserRoute;
 	sharedBrowser?: SharedBrowserHost;
 	sessionBrowsers?: SessionBrowsers;
+	/** `ateam secret` on a box: requests your Mac or Ateam Go answers (secret-requests.ts). */
+	secrets?: SecretRequests;
 	db: AteamDb;
 	pty: PtyClient;
 	hooks: HookServer;

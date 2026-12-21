@@ -5,6 +5,7 @@
 // free), so both the node (main/preload) and web (renderer) tsconfigs resolve it.
 import type {
 	BoxLinkDTO,
+	BoxSecretsSettings,
 	BoxWake,
 	BrowserAccess,
 	ConnectionDTO,
@@ -72,6 +73,10 @@ export const HOST_CH = {
 	/** A macOS TCC permission prompt was attributed to a task or Ateam child process. */
 	evtMacPermissionPrompt: "evt:host:mac-permission-prompt",
 	macLinkSet: "host:macLinkSet",
+	/** This Mac's answer to a box's `ateam secret` (client.boxSecrets), read and set
+	 *  here only: never through settings, which may follow a selected box. */
+	boxSecretsGet: "host:boxSecretsGet",
+	boxSecretsSet: "host:boxSecretsSet",
 	/** Put this Mac (null) or a box in Linked, or take it out (the Settings → Boxes map). */
 	linkedSet: "host:linkedSet",
 	/** Clone+register a repo onto a specific box (connect it first). */
@@ -393,6 +398,9 @@ export interface AteamHost {
 	onMacBrowserSessions(cb: () => void): () => void;
 	/** Turn that on or off: this Mac joins, or leaves, the links of every box it holds. */
 	macLinkSet(on: boolean): Promise<MacLinkStatusDTO>;
+	/** How this Mac answers a box's `ateam secret NAME` (null: it doesn't). */
+	boxSecretsGet(): Promise<BoxSecretsSettings | null>;
+	boxSecretsSet(value: BoxSecretsSettings | null): Promise<BoxSecretsSettings | null>;
 	/** Put this Mac (`null`) or a box in Linked on the Settings → Boxes map, or take
 	 *  it out: everything in Linked reaches everything else in it. */
 	linkedSet(

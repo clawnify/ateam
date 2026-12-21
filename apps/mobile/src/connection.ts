@@ -2,6 +2,7 @@
 import {
 	type AteamApi,
 	type BrowserViewDTO,
+	boxSupports,
 	browserViewUrl,
 	buildAteamApi,
 	CH,
@@ -113,6 +114,9 @@ export interface ConnectOptions {
 	log?: (event: string) => void;
 	/** The waits below, shortened by a test. */
 	timing?: { stallProbeMs?: number; pingTimeoutMs?: number };
+	/** The names of the secrets this phone keeps, now and on each change
+	 *  (src/secrets.ts onSecretNames); returns the unsubscribe. */
+	secretNames?: (fn: (names: string[]) => void) => () => void;
 }
 
 /** What a call rejects with when its socket is gone (packages/protocol/src/rpc.ts). */
@@ -228,8 +232,10 @@ export async function connect(
 	let gone = false;
 	// Set by `shut`: a close that follows is this file's doing, not the socket's own.
 	let shutting = false;
+	let stopSecrets = () => {};
 	wire.transport.onClose?.(() => {
 		gone = true;
+		stopSecrets();
 		if (!intentional && !shutting) opts.log?.("socket closed on its own");
 		if (!intentional) opts.onClose?.();
 	});
@@ -308,6 +314,21 @@ export async function connect(
 	// 15s is well under typical NAT/WireGuard (25s) timeouts. Cleared on close.
 	keepalive = setInterval(() => probe("keepalive"), 15_000);
 
+	// Which secrets this phone holds (names only, src/secrets.ts), now and on each
+	// change: the box then files a request for one of them even while the phone is
+	// away, and waits for it while the phone is here. A box that hasn't paired this
+	// phone, or isn't private, refuses: nothing to do about that here.
+	if (opts.secretNames && boxSupports("phoneSecrets", info.protocolVersion)) {
+		const unsubscribe = opts.secretNames((names) => {
+			rpc.call(CH.secretsHold, [names]).catch(() => {});
+		});
+		// Once: close() and the socket's own close both get here.
+		stopSecrets = () => {
+			stopSecrets = () => {};
+			unsubscribe();
+		};
+	}
+
 	// The box's browser view answers on the box's tailnet address, the same host
 	// this socket dialed, so the engine's port is all it takes to reach it.
 	const native: NativeClientApi = {
@@ -356,6 +377,7 @@ export async function connect(
 		release: () => wire.release(),
 		close: () => {
 			intentional = true;
+			stopSecrets();
 			shut();
 		},
 	};

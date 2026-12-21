@@ -786,6 +786,66 @@ the box calls back down that same connection:
 Not part of it: this Mac's tasks don't show as rows in Ateam Go, which reads each box's
 own board.
 
+### Read a secret from your Mac or Ateam Go (v49)
+
+For credentials that stay on your devices, such as production keys. A command in a box
+task asks for one value by name, you approve it on your Mac or your iPhone, and only that
+command gets it:
+
+```sh
+API_KEY="$(ateam secret API_KEY)"
+```
+
+Two devices can send it. The box asks every one that can, and the first to answer wins.
+
+- **Your Mac.** In **Settings → Boxes → Secrets for boxes**, give a command that prints
+  one secret's value given its name. With `~/bin/read-secret`, Ateam runs
+  `~/bin/read-secret API_KEY` from your home folder, with your login shell's environment.
+  Link **This Mac** with the box as described above. Touch ID (or your Mac's password)
+  names the box, the task and the secret. If your command shows its own Touch ID or
+  password prompt on every run, check **The command asks me itself**. Ateam then runs it
+  at once and shows a notification with the box and task that asked. `ATEAM_SECRET_FOR`
+  holds `box · task`, so the command's own prompt can show it too. Only while Ateam is
+  open on the unlocked Mac, like the rest of the link.
+- **Ateam Go.** Under **Boxes → Secrets on this phone**, save a name and paste its value.
+  It stays in the iPhone's keychain behind Face ID, on that phone only (not in a backup).
+  The phone tells each box it is paired with which names it holds, never a value. A
+  request shows in the **Waiting on you** sheet, which opens by itself when the app is
+  open. **Send with Face ID** sends it straight down that box's own connection.
+- **The box must be private** (paired with your devices), and Ateam Go must be paired with
+  it. A phone that reaches the box over SSH can't send secrets yet: the box can't tell
+  which phone it is.
+
+What a run does:
+
+- **Waits while a device can answer now:** a linked Mac, or Ateam Go open and holding the
+  name. It waits up to 45 seconds, well within the two minutes agent tools give a
+  command.
+- **Otherwise it exits 75 at once** with "waiting for you to approve API_KEY in Ateam Go".
+  The request stays for 10 minutes, filed on the task as a question, so the card waits in
+  **Needs You**. When you send the value, Ateam tells the agent to run the command again,
+  and that run gets it. In a Shell tab, run it again yourself.
+- **Fails at once** when no device of yours holds the name, saying where to add it.
+- **Decline** on the card, from any client, declines it. The next run in that terminal is
+  told so for 30 seconds.
+
+- **From agents and Shell tabs** of a task on the box. A Shell tab opened before the box
+  was updated can't ask: open a new one. Capture the value with `$( )` or a pipe.
+  `ateam secret` refuses to print it straight to a terminal, where it would be one copy
+  away from a chat.
+- **Exit codes:** 0 with the value and a newline on stdout, 75 when it waits for your
+  approval, 1 when nothing will come (the reason goes to stderr), 2 when it was called
+  wrongly.
+- **Nothing is kept.** A value sent is held in the box's memory until the asking terminal
+  takes it, at most 10 minutes, and goes when that terminal closes. It is never written to
+  disk or logged. The Mac logs which secret went to which box and task, never the value.
+  Values are capped at 64 KB (2 KB on the phone, the keychain's limit).
+- **Limits:** at most 20 requests waiting on a box. On the Mac: one prompt at a time, at
+  most two waiting per box, and two minutes to answer. After a Mac request that sent
+  nothing (declined, or the command failed), that terminal waits 30 seconds before the
+  Mac is asked again. Locking the Mac, its sleep, or the box's connection dropping ends
+  the Mac's requests.
+
 > **Without `--service`**, nothing re-launches the daemon after a reboot. That's fine
 > for desktop-only use — `ssh … ateam attach` starts one on demand — but it strands a
 > phone, which has no way to start one. Install the service if you use the app.

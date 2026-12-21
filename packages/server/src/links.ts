@@ -39,6 +39,7 @@ import {
 	pairingClient,
 	type RemoteSenderDTO,
 	type RpcClient,
+	SECRET_NAME,
 	type SystemInfo,
 	type TaskDTO,
 	withTimeout,
@@ -66,6 +67,15 @@ export const LINKED_BUDGET = 25;
 
 /** How long one call over a link may take: a box gone half-open never answers. */
 export const LINK_CALL_TIMEOUT_MS = 10_000;
+
+/** How long a box's secret request waits on the Mac: its queue, Touch ID and
+ *  the command together (the Mac gives up on its own at SECRET_WAIT_MS in
+ *  mac-secrets.ts, a little sooner, and says why). */
+export const MAC_SECRET_TIMEOUT_MS = 135_000;
+
+/** A secret's name as a box may ask for it (protocol). Never starts with `-`, so
+ *  the Mac's command never reads it as an option. */
+export { SECRET_NAME };
 
 /** How often an attached link is asked whether it is still there. A laptop that
  *  goes to sleep closes nothing, and a box never hears from its clients unasked,
@@ -163,6 +173,9 @@ export class BoxLinks implements PeerRelay {
 	private self: string | null = null;
 	private macBrowserDevice?: string;
 	private readonly browserMacs = new Map<string, RpcClient>();
+	/** Paired Macs that read secrets for this box's sessions (v49), by device,
+	 *  the latest offer last. */
+	private readonly secretMacs = new Map<string, RpcClient>();
 	private pair: LeadPair | null;
 	private heldFallback: boolean;
 	private offlineMain: string | null = null;
@@ -795,6 +808,64 @@ export class BoxLinks implements PeerRelay {
 			}
 			this.browserMacs.delete(device);
 		};
+	}
+
+	/** A paired Mac reads secrets for this box while its connection lasts. */
+	offerSecretMac(device: string, rpc: RpcClient): () => void {
+		this.secretMacs.delete(device);
+		this.secretMacs.set(device, rpc);
+		return () => {
+			if (this.secretMacs.get(device) === rpc) this.secretMacs.delete(device);
+		};
+	}
+
+	/** Whether a linked, paired Mac offered to read secrets for this private box. */
+	hasSecretMac(): boolean {
+		return (
+			this.browserAllowed() && [...this.secretMacs.keys()].some((device) => this.pairedMac(device))
+		);
+	}
+
+	/**
+	 * One secret for a session on this box, from the Mac that offered to read
+	 * them (the latest, if several did). The Mac asks the user and runs its own
+	 * command; this box only names the secret. Nothing here keeps the value.
+	 */
+	async macSecret(
+		session: { taskId: string; terminalId: string },
+		name: string,
+		signal?: AbortSignal,
+	): Promise<string> {
+		if (!SECRET_NAME.test(name)) throw new Error(`"${name.slice(0, 40)}" is not a secret's name.`);
+		if (!this.browserAllowed())
+			throw new Error(
+				"Make this box private (pair it with your Mac) before it asks the Mac for secrets.",
+			);
+		const offered = [...this.secretMacs].filter(([device]) => this.pairedMac(device));
+		const rpc = offered.at(-1)?.[1];
+		if (!rpc)
+			throw new Error(
+				"No Mac linked with this box reads secrets. Open Ateam on the Mac, link it with this box, and set Secrets for boxes in Settings → Boxes.",
+			);
+		signal?.throwIfAborted();
+		const id = randomUUID();
+		const cancel = () => void rpc.call(CH.macSecretRead, [session, { cancel: id }]).catch(() => {});
+		signal?.addEventListener("abort", cancel, { once: true });
+		try {
+			const value = await withTimeout(
+				rpc.call(CH.macSecretRead, [session, { id, name }]),
+				MAC_SECRET_TIMEOUT_MS,
+				"the Mac",
+			);
+			if (typeof value !== "string" || !value) throw new Error("The Mac sent no value.");
+			return value;
+		} catch (e) {
+			// Gone quiet or timed out here: the Mac stops waiting for the user too.
+			if (!signal?.aborted) cancel();
+			throw e;
+		} finally {
+			signal?.removeEventListener("abort", cancel);
+		}
 	}
 
 	selectMac(device: string, select?: boolean): boolean {
@@ -1518,6 +1589,7 @@ export function offerExtension(
 	let name: string | null = null;
 	let generation = 0;
 	let dropBrowser: ((withdraw?: boolean) => void) | undefined;
+	let dropSecrets: (() => void) | undefined;
 	let detach: ((withdraw?: boolean) => void) | null = null;
 	return {
 		methods: [CH.linksOffer, CH.linksWithdraw, CH.macBrowserSelect],
@@ -1531,12 +1603,18 @@ export function offerExtension(
 			if (method === CH.linksWithdraw) {
 				dropBrowser?.(true);
 				dropBrowser = undefined;
+				dropSecrets?.();
+				dropSecrets = undefined;
 				detach?.(true);
 				detach = null;
 				name = null;
 				return;
 			}
-			const raw = (args[0] ?? {}) as { name?: unknown; sessionBrowser?: unknown };
+			const raw = (args[0] ?? {}) as {
+				name?: unknown;
+				sessionBrowser?: unknown;
+				secrets?: unknown;
+			};
 			const want = typeof raw.name === "string" ? raw.name.trim().slice(0, 100) : "";
 			if (!want) throw new Error("Say what this computer is called (name).");
 			if (links.status().some((l) => l.name === want))
@@ -1551,6 +1629,8 @@ export function offerExtension(
 			if (generation !== current) throw new Error("This link offer has ended.");
 			dropBrowser?.();
 			dropBrowser = undefined;
+			dropSecrets?.();
+			dropSecrets = undefined;
 			detach?.(name !== want);
 			detach = links.attach(
 				want,
@@ -1560,6 +1640,9 @@ export function offerExtension(
 				(!!desktop || trusted) && info?.supportsMainChatControl === true,
 			);
 			name = want;
+			// Only a Mac paired with this box, as for its Chrome: a link from an open
+			// box's connection carries no desktop.
+			if (desktop && raw.secrets === true) dropSecrets = links.offerSecretMac(desktop, rpc);
 			if (desktop && raw.sessionBrowser === true) {
 				dropBrowser = links.offerBrowserMac(desktop, rpc);
 				return { browserSelected: links.selectMac(desktop) };
@@ -1569,6 +1652,7 @@ export function offerExtension(
 		close: () => {
 			generation++;
 			dropBrowser?.();
+			dropSecrets?.();
 			detach?.();
 			detach = null;
 		},
