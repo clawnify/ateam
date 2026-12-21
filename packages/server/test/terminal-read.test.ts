@@ -62,25 +62,40 @@ describe("snapshotText", () => {
 		expect((await snapshotText(snap, 200)).lines).toEqual([line, "next", "$"]);
 	});
 
-	it("leaves out a line whose start scrolled off, rather than give a fragment", async () => {
+	it("marks a line whose start scrolled off, rather than pass off a fragment", async () => {
 		// Nine 25,000-character lines are 450 rows at the reader's 500 columns,
 		// more than the 410 it keeps for 10 lines: the first loses its start.
 		const long = (c: string) => c.repeat(25_000);
 		const lines = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(long);
 		const snap = await daemonSnapshot(`${lines.join("\r\n")}\r\n$ `);
 		const read = await snapshotText(snap, 10);
-		expect(read.lines).toEqual([...lines.slice(1), "$"]);
+		expect(read.lines[0]).toMatch(/^…a+$/);
+		expect(read.lines.slice(1)).toEqual([...lines.slice(1), "$"]);
 		expect(read.more).toBe(true);
 	});
 
-	it("gives the end of one line longer than it keeps, rather than nothing", async () => {
-		// 300,000 characters without a newline, the prompt after them: 600 rows at
-		// 500 columns, more than the 210 kept for one line.
-		const snap = await daemonSnapshot(`${"x".repeat(300_000)}$ `);
-		const read = await snapshotText(snap, 1);
-		expect(read.lines).toHaveLength(1);
-		expect(read.lines[0]?.endsWith("xxxx$")).toBe(true);
-		expect(read.more).toBe(true);
+	it("gives the end of one line longer than it keeps, whatever follows it", async () => {
+		// 300,000 characters are 600 rows at 500 columns, more than the 210 kept
+		// for one line or the 410 kept for two.
+		const x = "x".repeat(300_000);
+		const glued = await snapshotText(await daemonSnapshot(`${x}$ `), 1);
+		expect(glued.lines).toHaveLength(1);
+		expect(glued.lines[0]).toMatch(/^…x+\$$/);
+		expect(glued.more).toBe(true);
+		const prompted = await snapshotText(await daemonSnapshot(`${x}\r\n$ `), 2);
+		expect(prompted.lines).toHaveLength(2);
+		expect(prompted.lines[0]).toMatch(/^…x+$/);
+		expect(prompted.lines[1]).toBe("$");
+		const running = await snapshotText(await daemonSnapshot(`${x}\r\n`), 2);
+		expect(running.lines).toHaveLength(1);
+		expect(running.lines[0]).toMatch(/^…x+$/);
+	});
+
+	it("adds no space where a wide character wrapped at the reader's own edge", async () => {
+		// One cell short of the reader's 500 columns: 日 does not fit and wraps.
+		const line = `${"a".repeat(499)}日本語`;
+		const snap = await daemonSnapshot(`${line}\r\n$ `, 600, 24);
+		expect((await snapshotText(snap, 200)).lines).toEqual([line, "$"]);
 	});
 
 	it("reads an empty terminal as no lines", async () => {

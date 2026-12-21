@@ -46,25 +46,22 @@ export async function snapshotText(snapshot: string, maxLines: number): Promise<
 		await new Promise<void>((resolve) => term.write(snapshot, resolve));
 		const buf = term.buffer.active;
 		const lines: string[] = [];
-		// The top row continues a line whose start scrolled off this reader's
-		// buffer: leave that fragment out rather than pass it off as a whole line,
-		// unless it is all there is (one line longer than the buffer, such as a
-		// minified file printed without a newline). A line the daemon's own
-		// history already cut (5000 rows at the tab's width) shows no sign of it
-		// in the snapshot, so it still reads as whole.
-		let y = 0;
-		while (y < buf.length && buf.getLine(y)?.isWrapped) y++;
-		const cut = y > 0;
-		if (y === buf.length) y = 0;
-		for (; y < buf.length; y++) {
+		for (let y = 0; y < buf.length; y++) {
 			const row = buf.getLine(y);
 			if (!row) continue;
-			// A row that continues on the next keeps its trailing blanks: they are
-			// part of the line.
-			const text = row.translateToString(!buf.getLine(y + 1)?.isWrapped);
+			// Trimmed of the cells nothing was written to (where a wide character
+			// did not fit before a wrap); spaces a program wrote are kept.
+			const text = row.translateToString(true);
 			if (row.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
 			else lines.push(text);
 		}
+		// The top row continues a line whose start scrolled off this reader's
+		// buffer: mark that fragment rather than pass it off as a whole line, or
+		// drop it and lose a line longer than the buffer (a minified file). A line
+		// the daemon's own history already cut (5000 rows at the tab's width)
+		// shows no sign of it in the snapshot, so it still reads as whole.
+		const cut = buf.getLine(0)?.isWrapped === true;
+		if (cut && lines.length > 0) lines[0] = `…${lines[0]}`;
 		const trimmed = lines.map((l) => l.trimEnd());
 		while (trimmed.length > 0 && trimmed[trimmed.length - 1] === "") trimmed.pop();
 		const full = buf.length >= scrollback + ROWS;
