@@ -19,10 +19,12 @@ export const READ_CHARS_MAX = 20_000;
 
 // Wider than any real terminal: drawn narrower than it was serialized, a
 // cursor-forward that skipped blank cells stops at the edge and the row comes
-// out mangled. Wider is harmless for a line up to 500 columns, since a row that
-// wrapped is joined anyway. Past that, the same holds at this reader's own edge:
-// a run of blank cells that crosses it comes out shorter, and a wrapped row
-// ending in blank cells (the serializer's forced wrap) can leave stray dashes.
+// out mangled. Wider is mostly harmless, since a row that wrapped is joined
+// anyway. Two cases are not: where the serializer forces a wrap (a wrapped row
+// ending in blank cells, or a background colour changing across the wrap), its
+// dashes stay in the line and cells of the row above can be blanked; and in a
+// line past 500 columns, a run of blank cells crossing this reader's own edge
+// comes out shorter.
 // shortcut: a fixed width; draw at the PTY's own size (the dispatcher's size
 // arbiter knows it) if a mangled row is ever seen.
 const COLS = 500;
@@ -134,7 +136,11 @@ export async function readTerminal(
 		// The newest characters, the first line marked as cut: going back to a
 		// whole line would drop a line longer than the cap (a minified file) and
 		// leave only the prompt after it.
-		body = `…${body.slice(body.length - READ_CHARS_MAX + 1)}`;
+		let from = body.length - READ_CHARS_MAX + 1;
+		// Never start on the second half of a character outside the BMP (an emoji).
+		const unit = body.charCodeAt(from);
+		if (unit >= 0xdc00 && unit <= 0xdfff) from++;
+		body = `…${body.slice(from)}`;
 		clipped = true;
 	}
 	const tab = target.label?.trim() ? `Shell tab "${target.label.trim()}"` : "Shell tab";
@@ -149,7 +155,7 @@ export async function readTerminal(
 			: more
 				? maxLines < READ_LINES_MAX
 					? `Older output is left out; pass a larger lines, up to ${READ_LINES_MAX}, to read further back.`
-					: `Older output is left out: ${READ_LINES_MAX} lines is the most one read gives.`
+					: "Older output is left out: this is as far back as one read goes."
 				: "",
 		"Ateam cannot tell whether a command has finished: a shell prompt on the last line usually means it has.",
 	].filter(Boolean);

@@ -208,7 +208,7 @@ describe("readTerminal", () => {
 		expect((await read("login", 100)).reason).toContain("pass a larger lines");
 		const atMost = await read("login", 2000);
 		expect(atMost.reason).not.toContain("pass a larger lines");
-		expect(atMost.reason).toContain("2000 lines is the most one read gives");
+		expect(atMost.reason).toContain("this is as far back as one read goes");
 	});
 
 	it("caps an answer at READ_CHARS_MAX, keeping the newest characters", async () => {
@@ -221,6 +221,15 @@ describe("readTerminal", () => {
 		expect(body).toStartWith("…");
 		expect(body.endsWith(`399 ${"z".repeat(195)}\n%`)).toBe(true);
 		expect(res.reason).toContain("an answer stops at");
+	});
+
+	it("never starts a capped answer on half of an emoji", async () => {
+		// "a", the emoji's two halves, 19,996 "y", "\n%": 20,001 units, so the
+		// newest 19,999 start on the emoji's second half.
+		screens.login = await daemonSnapshot(`a🙂${"y".repeat(19_996)}\r\n% `);
+		const body = (await read("login")).reason.split("\n\n")[1] ?? "";
+		expect(body).toStartWith("…y");
+		expect(body).not.toMatch(/[\ud800-\udfff]/);
 	});
 
 	it("gives the end of a line longer than the cap, not just the prompt after it", async () => {
