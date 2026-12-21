@@ -46,7 +46,12 @@ export async function snapshotText(snapshot: string, maxLines: number): Promise<
 		await new Promise<void>((resolve) => term.write(snapshot, resolve));
 		const buf = term.buffer.active;
 		const lines: string[] = [];
-		for (let y = 0; y < buf.length; y++) {
+		// The top row continues a line whose start scrolled off: leave that
+		// fragment out rather than pass it off as a whole line.
+		let y = 0;
+		while (y < buf.length && buf.getLine(y)?.isWrapped) y++;
+		const cut = y > 0;
+		for (; y < buf.length; y++) {
 			const row = buf.getLine(y);
 			if (!row) continue;
 			// A row that continues on the next keeps its trailing blanks: they are
@@ -60,7 +65,7 @@ export async function snapshotText(snapshot: string, maxLines: number): Promise<
 		const full = buf.length >= scrollback + ROWS;
 		return {
 			lines: trimmed.slice(-maxLines),
-			more: trimmed.length > maxLines || full,
+			more: trimmed.length > maxLines || full || cut,
 			fullScreen: buf.type === "alternate",
 		};
 	} finally {
@@ -135,7 +140,9 @@ export async function readTerminal(
 		clipped
 			? `Older output is left out: an answer stops at ${READ_CHARS_MAX} characters.`
 			: more
-				? `Older output is left out; pass a larger lines, up to ${READ_LINES_MAX}, to read further back.`
+				? maxLines < READ_LINES_MAX
+					? `Older output is left out; pass a larger lines, up to ${READ_LINES_MAX}, to read further back.`
+					: `Older output is left out: ${READ_LINES_MAX} lines is the most one read gives.`
 				: "",
 		"Ateam cannot tell whether a command has finished: a shell prompt on the last line usually means it has.",
 	].filter(Boolean);

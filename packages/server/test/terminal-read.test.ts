@@ -56,6 +56,23 @@ describe("snapshotText", () => {
 		expect(read.more).toBe(true);
 	});
 
+	it("joins a line that wrapped on a wide character at the right edge", async () => {
+		const line = `${"a".repeat(79)}日本語`;
+		const snap = await daemonSnapshot(`${line}\r\nnext\r\n$ `);
+		expect((await snapshotText(snap, 200)).lines).toEqual([line, "next", "$"]);
+	});
+
+	it("leaves out a line whose start scrolled off, rather than give a fragment", async () => {
+		// Nine 25,000-character lines are 450 rows at the reader's 500 columns,
+		// more than the 410 it keeps for 10 lines: the first loses its start.
+		const long = (c: string) => c.repeat(25_000);
+		const lines = ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(long);
+		const snap = await daemonSnapshot(`${lines.join("\r\n")}\r\n$ `);
+		const read = await snapshotText(snap, 10);
+		expect(read.lines).toEqual([...lines.slice(1), "$"]);
+		expect(read.more).toBe(true);
+	});
+
 	it("reads an empty terminal as no lines", async () => {
 		expect(await snapshotText("", 200)).toEqual({ lines: [], more: false, fullScreen: false });
 	});
@@ -157,6 +174,16 @@ describe("readTerminal", () => {
 			{ callerTerminalId: "stranger", terminalId: "login" },
 		);
 		expect(res.ok).toBe(false);
+	});
+
+	it("does not suggest reading further back once at the most lines a read gives", async () => {
+		let out = "";
+		for (let i = 0; i < 2100; i++) out += `${i}\r\n`;
+		screens.login = await daemonSnapshot(`${out}% `);
+		expect((await read("login", 100)).reason).toContain("pass a larger lines");
+		const atMost = await read("login", 2000);
+		expect(atMost.reason).not.toContain("pass a larger lines");
+		expect(atMost.reason).toContain("2000 lines is the most one read gives");
 	});
 
 	it("caps an answer at READ_CHARS_MAX, keeping the newest whole lines", async () => {
