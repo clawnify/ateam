@@ -252,7 +252,9 @@ describe("SecretRequests", () => {
 			allowText: false,
 		});
 		expect(q.text).toContain("This task's agent asks for API_TOKEN");
-		expect(q.text).toContain("Ateam Go (Face ID) or on your Mac (Touch ID)");
+		expect(q.text).toContain(
+			"Ateam Go (Face ID), or on your Mac (Touch ID) while its prompt is up",
+		);
 		expect(
 			secretQuestion({ id: "r2", name: "X", asker: agent, from: { mac: false, phone: true } }, true)
 				.text,

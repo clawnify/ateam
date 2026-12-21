@@ -90,7 +90,7 @@ export const SECRET_DECLINE = "Decline";
 export function secretQuestion(r: SecretRequestView, shell: boolean): TaskQuestion {
 	const where =
 		r.from.phone && r.from.mac
-			? "Approve it in Ateam Go (Face ID) or on your Mac (Touch ID)"
+			? "Approve it in Ateam Go (Face ID), or on your Mac (Touch ID) while its prompt is up"
 			: r.from.phone
 				? "Approve it in Ateam Go with Face ID"
 				: "Approve it on your Mac with Touch ID";

@@ -248,8 +248,13 @@ export function startMacLink(
 		});
 		log(`[ateam] this Mac is linked with ${alias}`);
 		// The secrets command was set or cleared while this box was answering the offer.
-		if (secrets && secrets.reads() !== reads)
-			void link.rpc.call(CH.linksSecrets, [secrets.reads()]).catch(() => {});
+		const readsNow = !!secrets?.reads();
+		if (readsNow !== reads)
+			void withTimeout(
+				link.rpc.call(CH.linksSecrets, [readsNow]),
+				OFFER_TIMEOUT_MS,
+				"the box",
+			).catch(() => {});
 		if (browser) void endGone(alias, link);
 	};
 
