@@ -17,6 +17,7 @@ function fakeBoard() {
 		showPage: unknown[];
 		propose: unknown[];
 		proposeTerminal: unknown[];
+		readTerminal: unknown[];
 		listPeers: unknown[];
 		getHandoff: unknown[];
 	} = {
@@ -28,6 +29,7 @@ function fakeBoard() {
 		showPage: [],
 		propose: [],
 		proposeTerminal: [],
+		readTerminal: [],
 		listPeers: [],
 		getHandoff: [],
 	};
@@ -73,6 +75,10 @@ function fakeBoard() {
 		proposeTerminal: async (req) => {
 			calls.proposeTerminal.push(req);
 			return { ok: true, reason: "proposed terminal" };
+		},
+		readTerminal: async (req) => {
+			calls.readTerminal.push(req);
+			return { ok: true, reason: "$ done" };
 		},
 	};
 	return { board, calls };
@@ -126,6 +132,7 @@ describe("dispatchMcp", () => {
 				"propose_task",
 				"propose_loop",
 				"propose_terminal",
+				"read_terminal",
 			]);
 		}
 	});
@@ -642,6 +649,38 @@ describe("propose_task and propose_loop", () => {
 				(unverified.body as { result: { isError: boolean } }).result.isError,
 		).toBe(true);
 		expect(calls.proposeTerminal).toHaveLength(1);
+	});
+
+	it("read_terminal forwards terminalId and lines for verified callers only", async () => {
+		const { board, calls } = fakeBoard();
+		const ok = await dispatchMcp(
+			propose("read_terminal", { terminalId: "sh-1", lines: 50 }),
+			board,
+			verified,
+		);
+		expect(ok.kind === "json" && (ok.body as { result: { isError: boolean } }).result.isError).toBe(
+			false,
+		);
+		expect(calls.readTerminal).toEqual([
+			{ callerTerminalId: "term-1", terminalId: "sh-1", lines: 50 },
+		]);
+		const unverified = await dispatchMcp(propose("read_terminal", { terminalId: "sh-1" }), board, {
+			callerTerminalId: "term-1",
+		});
+		const other = await dispatchMcp(
+			propose("read_terminal", { terminalId: "sh-1", taskId: "t2" }),
+			board,
+			verified,
+		);
+		for (const r of [unverified, other])
+			expect(r.kind === "json" && (r.body as { result: { isError: boolean } }).result.isError).toBe(
+				true,
+			);
+		expect(calls.readTerminal).toHaveLength(1);
+	});
+
+	it("BOARD_INSTRUCTIONS names read_terminal, so an agent knows it can read a shell tab", () => {
+		expect(BOARD_INSTRUCTIONS).toContain("read_terminal");
 	});
 
 	it("BOARD_INSTRUCTIONS stays free of quotes and backslashes for Codex TOML quoting", () => {

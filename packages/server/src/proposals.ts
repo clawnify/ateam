@@ -273,7 +273,7 @@ function describeOutcome(db: AteamDb, o: ProposalOutcome): string {
 			return `- Dismissed the terminal command proposed for "${tab}": \`${cmd}\`.`;
 		const tid = o.created?.id;
 		const reuse = tid
-			? ` (terminalId: ${tid}; Ateam does not inspect whether the tab was idle or what exited). To propose another command once that tab is back at an idle prompt, pass terminalId: "${tid}" to propose_terminal.`
+			? ` (terminalId: ${tid}). Read what it printed with read_terminal (terminalId: "${tid}") rather than asking the user; Ateam cannot tell whether it has finished. To propose another command once that tab is back at an idle prompt, pass terminalId: "${tid}" to propose_terminal.`
 			: ".";
 		return `- Sent to tab "${tab}"${reuse} Command: \`${cmd}\`.`;
 	}
@@ -569,7 +569,7 @@ export function applyProposeTerminal(
 			: "in a new shell tab";
 	return {
 		ok: true,
-		reason: `Proposed to run ${target}. Nothing runs until the user clicks Run (they can edit the command or dismiss it). You are not woken for their decision: once they run it, get_board, list_sessions and your next turn's note include the tab's terminalId so you can propose follow-up commands on it. Say in a line of your reply what you proposed and why; do not wait for it.`,
+		reason: `Proposed to run ${target}. Nothing runs until the user clicks Run (they can edit the command or dismiss it). You are not woken for their decision: once they run it, get_board, list_sessions and your next turn's note include the tab's terminalId, to read its output with read_terminal and to propose follow-up commands on it. Say in a line of your reply what you proposed and why; do not wait for it.`,
 	};
 }
 

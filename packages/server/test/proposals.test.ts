@@ -523,6 +523,7 @@ describe("terminal proposals", () => {
 		expect(note).toContain('Sent to tab "Setup" (terminalId: sh-1');
 		expect(note).toContain("gh auth login --web");
 		expect(note).toContain('pass terminalId: "sh-1" to propose_terminal');
+		expect(note).toContain('read_terminal (terminalId: "sh-1")');
 
 		// 2. Follow-up proposal on the same live tab runs via writeExisting.
 		applyProposeTerminal(
