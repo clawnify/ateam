@@ -46,11 +46,16 @@ export async function snapshotText(snapshot: string, maxLines: number): Promise<
 		await new Promise<void>((resolve) => term.write(snapshot, resolve));
 		const buf = term.buffer.active;
 		const lines: string[] = [];
-		// The top row continues a line whose start scrolled off: leave that
-		// fragment out rather than pass it off as a whole line.
+		// The top row continues a line whose start scrolled off this reader's
+		// buffer: leave that fragment out rather than pass it off as a whole line,
+		// unless it is all there is (one line longer than the buffer, such as a
+		// minified file printed without a newline). A line the daemon's own
+		// history already cut (5000 rows at the tab's width) shows no sign of it
+		// in the snapshot, so it still reads as whole.
 		let y = 0;
 		while (y < buf.length && buf.getLine(y)?.isWrapped) y++;
 		const cut = y > 0;
+		if (y === buf.length) y = 0;
 		for (; y < buf.length; y++) {
 			const row = buf.getLine(y);
 			if (!row) continue;

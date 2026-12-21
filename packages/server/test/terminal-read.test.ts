@@ -73,6 +73,16 @@ describe("snapshotText", () => {
 		expect(read.more).toBe(true);
 	});
 
+	it("gives the end of one line longer than it keeps, rather than nothing", async () => {
+		// 300,000 characters without a newline, the prompt after them: 600 rows at
+		// 500 columns, more than the 210 kept for one line.
+		const snap = await daemonSnapshot(`${"x".repeat(300_000)}$ `);
+		const read = await snapshotText(snap, 1);
+		expect(read.lines).toHaveLength(1);
+		expect(read.lines[0]?.endsWith("xxxx$")).toBe(true);
+		expect(read.more).toBe(true);
+	});
+
 	it("reads an empty terminal as no lines", async () => {
 		expect(await snapshotText("", 200)).toEqual({ lines: [], more: false, fullScreen: false });
 	});
