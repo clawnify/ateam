@@ -112,7 +112,7 @@ describe("tasks", () => {
 
 		it("takes down permission prompt cards at startup, and leaves ask_user questions", () => {
 			const projectId = seed().projectId;
-			const made = ["permission", "askUserQuestion", undefined].map((kind, i) => {
+			const made = ["permission", "askUserQuestion", "secret", undefined].map((kind, i) => {
 				const t = repo.createTask(db, {
 					projectId,
 					name: `q${i}`,
@@ -128,7 +128,7 @@ describe("tasks", () => {
 						text: "?",
 						options: [],
 						allowText: true,
-						...(kind ? { kind: kind as "permission" | "askUserQuestion" } : {}),
+						...(kind ? { kind: kind as "permission" | "askUserQuestion" | "secret" } : {}),
 					},
 				});
 				return t.id;
@@ -138,7 +138,8 @@ describe("tasks", () => {
 			expect(made.map((id) => repo.getTask(db, id)?.question?.id ?? null)).toEqual([
 				null,
 				null,
-				"q2",
+				null,
+				"q3",
 			]);
 			// The card stays in its column: a surviving agent's dialog is still up.
 			expect(repo.getTask(db, made[0] as string)?.column).toBe("needs_attention");

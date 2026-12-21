@@ -20,6 +20,7 @@ import {
 import type { Dispatcher } from "./dispatcher";
 import type { Engine, EngineEventMap } from "./engine";
 import type { Pairings } from "./pairing";
+import type { SecretHolders } from "./secret-requests";
 
 /**
  * The engine events every client is sent, keyed by the engine's own event map:
@@ -184,6 +185,8 @@ export interface ServeOptions {
 	 *  sleeps now (sleep/index.ts providerReport), reported in hello for clients to wake
 	 *  it through; null on a box none does. Absent: not reported (not known yet, or tests). */
 	provider?: ProviderReport | null;
+	/** Which secret names each paired phone holds (v49, secret-requests.ts). */
+	secretHolders?: Pick<SecretHolders, "set" | "closed">;
 	/** A link from a box, whatever the connection says of itself: the Mac serving
 	 *  a box back down the connection it opened (duplex.ts). It reads the board
 	 *  and sends messages only, its messages are said to come from `name`, and
@@ -192,6 +195,8 @@ export interface ServeOptions {
 		name: string;
 		limiter?: LinkLimiter;
 		browserCall?: (session: unknown, body: unknown) => Promise<unknown>;
+		/** A box's agent or shell asking this Mac for a secret (v49, mac-secrets.ts). */
+		secretRead?: (session: unknown, request: unknown) => Promise<unknown>;
 	};
 }
 
@@ -260,6 +265,7 @@ export function serveRpc(
 	const trusted = opts.trusted === true || !guard;
 	let device: string | null = null;
 	let sshDesktop: string | undefined;
+	let sshPhone: string | undefined;
 	let admitted = trusted || !guard?.store.locked();
 	let failures = 0;
 	// A link from another box (cross-box): its pairing is a box's, or its hello
@@ -335,6 +341,7 @@ export function serveRpc(
 	const peerChatInFlight = new Map<string, number>();
 	const dispose = () => {
 		closed = true;
+		opts.secretHolders?.closed(client);
 		for (const u of engineSubs) u();
 		for (const u of unsubscribe) u();
 		for (const p of peerChatPending.values()) p.cancelled = true;
@@ -414,6 +421,7 @@ export function serveRpc(
 					sshDesktop = paired.id;
 					guard.live.pair(client, paired.id);
 				}
+				if (paired?.kind === "phone") sshPhone = paired.id;
 			}
 			if (guard && token !== undefined && opts.trusted !== true) {
 				const d = guard.store.verify(token);
@@ -534,6 +542,22 @@ export function serveRpc(
 			throw new Error("Pair this device with the box to use the shared Lead chat.");
 		if (method === CH.macBrowserCall && !closed && opts.link?.browserCall)
 			return opts.link.browserCall(args[0], args[1]);
+		if (method === CH.macSecretRead && !closed && opts.link?.secretRead)
+			return opts.link.secretRead(args[0], args[1]);
+		// Ateam Go's secrets (v49): only a phone paired with this private box says
+		// which names it holds, or answers a request.
+		if (method === CH.secretsHold || method === CH.secretsAnswer) {
+			const paired = guard?.store.status(device ?? sshPhone ?? null);
+			const phone =
+				!link &&
+				paired?.locked &&
+				paired.devices.find((d) => d.id === paired.you && d.kind === "phone")?.id;
+			const requests = engine.services.secrets;
+			if (!phone || !requests || !opts.secretHolders)
+				throw new Error("Only a phone paired with this private box can do that.");
+			if (method === CH.secretsHold) return opts.secretHolders.set(phone, client, args[0]);
+			return requests.answer(args[0], args[1]);
+		}
 		if (method === CH.sharedBrowserCall) {
 			const service = args[0];
 			const allowed = () => {
@@ -627,7 +651,10 @@ export function serveRpc(
 		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);
 		if (
 			guard &&
-			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)
+			(method === CH.linksOffer ||
+				method === CH.linksWithdraw ||
+				method === CH.macBrowserSelect ||
+				method === CH.linksSecrets)
 		) {
 			const paired = guard.store.status(device ?? sshDesktop ?? null);
 			const desktop =

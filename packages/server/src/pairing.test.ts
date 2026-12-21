@@ -22,6 +22,7 @@ import {
 	LiveConnections,
 	type PairingGuard,
 	RedeemLimiter,
+	type ServeOptions,
 	serveRpc,
 } from "./rpc";
 
@@ -137,12 +138,16 @@ function connect(
 	box: ReturnType<typeof fakeEngine>,
 	guard: PairingGuard,
 	trusted = false,
-	extra: { wsAddr?: string | null; provider?: ProviderReport | null } = {},
+	extra: {
+		wsAddr?: string | null;
+		provider?: ProviderReport | null;
+		secretHolders?: ServeOptions["secretHolders"];
+	} = {},
 ) {
 	const sent: ServerFrame[] = [];
 	let onFrame: (f: ClientFrame) => void = () => {};
 	let closed = false;
-	serveRpc(
+	const dispose = serveRpc(
 		box.engine,
 		box.dispatcher,
 		{
@@ -173,7 +178,7 @@ function connect(
 	};
 	const events = () => sent.filter((f) => f.t === "evt").length;
 	const names = () => sent.flatMap((f) => (f.t === "evt" ? [f.event] : []));
-	return { call, events, names, closed: () => closed };
+	return { call, events, names, closed: () => closed, dispose };
 }
 
 function guardIn(d = dir()): PairingGuard {
@@ -351,6 +356,63 @@ describe("a connection to a box's network port", () => {
 		const stranger = connect(fakeEngine(), guard, false, { provider });
 		expect(await stranger.call(CH.systemHello)).not.toHaveProperty("provider");
 		expect(await stranger.call(CH.systemHello, { token: owner.token })).toMatchObject({ provider });
+	});
+
+	it("lets only a phone paired with the private box say which secrets it holds, and answer one", async () => {
+		const box = fakeEngine();
+		const answered: unknown[][] = [];
+		(box.engine as { services?: unknown }).services = {
+			secrets: { answer: (...args: unknown[]) => answered.push(args) },
+		};
+		const held: { device: string; names: unknown }[] = [];
+		const gone: string[] = [];
+		const secretHolders = {
+			set: (device: string, _conn: string, names: unknown) => void held.push({ device, names }),
+			closed: (conn: string) => void gone.push(conn),
+		};
+		const guard = guardIn();
+		const owner = guard.store.lock("MacBook", "desktop");
+		const mac = connect(box, guard, false, { secretHolders });
+		await mac.call(CH.systemHello, { token: owner.token });
+		const { code } = (await mac.call(CH.pairingInvite)) as PairingInviteDTO;
+		const phone = connect(box, guard, false, { secretHolders });
+		const grant = (await phone.call(CH.pairingRedeem, {
+			code,
+			label: "iPhone",
+			kind: "phone",
+		})) as PairingGrantDTO;
+
+		await phone.call(CH.secretsHold, ["API_TOKEN"]);
+		await phone.call(CH.secretsAnswer, "r1", { value: "v" });
+		expect(held).toEqual([{ device: grant.device.id, names: ["API_TOKEN"] }]);
+		expect(answered).toEqual([["r1", { value: "v" }]]);
+
+		// The Mac, a stranger, another box: none of them.
+		const refused = "Only a phone paired with this private box can do that.";
+		await expect(mac.call(CH.secretsAnswer, "r1", { value: "x" })).rejects.toThrow(refused);
+		await expect(
+			connect(box, guard, false, { secretHolders }).call(CH.secretsHold, []),
+		).rejects.toThrow(NEEDS_PAIRING);
+		const link = connect(box, guard, false, { secretHolders });
+		await link.call(CH.systemHello, { token: grant.token, link: true });
+		await expect(link.call(CH.secretsHold, ["X"])).rejects.toThrow();
+		// Over SSH, the phone is known by the token it says hello with.
+		const ssh = connect(box, guard, true, { secretHolders });
+		await expect(ssh.call(CH.secretsHold, ["X"])).rejects.toThrow(refused);
+		await ssh.call(CH.systemHello, { token: grant.token });
+		await ssh.call(CH.secretsHold, ["X"]);
+		expect(held.at(-1)).toEqual({ device: grant.device.id, names: ["X"] });
+		expect(answered).toHaveLength(1);
+
+		// Its connection gone, the phone is away (its names stay known).
+		phone.dispose();
+		expect(gone).toHaveLength(1);
+
+		// Unlocked, the box takes secrets from nobody.
+		guard.store.unlock();
+		const after = connect(box, guard, false, { secretHolders });
+		await after.call(CH.systemHello, { token: grant.token });
+		await expect(after.call(CH.secretsHold, ["X"])).rejects.toThrow(refused);
 	});
 
 	it("over SSH, is never gated", async () => {

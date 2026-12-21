@@ -19,6 +19,12 @@
 				}
 			],
 			[
+				"expo-secure-store",
+				{
+					"faceIDPermission": "Ateam Go asks for Face ID before it sends a secret you saved to one of your boxes."
+				}
+			],
+			[
 				"expo-camera",
 				{
 					"cameraPermission": "Ateam Go uses the camera to scan the pairing code your Mac shows, so this phone can use a box locked to your devices.",

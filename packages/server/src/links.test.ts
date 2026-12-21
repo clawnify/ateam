@@ -539,6 +539,7 @@ function macHolding(
 	mac: ReturnType<typeof fakeBox>,
 	limiter?: LinkLimiter,
 	browserCall?: (session: unknown, body: unknown) => Promise<unknown>,
+	secretRead?: (session: unknown, request: unknown) => Promise<unknown>,
 ) {
 	let toServer: ((f: ClientFrame) => void) | null = null;
 	let toClient: ((f: ServerFrame) => void) | null = null;
@@ -578,7 +579,7 @@ function macHolding(
 	serveRpc(box.engine, box.dispatcher, boxEnd.main, [offer], { pairing: box.guard });
 	const macEnd = splitClientTransport(client);
 	serveRpc(mac.engine, mac.dispatcher, macEnd.back, [], {
-		link: { name: "the-box", limiter, browserCall },
+		link: { name: "the-box", limiter, browserCall, secretRead },
 	});
 	return { rpc: createRpcClient(macEnd.main), close };
 }
@@ -624,6 +625,76 @@ describe("the Mac in a box's links", () => {
 			await held.rpc.call(CH.macBrowserSelect, [true]);
 			held.close();
 			await expect(links.request(target, "taskwindow", "tool", session)).rejects.toThrow("offline");
+		} finally {
+			held.close();
+			links.dispose();
+		}
+	});
+	it("asks the paired Mac that offered for a session's secret, and tells it when the asker leaves", async () => {
+		const box = fakeBox([]);
+		const links = linksTo({}, dir());
+		const desktop = box.guard.store.lock("Mac", "desktop");
+		const seen: unknown[][] = [];
+		let hold: (() => void) | null = null;
+		const held = macHolding(box, links, fakeBox([]), undefined, undefined, async (who, req) => {
+			seen.push([who, req]);
+			if ((req as { name?: string }).name === "SLOW")
+				await new Promise<void>((resolve) => {
+					hold = resolve;
+				});
+			return "value";
+		});
+		const session = { taskId: "task", terminalId: "terminal" };
+		try {
+			await held.rpc.call(CH.systemHello, [{ token: desktop.token }]);
+			// Linked, but no secrets offered: nothing to ask.
+			await held.rpc.call(CH.linksOffer, [{ name: "Studio" }]);
+			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
+			await held.rpc.call(CH.linksOffer, [{ name: "Studio", secrets: true }]);
+			expect(await links.macSecret(session, "API_KEY")).toBe("value");
+			expect(seen[0]?.[0]).toEqual(session);
+			expect(seen[0]?.[1]).toMatchObject({ name: "API_KEY", id: expect.any(String) });
+			await expect(links.macSecret(session, "-rf")).rejects.toThrow("not a secret's name");
+
+			const gone = new AbortController();
+			const slow = links.macSecret(session, "SLOW", gone.signal);
+			while (!hold) await Bun.sleep(1);
+			gone.abort();
+			(hold as () => void)();
+			await slow.catch(() => {});
+			await Bun.sleep(10);
+			const id = (seen.at(-2)?.[1] as { id: string }).id;
+			expect(seen.at(-1)).toEqual([session, { cancel: id }]);
+
+			// Its command cleared on the Mac, then set again.
+			await held.rpc.call(CH.linksSecrets, [false]);
+			expect(links.hasSecretMac()).toBe(false);
+			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
+			await held.rpc.call(CH.linksSecrets, [true]);
+			expect(links.hasSecretMac()).toBe(true);
+
+			await held.rpc.call(CH.linksWithdraw, []);
+			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
+			// No longer linked: nothing to turn on.
+			await expect(held.rpc.call(CH.linksSecrets, [true])).rejects.toThrow("link this Mac first");
+		} finally {
+			held.close();
+			links.dispose();
+		}
+	});
+	it("asks no Mac for secrets from an open box, or over a connection with no paired desktop", async () => {
+		const open = new BoxLinks({ dataDir: dir(), browserAllowed: () => false, retryMs: [60_000] });
+		const session = { taskId: "task", terminalId: "terminal" };
+		await expect(open.macSecret(session, "API_KEY")).rejects.toThrow("Make this box private");
+		open.dispose();
+		const box = fakeBox([]);
+		const links = linksTo({}, dir());
+		box.guard.store.lock("Mac", "desktop");
+		const held = macHolding(box, links, fakeBox([]), undefined, undefined, async () => "value");
+		try {
+			// No hello with the desktop's token: the connection carries no desktop.
+			await held.rpc.call(CH.linksOffer, [{ name: "Studio", secrets: true }]).catch(() => {});
+			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
 		} finally {
 			held.close();
 			links.dispose();

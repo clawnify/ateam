@@ -107,6 +107,8 @@ export type TurnNoteResolver = (terminalId: string) => string | undefined;
  */
 export interface PeerInboxHandlers {
 	verify(terminalId: string, token: string): boolean;
+	/** A Shell tab's token for `/secret/` (agent-setup secretToken). */
+	verifySecret?(terminalId: string, token: string): boolean;
 	wait(
 		terminalId: string,
 		conversationId?: string,
@@ -179,6 +181,13 @@ type BrowserRelay = (
 	body: string,
 	signal: AbortSignal,
 ) => Promise<BrowserReply>;
+/** One run of `ateam secret` from a session on this box (secret-requests.ts): the
+ *  value, or that it waits for your approval. */
+type SecretRelay = (
+	terminalId: string,
+	name: string,
+	signal: AbortSignal,
+) => Promise<{ value: string } | { waiting: string }>;
 export class HookServer extends EventEmitter {
 	private server?: http.Server;
 	private board?: BoardHandlers;
@@ -190,6 +199,11 @@ export class HookServer extends EventEmitter {
 	private browserRelay?: BrowserRelay;
 	setBrowserRelay(handler: BrowserRelay): void {
 		this.browserRelay = handler;
+	}
+	private secretRelay?: SecretRelay;
+	/** Wire `ateam secret` (`/secret/<terminalId>`) to the devices that answer it. */
+	setSecretRelay(handler: SecretRelay): void {
+		this.secretRelay = handler;
 	}
 	port = 0;
 
@@ -271,6 +285,53 @@ export class HookServer extends EventEmitter {
 					})().catch((err) =>
 						json(502, { error: err instanceof Error ? err.message : "Browser request failed" }),
 					);
+					return;
+				}
+
+				// `ateam secret NAME` from a session on this box: its own token (an
+				// agent's peer token, or a Shell tab's secretToken, agent-setup), the
+				// name in the body, the value in the answer (never logged).
+				const secret = /^\/secret\/([a-f0-9-]{36})$/.exec(url.pathname);
+				if (secret) {
+					if (req.method !== "POST") return json(405, { error: "POST required" });
+					const [, terminalId] = secret;
+					const token = req.headers.authorization?.startsWith("Bearer ")
+						? req.headers.authorization.slice(7)
+						: "";
+					if (
+						!terminalId ||
+						(req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) ||
+						!token ||
+						!(
+							this.inbox?.verify(terminalId, token) || this.inbox?.verifySecret?.(terminalId, token)
+						)
+					)
+						return json(403, { error: "This terminal can't ask for secrets." });
+					const relay = this.secretRelay;
+					if (!relay)
+						return json(503, { error: "This machine doesn't ask your devices for secrets." });
+					const caller = new AbortController();
+					res.once("close", () => {
+						if (!res.writableEnded) caller.abort();
+					});
+					void (async () => {
+						let body = "";
+						for await (const chunk of req) {
+							body += chunk;
+							if (body.length > 4096) return json(413, { error: "Request too large" });
+						}
+						let name: unknown;
+						try {
+							name = (JSON.parse(body) as { name?: unknown } | null)?.name;
+						} catch {}
+						if (typeof name !== "string") return json(400, { error: "Say which secret (name)." });
+						const answer = await relay(terminalId, name, caller.signal);
+						// 202: asked, not answered yet; run it again once approved.
+						json("value" in answer ? 200 : 202, answer);
+					})().catch((err) => {
+						if (!res.headersSent)
+							json(502, { error: err instanceof Error ? err.message : "No value came." });
+					});
 					return;
 				}
 
