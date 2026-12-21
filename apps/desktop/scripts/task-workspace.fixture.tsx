@@ -140,7 +140,7 @@ function Harness() {
 				alias="test-box"
 				onInstallAgent={async () => ({})}
 				onOpenProposal={() => {}}
-				onWait={() => {}}
+				waitActions={[]}
 				mode={mode}
 				onSetMode={setMode}
 				terminalId={terminal}
@@ -332,6 +332,10 @@ Object.assign(window, {
 			document.querySelector<HTMLTextAreaElement>(".question textarea")?.value === "",
 			"the next question starts with an empty draft",
 		);
+		check(
+			!tab("Decision"),
+			"an answered question's page is not left behind as a tab whose buttons answer nothing",
+		);
 		tab("Plan")!.click();
 		await pause();
 		changeMode("side");
@@ -364,7 +368,7 @@ Object.assign(window, {
 		await pause();
 		const hidden = JSON.parse(localStorage.getItem("ateam.pageChoices") ?? "[]");
 		check(
-			hidden.length === pages.length &&
+			hidden.length === pages.filter((p) => !p.fromQuestion).length &&
 				hidden.every((entry: [string, boolean]) => entry[1] === false),
 			"hiding more than 200 docs preserves every hidden-tab choice",
 		);
