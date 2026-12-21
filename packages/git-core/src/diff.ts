@@ -154,7 +154,11 @@ async function landedPaths(
 	const changedOnBase =
 		unlanded.length === 0
 			? new Set<string>()
-			: new Set(nameOnly(await safeRaw(git, ["diff", "--name-only", "--merge-base", head, base])));
+			: new Set(
+					nameOnly(
+						await safeRaw(git, ["diff", "--name-only", "--no-renames", "--merge-base", head, base]),
+					),
+				);
 	const recheck = unlanded.filter((path) => changedOnBase.has(path));
 	if (recheck.length > 0) {
 		const headBlobs = new Map<string, string>();
