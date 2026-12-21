@@ -23,7 +23,7 @@ import {
 } from "../modules/expo-swiftterm/src/ExpoSwifttermView";
 import { chooseAttachments, escapeShellPath, filesToBox } from "./attach";
 import { BoxBrowser } from "./BoxBrowser";
-import { BrowserSessionChoice } from "./BrowserSessionChoice";
+import { BrowserTabs } from "./BrowserTabs";
 import { GLASS, GlassPill } from "./GlassPill";
 import { KeyBar, KeyboardIcon, keyStyles } from "./KeyBar";
 import { StripBar, TerminalStrip } from "./TerminalStrip";
@@ -139,11 +139,14 @@ function TerminalBrowser({
 	terminalId: string;
 }) {
 	const [route, setRoute] = useState<SessionDTO["browserRoute"]>();
+	// Only an agent's session picks a browser; a shell has none to pick.
+	const [agent, setAgent] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const { id: taskId, browserHost } = task;
 	useEffect(() => {
 		if (!browserHost) {
 			setRoute(undefined);
+			setAgent(false);
 			return;
 		}
 		let generation = 0;
@@ -151,8 +154,10 @@ function TerminalBrowser({
 			const current = ++generation;
 			try {
 				const sessions = await api.pty.listForTask(taskId);
-				if (current === generation)
-					setRoute(sessions.find((s) => s.terminalId === terminalId)?.browserRoute);
+				if (current !== generation) return;
+				const session = sessions.find((s) => s.terminalId === terminalId);
+				setRoute(session?.browserRoute);
+				setAgent(!!session && session.agentId !== "shell");
 			} catch {
 				// Reconnecting the terminal subscribes again and reads its current route.
 			}
@@ -167,29 +172,46 @@ function TerminalBrowser({
 		};
 	}, [api, taskId, browserHost, terminalId]);
 	const own = route === "own" || route === "own-unavailable";
+	// Tabs to pick the session's browser when the task has a preferred one besides
+	// the box's own, and the box's Chrome as a miniature under them once the agent
+	// has used it. Chrome on the Mac has no view to show, so its tab stands alone.
+	const choice = !!browserHost && (!!route || (agent && task.browserUsedAt != null));
+	const mini = own || (task.browserUsedAt != null && !browserHost?.startsWith("mac:"));
+	useEffect(() => {
+		if (!mini) setExpanded(false);
+	}, [mini]);
+	if (!choice && !mini) return null;
 	return (
-		<>
-			{route && (
-				<BrowserSessionChoice
-					api={api}
-					taskId={taskId}
-					terminalId={terminalId}
-					route={route}
-					host={browserHost}
-				/>
-			)}
-			{(own || (task.browserUsedAt != null && !browserHost?.startsWith("mac:"))) && (
-				<BoxBrowser
-					key={own ? route : browserHost}
-					api={api}
-					taskId={taskId}
-					terminalId={terminalId}
-					host={own ? undefined : (browserHost ?? undefined)}
-					expanded={expanded}
-					onExpanded={setExpanded}
-				/>
-			)}
-		</>
+		// Floating over the terminal's top right, or the browser above the terminal
+		// once tapped open. The same two views either way, so the WebView in BoxBrowser
+		// is only restyled and its VNC session never reconnects.
+		<View style={expanded ? styles.browserOpen : styles.browserSlot} pointerEvents="box-none">
+			<View
+				style={expanded ? styles.browserOpenColumn : styles.browserFloat}
+				pointerEvents="box-none"
+			>
+				{choice && browserHost ? (
+					<BrowserTabs
+						api={api}
+						taskId={taskId}
+						terminalId={terminalId}
+						route={route}
+						host={browserHost}
+						style={expanded ? styles.browserOpenTabs : undefined}
+					/>
+				) : null}
+				{mini ? (
+					<BoxBrowser
+						key={own ? route : browserHost}
+						api={api}
+						taskId={taskId}
+						terminalId={terminalId}
+						expanded={expanded}
+						onExpanded={setExpanded}
+					/>
+				) : null}
+			</View>
+		</View>
 	);
 }
 
@@ -461,6 +483,14 @@ export function NativeTerminal({
 
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: C.bg },
+	// The browser tabs and miniature: zero height in the column, drawn over the
+	// terminal below it, in its top right.
+	browserSlot: { height: 0, zIndex: 2 },
+	browserFloat: { position: "absolute", top: 8, right: 8, alignItems: "flex-end", gap: 6 },
+	// Tapped open: the tabs, then the browser full width above the terminal.
+	browserOpen: { width: "100%" },
+	browserOpenColumn: { width: "100%", alignItems: "flex-end", gap: 6, paddingTop: 6 },
+	browserOpenTabs: { marginRight: 8 },
 	rootTerminal: { backgroundColor: "#000" },
 	termWrap: { flex: 1, position: "relative", overflow: "hidden", backgroundColor: "#000" },
 	term: { flex: 1, backgroundColor: "#000" },
