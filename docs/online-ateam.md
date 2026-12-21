@@ -338,10 +338,11 @@ x86_64 box (Google Chrome has no Linux Arm build). It installs:
   2FA prompt or a CAPTCHA. In the desktop app, the globe button on a task on this
   box opens it in a Browser panel, already signed in. The desktop window remembers
   which tasks had the Browser panel open and restores it when you return to them.
-  In the iOS app, a task whose agent has used the browser shows it as a miniature
-  over its terminal. Tap it to bring it above the terminal, or minimize it to put
-  it back. The clients provide its VNC password and separate viewer credential
-  automatically.
+  A task whose agent has used the box's browser shows it as a miniature in the top
+  right of its terminal, under the session's browser tabs (see below). In the
+  desktop app, click it to open the Browser panel. In the iOS app, tap it to bring
+  it above the terminal, or minimize it to put it back. The clients provide its
+  VNC password and separate viewer credential automatically.
 
 #### Use the Chrome profile on your Mac
 
@@ -360,8 +361,10 @@ session use accounts signed in to that profile, in its own tab group. Local
 TaskWindow users can keep **All tabs** enabled. The box receives single
 browser operations. Desktop control, shortcuts and batches are unavailable.
 
-After approval, the session toolbar shows **Mac Chrome** and its end time.
-Choose **Stop** there to end access. Access also ends when the terminal
+A box task session that can use another browser shows two tabs in the top right
+of its terminal: **Own** for the box's Chrome, and **Mac** (or the name of the
+box sharing its Chrome) for the preferred browser. After approval, the **Mac**
+tab is selected and shows the end time. Choose **Stop** next to it to end access. Access also ends when the terminal
 exits, the Mac locks or sleeps, Ateam restarts, or one hour passes. Changing
 the connected Chrome profile requires fresh approval. When the box's connection
 drops, the browser action in progress ends, and access carries on once the box
@@ -402,18 +405,19 @@ to that host to watch or take over.
 If the preferred browser is unavailable, the task reports the outage and can
 retry later. Once the box notices that a Mac stopped answering, within about 25
 seconds of its lid shutting for example, new browser actions fail at once instead
-of keeping the agent waiting. In the desktop app or Ateam Go, open the affected
-session and choose **Retry Mac Chrome** or **Retry shared browser** to check the
-connection. Retry only checks readiness. Retry and **Use own browser** ask you
-to try again while the agent is still waiting on a browser action, but not after
-it gave up on one. If a click or submission lost its reply, inspect the page
-before repeating it.
+of keeping the agent waiting. In the desktop app or Ateam Go, the affected
+session's **Mac** tab shows a warning mark and a line saying why. Choose the tab
+to check the connection again. The check only tests readiness. Choosing either
+tab asks you to try again while the agent is still waiting on a browser action,
+but not after it gave up on one. If a click or submission lost its reply,
+inspect the page before repeating it.
 
-Choose **Use own browser** to use the task box's installed Chrome for this
-session. It has its own tabs and signed-in accounts. The retry button stays
-available and switches this session back only after the preferred browser
-answers. Other sessions keep their browser. The next Mac browser action
-requires approval if the previous grant has ended.
+Choose **Own** to use the task box's installed Chrome for this session. It has
+its own tabs and signed-in accounts, and its screen shows as a miniature under
+the tabs. A box without Chrome greys **Own** out once you try it. Choosing
+**Mac** switches this session back only after the preferred browser answers.
+Other sessions keep their browser. The next Mac browser action requires
+approval if the previous grant has ended.
 
 To stop sharing, drag that box's wire off, or choose **Use its own Chrome** in its
 **···** menu. If the box is offline,
