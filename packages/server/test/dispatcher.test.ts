@@ -22,6 +22,7 @@ import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
 import { PageFiles } from "../src/page-files";
 import { applyShowPage } from "../src/pages";
+import { answerQuestion, applyAskUser } from "../src/questions";
 import { taskSessionAgents } from "../src/services";
 import { ResumeInFlightError, spawnAgentInTask } from "../src/sessions";
 import { WorktreeGuard } from "../src/worktree-guard";
@@ -182,6 +183,62 @@ describe("createDispatcher", () => {
 			await dispatcher.handle(CH.projectsRemove, [project.id]);
 			await Bun.sleep(50);
 			expect(existsSync(join(dir, "page-files", pageId))).toBe(false);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("frees a question page's files when its question is answered or dismissed", async () => {
+		const db = createTestDb();
+		const dir = await mkdtemp(join(tmpdir(), "ateam-dispatch-question-files-"));
+		try {
+			const { engine } = makeEngine(db);
+			const pageFiles = new PageFiles(join(dir, "page-files"));
+			engine.services.pageFiles = pageFiles;
+			// The engine's own door (engine.ts), without the peers behind it.
+			engine.answerQuestion = async (req) =>
+				answerQuestion(
+					db,
+					() => ({ ok: true, reason: "sent" }),
+					req,
+					() => {},
+				);
+			const dispatcher = createDispatcher(engine);
+			const project = repo.upsertProject(db, { repoPath: "/tmp/qpages", name: "qpages" });
+			if (!project) throw new Error("seed");
+			const task = repo.createTask(db, {
+				projectId: project.id,
+				name: "qpages",
+				slug: "qpages",
+				branch: "qpages",
+				baseBranch: "main",
+				worktreePath: "/tmp/qpages/qpages",
+			});
+			await writeFile(join(dir, "rows.json"), '{"n":3}');
+			for (const answer of ["A", null]) {
+				const asked = await applyAskUser(
+					db,
+					{
+						taskId: task.id,
+						text: "Which?",
+						options: ["A", "B"],
+						page: "<p>x</p>",
+						pageFiles: [{ path: "rows.json", from: join(dir, "rows.json") }],
+					},
+					() => {},
+					Date.now(),
+					pageFiles,
+				);
+				expect(asked.ok).toBe(true);
+				const q = repo.getTask(db, task.id)?.question;
+				const folder = join(dir, "page-files", q?.pageId as string);
+				expect(existsSync(folder)).toBe(true);
+				await dispatcher.handle(CH.tasksAnswerQuestion, [
+					{ taskId: task.id, questionId: q?.id, answer },
+				]);
+				await Bun.sleep(50);
+				expect(existsSync(folder)).toBe(false);
+			}
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

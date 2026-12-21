@@ -56,7 +56,7 @@ const STATE_FILE = ".ateam/loop-state.md";
  * happened — a run that parks on a question has still learned something worth
  * leaving behind.
  */
-function stateInstructions(worktreePath: string): string {
+function stateInstructions(loopName: string, worktreePath: string): string {
 	// ABSOLUTE, not "relative to the repository root". Inside a linked worktree
 	// that phrase has two defensible readings, and `.ateam/` exists at BOTH
 	// levels — the main checkout's holds `worktrees/` — so the wrong reading
@@ -65,7 +65,7 @@ function stateInstructions(worktreePath: string): string {
 	// run to notice had to reason its way around a collision at runtime.
 	const file = join(worktreePath, STATE_FILE);
 	return [
-		`This is one run of a recurring loop, not a one-off task. Earlier runs leave notes in \`${file}\`; read it before you start. The repository itself is the source of truth — treat that file as a hint about where the last run stopped, not as fact.`,
+		`This is one run of the recurring loop "${loopName}", not a one-off task. Earlier runs leave notes in \`${file}\`; read it before you start. The repository itself is the source of truth — treat that file as a hint about where the last run stopped, not as fact.`,
 		`That file is this loop's alone. Do not read or write a \`${STATE_FILE}\` anywhere else, and never one outside this worktree — another loop's notes live there.`,
 		`Whenever you learn something a later run would otherwise have to rediscover, rewrite \`${file}\` in place (rewrite, do not append): what exists now, what this run did, what is next, and what is blocked. Keep it under 40 lines. Write it as you go, including before you stop to ask a question — not only when you finish.`,
 	].join("\n\n");
@@ -278,7 +278,9 @@ const agentSession: LoopTemplate = {
 			agentId,
 			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
-			prompt: `${stateInstructions(task.worktreePath)}\n\n---\n\n${prompt}`,
+			// The loop's own name, not the task's: a retry after a branch collision
+			// renames the task ("Nightly deps 2"), the loop is still "Nightly deps".
+			prompt: `${stateInstructions(row?.name ?? task.name, task.worktreePath)}\n\n---\n\n${prompt}`,
 			followUp,
 			yolo,
 		});

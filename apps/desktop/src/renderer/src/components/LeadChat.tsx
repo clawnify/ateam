@@ -1142,7 +1142,7 @@ function Thinking() {
 }
 
 /** What the user has typed and not sent. Outlives the component, because the
- *  chat moves between the Lead tab and the sidebar by unmounting one and
+ *  chat moves between the full-width Lead and the sidebar by unmounting one and
  *  mounting the other, and hiding the sidebar unmounts it too. */
 const drafts = new Map<
 	string | null,
@@ -1211,9 +1211,9 @@ export function LeadChat({
 	 *  itself on arriving, which App skips while another dialog is up. */
 	onOpenProposal: (item: LeadProposalItem, auto: boolean) => void;
 	/** Set when the chat is the sidebar on the right: its header is then the
-	 *  slim strip that hides it, not the Lead tab's title. */
+	 *  slim strip that hides it, not the full-width Lead's title. */
 	onHide?: () => void;
-	/** The sidebar's way to the full-width chat, the Lead tab. */
+	/** The sidebar's way to the full-width chat. */
 	onExpand?: () => void;
 }) {
 	const [activeSnap, setSnap] = useState<LeadSnapshot>(EMPTY);

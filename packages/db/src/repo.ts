@@ -46,6 +46,26 @@ function questionFields([question, ...queued]: TaskQuestion[]) {
 }
 
 /**
+ * A question's page is the form that answers it. Once the question is gone
+ * (answered, dismissed, taken down) its buttons answer nothing, so the page goes
+ * with it: from the saved artifacts, and from the latest-page binding that older
+ * clients read. Only the page a question names comes this way (ask_user mints
+ * that id for the question alone); an artifact from show_page is the agent's and
+ * stays. Its files are the caller's to sweep (the dispatcher does, as it does
+ * for a deleted task's): this package knows nothing of them.
+ */
+function dropQuestionPage(db: AteamDb, taskId: string, pageId: string | undefined) {
+	if (!pageId) return;
+	db.delete(savedTaskPages)
+		.where(and(eq(savedTaskPages.id, pageId), eq(savedTaskPages.taskId, taskId)))
+		.run();
+	const latest = db.select({ page: tasks.page }).from(tasks).where(eq(tasks.id, taskId)).get();
+	if (latest?.page?.id !== pageId) return;
+	db.delete(taskPages).where(eq(taskPages.taskId, taskId)).run();
+	db.update(tasks).set({ page: null }).where(eq(tasks.id, taskId)).run();
+}
+
+/**
  * `patch` with its column held in Needs You while the task waits on the user
  * (see updateTask). Reads the row only for a write that could move it.
  */
@@ -243,6 +263,7 @@ export const repo = {
 			if (!task?.question) return false;
 			const queued = task.queuedQuestions ?? [];
 			if (task.question.id === questionId) {
+				dropQuestionPage(tx, id, task.question.pageId);
 				repo.updateTask(tx, id, {
 					...settled,
 					...questionFields(queued),
@@ -251,6 +272,7 @@ export const repo = {
 			} else {
 				const rest = queued.filter((q) => q.id !== questionId);
 				if (rest.length === queued.length) return false;
+				dropQuestionPage(tx, id, queued.find((q) => q.id === questionId)?.pageId);
 				repo.updateTask(tx, id, { queuedQuestions: rest.length ? rest : null });
 			}
 			return true;
