@@ -10,6 +10,7 @@ import {
 	type ClientFrame,
 	type ClientTransport,
 	createRpcClient,
+	isLeadPair,
 	LEAD_CH,
 	LEAD_ROLE,
 	linksClient,
@@ -29,6 +30,7 @@ import {
 	LINKED_BUDGET,
 	LINKS_FILE,
 	type LinkConnector,
+	macLinkId,
 	OFFER_AWAY,
 	offerExtension,
 } from "./links";
@@ -1596,5 +1598,204 @@ describe("the active Lead on paired machines", () => {
 			for (const socket of server.clients) socket.terminate();
 			server.close();
 		}
+	});
+});
+
+describe("a Mac known by its id, whatever its hostname", () => {
+	const answering = () =>
+		({
+			call: (method: string) => Promise.resolve(method === CH.peersList ? [] : {}),
+			on: () => () => {},
+		}) as unknown as RpcClient;
+	const names = (links: BoxLinks) => links.backends.map((b) => links.nameOf(b));
+
+	it("keeps a Mac back under a new hostname as the Lead's main, with no old link left", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const pair = {
+			id: "pair",
+			mac: true,
+			main: "studio-mac-2.home",
+			mainId: "mac-1",
+			fallback: "fallback",
+		};
+		try {
+			const gone = links.attach(pair.main, answering(), OFFER_AWAY, false, false, "mac-1");
+			expect(links.configureLead(pair, null)?.active).toBe("main");
+			// The app quits on one network; the connection ends without a goodbye.
+			gone();
+			expect(links.authority()?.active).toBe("fallback");
+			// It opens on another, where the hostname is different.
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-1");
+			expect(links.authority()?.active).toBe("main");
+			expect(names(links)).toEqual(["Studio-Mac"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("tells two Macs with one name apart", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const pair = { id: "pair", mac: true, main: "Studio-Mac", mainId: "mac-a", fallback: "fb" };
+		try {
+			const a = links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-a");
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-b");
+			expect(names(links)).toEqual(["Studio-Mac", "Studio-Mac"]);
+			expect(links.configureLead(pair, null)?.active).toBe("main");
+			// The other Mac answering to the same name doesn't stand in for the main.
+			a();
+			expect(links.authority()?.active).toBe("fallback");
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("sends to the Mac a task is on, and by name to the one connected", async () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const sent: string[] = [];
+		const recording = (who: string) =>
+			({
+				call: (method: string) => {
+					if (method === CH.peersSendFromBox) sent.push(who);
+					return Promise.resolve(method === CH.peersSendFromBox ? { ok: true, reason: "ok" } : {});
+				},
+				on: () => () => {},
+			}) as unknown as RpcClient;
+		try {
+			const a = links.attach("Studio-Mac", recording("a"), OFFER_AWAY, false, false, "mac-a");
+			links.attach("Studio-Mac", recording("b"), OFFER_AWAY, false, false, "mac-b");
+			const [onA, onB] = links.backends;
+			if (!onA || !onB) throw new Error("both Macs are linked");
+			await links.asLead(onB, "t-1", "from the Lead");
+			await links.asLead(onA, "t-2", "from the Lead");
+			expect(sent).toEqual(["b", "a"]);
+			a();
+			expect((await links.deliver("Studio-Mac", message(1))).ok).toBe(true);
+			expect(sent).toEqual(["b", "a", "b"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("sends an agent's message to the Mac its task was found on", async () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const sent: string[] = [];
+		const holding = (who: string, tasks: unknown[]) =>
+			({
+				call: (method: string) => {
+					if (method === CH.peersSendFromBox) sent.push(who);
+					if (method === CH.peersList) return Promise.resolve(tasks);
+					return Promise.resolve(method === CH.peersSendFromBox ? { ok: true, reason: "ok" } : {});
+				},
+				on: () => () => {},
+			}) as unknown as RpcClient;
+		try {
+			links.attach("Studio-Mac", holding("a", []), OFFER_AWAY, false, false, "mac-a");
+			const b = links.attach(
+				"Studio-Mac",
+				holding("b", [MAC_TASK]),
+				OFFER_AWAY,
+				false,
+				false,
+				"mac-b",
+			);
+			const found = await links.find(MAC_TASK.taskId);
+			expect(found).toEqual({ box: "Studio-Mac", taskId: MAC_TASK.taskId });
+			expect((await links.deliver("Studio-Mac", message(1))).ok).toBe(true);
+			// To a terminal by the task's name, with the id find gave.
+			const tab = { ...message(2), to: `tab:${MAC_TASK.branch}:term-1`, taskId: MAC_TASK.taskId };
+			expect((await links.deliver("Studio-Mac", tab)).ok).toBe(true);
+			expect(sent).toEqual(["b", "b"]);
+			// Its Mac gone: said so, not handed to the other one.
+			b();
+			expect((await links.deliver("Studio-Mac", message(3))).reason).toContain("can't be reached");
+			expect(sent).toEqual(["b", "b"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("takes neither of two Macs with the main's name for an old pair's main", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const pair = { id: "pair", mac: true, main: "Studio-Mac", fallback: "fb" };
+		try {
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-a");
+			expect(links.configureLead(pair, null)?.active).toBe("main");
+			const other = links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-b");
+			expect(links.authority()?.active).toBe("fallback");
+			// The main says which it is.
+			expect(links.configureLead({ ...pair, mainId: "mac-a" }, pair.id)?.active).toBe("main");
+			other();
+			expect(links.authority()?.active).toBe("main");
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("drops a Mac's link from before its id once that connection ends", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		try {
+			// Still open (a Mac asleep keeps it), so the Mac's return by id leaves it be.
+			const before = links.attach("Studio-Mac", answering(), OFFER_AWAY);
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-1");
+			expect(names(links)).toEqual(["Studio-Mac", "Studio-Mac"]);
+			before();
+			expect(names(links)).toEqual(["Studio-Mac"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("finds the main by name in a pair made before Macs sent an id, until the Mac heals it", () => {
+		const dataDir = dir();
+		const links = new BoxLinks({ dataDir });
+		const pair = { id: "pair", mac: true, main: "studio-mac-2.home", fallback: "fb" };
+		try {
+			const gone = links.attach(pair.main, answering(), OFFER_AWAY);
+			expect(links.configureLead(pair, null)?.active).toBe("main");
+			gone();
+			// Back on another network under its new hostname: the old pair can't find it.
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-1");
+			expect(links.authority()?.active).toBe("fallback");
+			// The Mac's heal (lead/index.ts healPair): its name and id, under the same pair id.
+			const healed = { ...pair, main: "Studio-Mac", mainId: "mac-1" };
+			expect(links.configureLead(healed, pair.id)?.active).toBe("main");
+			// Kept across a restart of the box's engine.
+			const restarted = new BoxLinks({ dataDir });
+			expect(restarted.authority()?.pair).toEqual(healed);
+			restarted.dispose();
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("replaces a Mac's old link when it offers again under a new name", async () => {
+		const boxLinks = linksTo({});
+		const first = macHolding(fakeBox([]), boxLinks, fakeBox([]));
+		await first.rpc.call(CH.linksOffer, [{ name: "studio-mac-2.home", id: "mac-1" }]);
+		expect(names(boxLinks)).toEqual(["studio-mac-2.home"]);
+		first.close();
+		const second = macHolding(fakeBox([]), boxLinks, fakeBox([]));
+		await second.rpc.call(CH.linksOffer, [{ name: "Studio-Mac", id: "mac-1" }]);
+		expect(names(boxLinks)).toEqual(["Studio-Mac"]);
+		// A name can't stand in for its id.
+		const third = macHolding(fakeBox([]), boxLinks, fakeBox([]));
+		await expect(third.rpc.call(CH.linksOffer, [{ name: "id:mac-1" }])).rejects.toThrow(
+			"can't name",
+		);
+		expect(names(boxLinks)).toEqual(["Studio-Mac"]);
+		third.close();
+		second.close();
+		boxLinks.dispose();
+	});
+
+	it("hashes the installation id, and keeps an id for a Mac main only", () => {
+		const id = macLinkId("0123456789abcdef");
+		expect(id).toMatch(/^[0-9a-f]{32}$/);
+		expect(id).not.toContain("0123456789abcdef");
+		expect(macLinkId(null)).toBeUndefined();
+		const pair = { id: "p", main: "m", fallback: "f" };
+		expect(isLeadPair({ ...pair, mac: true, mainId: id })).toBe(true);
+		expect(isLeadPair({ ...pair, mac: false, mainId: id })).toBe(false);
+		expect(isLeadPair({ ...pair, mac: true, mainId: "" })).toBe(false);
 	});
 });
