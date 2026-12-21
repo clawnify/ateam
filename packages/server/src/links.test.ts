@@ -1676,6 +1676,47 @@ describe("a Mac known by its id, whatever its hostname", () => {
 		}
 	});
 
+	it("sends an agent's message to the Mac its task was found on", async () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const sent: string[] = [];
+		const holding = (who: string, tasks: unknown[]) =>
+			({
+				call: (method: string) => {
+					if (method === CH.peersSendFromBox) sent.push(who);
+					if (method === CH.peersList) return Promise.resolve(tasks);
+					return Promise.resolve(method === CH.peersSendFromBox ? { ok: true, reason: "ok" } : {});
+				},
+				on: () => () => {},
+			}) as unknown as RpcClient;
+		try {
+			links.attach("Studio-Mac", holding("a", []), OFFER_AWAY, false, false, "mac-a");
+			links.attach("Studio-Mac", holding("b", [MAC_TASK]), OFFER_AWAY, false, false, "mac-b");
+			const found = await links.find(MAC_TASK.taskId);
+			expect(found).toEqual({ box: "Studio-Mac", taskId: MAC_TASK.taskId });
+			expect((await links.deliver("Studio-Mac", message(1))).ok).toBe(true);
+			expect(sent).toEqual(["b"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("takes neither of two Macs with the main's name for an old pair's main", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const pair = { id: "pair", mac: true, main: "Studio-Mac", fallback: "fb" };
+		try {
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-a");
+			expect(links.configureLead(pair, null)?.active).toBe("main");
+			const other = links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-b");
+			expect(links.authority()?.active).toBe("fallback");
+			// The main says which it is.
+			expect(links.configureLead({ ...pair, mainId: "mac-a" }, pair.id)?.active).toBe("main");
+			other();
+			expect(links.authority()?.active).toBe("main");
+		} finally {
+			links.dispose();
+		}
+	});
+
 	it("drops a Mac's link from before its id once that connection ends", () => {
 		const links = new BoxLinks({ dataDir: dir() });
 		try {

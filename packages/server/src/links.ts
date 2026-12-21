@@ -48,7 +48,7 @@ import {
 import WebSocket from "ws";
 import type { PeerRelay } from "./engine";
 import type { Diagnosis } from "./link-diagnosis";
-import type { PeerSearch, PeerView, SendResult } from "./peer-messages";
+import { type PeerSearch, type PeerView, peerAddress, type SendResult } from "./peer-messages";
 import type { RpcExtension } from "./rpc";
 import { BROWSER_TIMEOUT, type BrowserReply, type BrowserService } from "./shared-browser";
 import { needsTailscaleNc, tailscaleNc } from "./tailnet";
@@ -363,8 +363,10 @@ export class BoxLinks implements PeerRelay {
 		// A Mac by its id, so it stays the main under a new hostname; a pair made
 		// before Macs sent one, by its name.
 		if (pair.mainId) return this.attached.get(attachKey(pair.main, pair.mainId));
+		// Two Macs going by that name: neither is taken for the main until the main
+		// says which it is (the Mac's heal puts its id in the pair).
 		const named = [...this.attached.values()].filter((l) => l.stored.name === pair.main);
-		return named.find((l) => l.rpc) ?? named[0];
+		return named.length === 1 ? named[0] : undefined;
 	}
 
 	private mainReady(pair: LeadPair): boolean {
@@ -751,6 +753,7 @@ export class BoxLinks implements PeerRelay {
 			if (
 				l.stored.leadPair?.id === pair?.id &&
 				l.stored.leadPair?.main === pair?.main &&
+				l.stored.leadPair?.mac === pair?.mac &&
 				l.stored.leadPair?.mainId === pair?.mainId &&
 				l.stored.leadPair?.shareHistory === pair?.shareHistory &&
 				l.stored.leadPair?.allowControl === pair?.allowControl
@@ -1246,9 +1249,12 @@ export class BoxLinks implements PeerRelay {
 	}
 
 	async deliver(box: string, msg: LinkMessage): Promise<SendResult> {
-		// Two Macs can go by one name (each held by its id): the one connected now.
+		// Two Macs can go by one name (each held by its id): the one the task was
+		// found on (find), else the one connected now.
 		const named = this.all().filter((x) => x.stored.name === box);
-		return this.deliverTo(named.find((x) => x.rpc) ?? named[0], box, msg);
+		const at = this.where.get(peerAddress(msg.to).task);
+		const l = at?.rpc && named.includes(at) ? at : (named.find((x) => x.rpc) ?? named[0]);
+		return this.deliverTo(l, box, msg);
 	}
 
 	private async deliverTo(l: Live | undefined, box: string, msg: LinkMessage): Promise<SendResult> {
