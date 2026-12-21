@@ -200,3 +200,72 @@ test("session waits, can use its own browser and can retry the preferred host wi
 		daemon.stop(true);
 	}
 });
+
+test("a call the agent gave up on stops holding the session, though the host never answers", async () => {
+	const db = createTestDb();
+	const project = repo.upsertProject(db, {
+		repoPath: "/tmp/example",
+		name: "Example",
+		defaultBranch: "main",
+	});
+	assert(project);
+	const task = repo.createTask(db, {
+		projectId: project.id,
+		name: "Example",
+		slug: "example",
+		branch: "example",
+		baseBranch: "main",
+		worktreePath: "/tmp/example",
+	});
+	const host = `mac:${randomUUID()}`;
+	repo.updateTask(db, task.id, { browserHost: host });
+	const terminal = randomUUID();
+	repo.createSession(db, {
+		taskId: task.id,
+		terminalId: terminal,
+		cwd: "/tmp/example",
+		agentId: "claude",
+	});
+	const daemon = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (req) => {
+			if (new URL(req.url).pathname === "/health")
+				return Response.json({ extensionConnected: true });
+			const msg = await req.json();
+			return Response.json({ jsonrpc: "2.0", id: msg.id, result: {} });
+		},
+	});
+	try {
+		// A Mac asleep with its connection still open: the call waits out BROWSER_TIMEOUT.
+		const browsers = new SessionBrowsers(
+			db,
+			{ defaultHost: () => host, access: () => undefined, request: () => new Promise(() => {}) },
+			new SharedBrowserHost(() => ({ url: new URL("/mcp", daemon.url).href, token: "fixture" })),
+			() => {},
+		);
+		const agent = new AbortController();
+		const call = browsers.call(
+			terminal,
+			"taskwindow",
+			JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: { name: "tabs_create" },
+			}),
+			agent.signal,
+		);
+		// While the agent waits, its action must not land across a switch.
+		await expect(browsers.select(task.id, terminal, "own")).rejects.toThrow("still in progress");
+		// Its MCP request times out (Claude Code gives up after 60 s).
+		agent.abort();
+		await expect(call).rejects.toThrow();
+		await browsers.select(task.id, terminal, "own");
+		const row = repo.getSessionByTerminal(db, terminal);
+		assert(row);
+		expect(toSessionDTO(row).browserRoute).toBe("own");
+	} finally {
+		daemon.stop(true);
+	}
+});

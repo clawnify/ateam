@@ -170,7 +170,13 @@ function TerminalBrowser({
 	return (
 		<>
 			{route && (
-				<BrowserSessionChoice api={api} taskId={taskId} terminalId={terminalId} route={route} />
+				<BrowserSessionChoice
+					api={api}
+					taskId={taskId}
+					terminalId={terminalId}
+					route={route}
+					host={browserHost}
+				/>
 			)}
 			{(own || (task.browserUsedAt != null && !browserHost?.startsWith("mac:"))) && (
 				<BoxBrowser
