@@ -55,6 +55,8 @@ import {
 	type RpcExtension,
 	serveRpc,
 } from "./rpc";
+import { runSecret } from "./secret-cli";
+import { SecretHolders } from "./secret-requests";
 import { hasBoxChoice, idleSleepMinutesOf, readSettings, updateSettings } from "./settings-file";
 import {
 	alwaysOnProvider,
@@ -92,6 +94,8 @@ let peerChatEvents: import("./rpc").ServeOptions["peerChatEvents"];
 // The links this box holds (links.ts), once the engine is up: the computer on a
 // connection can offer itself as one (links:offer).
 let boxLinks: BoxLinks | null = null;
+// Which secret names each paired phone holds (secret-requests.ts), for `ateam secret`.
+let secretHolders: SecretHolders | null = null;
 // Where the network port listens (`<host>:<port>`), reported in hello for other
 // boxes to link to (cross-box), or null with no listener.
 let wsAddr: string | null = null;
@@ -199,12 +203,24 @@ async function initializeDaemon(releaseStartup: () => void): Promise<void> {
 		diagnose: linkDiagnosis(),
 	});
 	boxLinks = links;
+	const holders = new SecretHolders(
+		join(DATA_DIR, "secret-holders.json"),
+		() =>
+			new Set(
+				pairing.store
+					.status(null)
+					.devices.filter((d) => d.kind === "phone")
+					.map((d) => d.id),
+			),
+	);
+	secretHolders = holders;
 	const engine = await createEngine({
 		dataDir: DATA_DIR,
 		daemonPath: ptyDaemon,
 		execPath: process.execPath,
 		peerRelay: links,
 		browserRoute: links,
+		secrets: { allowed: () => pairing.store.locked(), mac: links, phones: holders },
 		leadRole: () => links.leadStatus(),
 	});
 	if (LOCK_NEW_BOXES && fresh && pairing.store.lockIfNew())
@@ -442,6 +458,7 @@ function serveClient(
 		peerChatEvents,
 		pairing,
 		wsAddr,
+		secretHolders: secretHolders ?? undefined,
 		provider: providerReport(
 			boxProvider,
 			boxCanSleep ? idleSleepMinutesOf(readSettings().settings) : 0,
@@ -655,12 +672,20 @@ if (cmd === "daemon") {
 	runAttach();
 } else if (cmd === "pair") {
 	runPair(process.argv.slice(3));
+} else if (cmd === "secret") {
+	void runSecret(process.argv.slice(3), {
+		env: process.env,
+		out: process.stdout,
+		err: process.stderr,
+	}).then((code) => {
+		process.exitCode = code;
+	});
 } else if (cmd === "proxy") {
 	// The proxy forwarder (proxy/forwarder.ts). The engine starts it; not for hands.
 	void runForwarder(DATA_DIR);
 } else {
 	console.error(
-		"usage: ateam <daemon | attach --stdio | pair [--unlock | --add-device <hash> [--label <name>]]>",
+		"usage: ateam <daemon | attach --stdio | pair [--unlock | --add-device <hash> [--label <name>]] | secret NAME>",
 	);
 	process.exit(2);
 }

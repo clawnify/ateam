@@ -70,6 +70,7 @@ export function BoxesScreen({
 	onSettings,
 	onPair,
 	onScan,
+	onSecrets,
 	scanner,
 	settingUp,
 }: {
@@ -112,6 +113,8 @@ export function BoxesScreen({
 	onPair: (box: SavedBox, code: string) => Promise<void>;
 	/** Scan the pairing code a Mac shows: pairs the box it names, adding it if new. */
 	onScan: () => void;
+	/** The secrets this phone keeps for its boxes (SecretsScreen). */
+	onSecrets: () => void;
 	/** The scanner, while it is open (App's). */
 	scanner: ReactNode;
 }) {
@@ -197,6 +200,22 @@ export function BoxesScreen({
 							? "Swipe left on a box for preview, edit, remove, or its Lead."
 							: "Swipe left on a box for preview, edit, and remove."}
 					</Text>
+
+					{/* The phone's, for every box: not on any one box's settings. */}
+					<Pressable
+						style={({ pressed }) => [styles.phoneRow, pressed && styles.phoneRowPressed]}
+						onPress={onSecrets}
+						accessibilityRole="button"
+						accessibilityLabel="Secrets on this phone"
+						accessibilityHint="Values your boxes can ask for, sent only with Face ID"
+					>
+						<Feather name="lock" size={18} color={C.muted} />
+						<View style={styles.phoneRowText}>
+							<Text style={styles.phoneRowTitle}>Secrets on this phone</Text>
+							<Text style={styles.hint}>What your boxes may ask for, sent with Face ID</Text>
+						</View>
+						<Feather name="chevron-right" size={18} color={C.muted} />
+					</Pressable>
 
 					{/* An error about one box is on its card; this is for the rest (a key that didn't save). */}
 					{error ? (
@@ -808,6 +827,21 @@ const styles = StyleSheet.create({
 	cancelText: { color: C.muted, fontSize: 12, fontWeight: "700" },
 
 	hint: { color: C.faint, fontSize: 12, marginTop: 4, paddingHorizontal: 2 },
+	phoneRow: {
+		flexDirection: "row",
+		alignItems: "center",
+		gap: 12,
+		marginTop: 14,
+		paddingHorizontal: 14,
+		paddingVertical: 12,
+		borderWidth: 1,
+		borderColor: C.line,
+		backgroundColor: C.surface,
+		borderRadius: 10,
+	},
+	phoneRowPressed: { opacity: 0.7 },
+	phoneRowText: { flex: 1 },
+	phoneRowTitle: { color: C.ink, fontSize: 15, fontWeight: "600" },
 	errorBox: {
 		backgroundColor: "rgba(248,113,113,0.14)",
 		borderWidth: 1,

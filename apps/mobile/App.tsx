@@ -143,6 +143,8 @@ import { type PairLink, pairTarget, parsePairLinks } from "./src/pair-link";
 import type { SSHSetup } from "./src/provider-setup";
 import type { QuestionAnswer } from "./src/QuestionCard";
 import { ScanQrIcon } from "./src/ScanQrIcon";
+import { SecretsScreen } from "./src/SecretsScreen";
+import { onSecretNames, readSecret, SecretSendContext, secretNames } from "./src/secrets";
 import { emptySSHForm, SSHFields, type SSHForm, savedSSHForm, saveSSHForm } from "./src/SSHFields";
 import { SSHPreview } from "./src/SSHPreview";
 import { type SwipeAction, SwipeActions, swipeAccessibility } from "./src/SwipeActions";
@@ -2065,6 +2067,7 @@ export default function App() {
 						return link.conn(boxKey(owner)) ?? undefined;
 					},
 					log: (event) => connLog.add(boxTitle(box), event),
+					secretNames: onSecretNames,
 				}),
 			boxes: () => boxesRef.current,
 			consented: () => consented.current,
@@ -2149,6 +2152,8 @@ export default function App() {
 	// The box whose AI keys page is open (AiKeysScreen): from Box settings,
 	// Finish setting up, and a call with a Lead whose box has no OpenAI key.
 	const [aiKeysKey, setAiKeysKey] = useState<string | null>(null);
+	// The secrets this phone keeps for its boxes (SecretsScreen), from the Boxes page.
+	const [secretsOpen, setSecretsOpen] = useState(false);
 	const openAiKeys = useCallback((key: string) => setAiKeysKey(key), []);
 	const [browserKey, setBrowserKey] = useState<string | null>(null);
 	const [leadOpen, setLeadOpen] = useState(false);
@@ -3580,6 +3585,13 @@ export default function App() {
 		announced.current = open;
 		// On screen in the chat, its tray already shows them.
 		if (leadClient && !leadOnScreen && fresh.length) setAsked(questionSnack(fresh));
+		// A box asking for a secret this phone holds opens the sheet at once, over
+		// whatever is on screen: Face ID there sends it (src/secrets.ts).
+		const secrets = fresh.filter((t) => t.question?.kind === "secret");
+		if (secrets.length)
+			void secretNames().then((held) => {
+				if (secrets.some((t) => held.includes(t.question?.secret?.name ?? ""))) setAskingOpen(true);
+			});
 	}, [tasks, leadClient, leadOnScreen]);
 	useEffect(() => {
 		if (leadOnScreen) setAsked(null);
@@ -3630,6 +3642,21 @@ export default function App() {
 			await answerTaskQuestion(input);
 		},
 		[fleet, link, board, answerTaskQuestion],
+	);
+	// Sends a secret this phone holds to the box that asked, straight on that box's
+	// own connection: never through the Lead or another box, which would see it.
+	const sendSecret = useCallback(
+		async (task: TaskDTO, requestId: string, name: string) => {
+			const owner = fleet.ownerOf(task.id);
+			const conn = owner ? link.conn(owner) : undefined;
+			if (!owner || !conn)
+				throw new Error(
+					`Connect this phone to ${owner ? labelOf(owner) : "the task's box"} to send it: a secret goes to that box only.`,
+				);
+			const value = await readSecret(name, `Send ${name} to ${labelOf(owner)} for “${task.name}”`);
+			await conn.rpc.call(CH.secretsAnswer, [requestId, { value }]);
+		},
+		[fleet, link, labelOf],
 	);
 	const asking = useMemo(
 		() =>
@@ -3700,6 +3727,7 @@ export default function App() {
 	// Render the active screen into a single root so root-level modals (PairSheet,
 	// Scanner, AttachmentSheetHost) never unmount mid-flow when boxes/views transition.
 	const screen = (() => {
+		if (secretsOpen) return <SecretsScreen onClose={() => setSecretsOpen(false)} />;
 		const dotfilesConn = dotfilesKey ? link.conn(dotfilesKey) : undefined;
 		if (dotfilesKey && dotfilesConn) {
 			return (
@@ -3962,6 +3990,10 @@ export default function App() {
 						}}
 						onPair={(box, code) => pairBox(box, code)}
 						onScan={openScanner}
+						onSecrets={() => {
+							setSwipeOpenKey(null);
+							setSecretsOpen(true);
+						}}
 						scanner={null}
 					/>
 				);
@@ -4490,12 +4522,12 @@ export default function App() {
 	})();
 
 	return (
-		<>
+		<SecretSendContext.Provider value={sendSecret}>
 			{screen}
 			{scanner}
 			{!consentOpen && pairSheet}
 			<AttachmentSheetHost />
-		</>
+		</SecretSendContext.Provider>
 	);
 }
 

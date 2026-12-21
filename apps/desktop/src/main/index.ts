@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repo } from "@ateam/db";
 import { CH, type TaskDTO } from "@ateam/protocol";
-import { BoxLinks, createEngine, type Engine, readSettings } from "@ateam/server";
+import { BoxLinks, createEngine, type Engine, readSettings, updateSettings } from "@ateam/server";
 import {
 	app,
 	BrowserWindow,
@@ -13,6 +13,7 @@ import {
 	Notification,
 	powerMonitor,
 	shell,
+	systemPreferences,
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { HOST_CH } from "../shared/host";
@@ -25,6 +26,7 @@ import { registerIpc } from "./ipc";
 import { type Lead, startLead } from "./lead";
 import { checkMacBrowser, MacBrowser } from "./mac-browser";
 import { startMacLink } from "./mac-link";
+import { MacSecrets, parseBoxSecrets } from "./mac-secrets";
 import { guardPageFrames } from "./page-navigation";
 import { registerPageScheme, servePages } from "./pages";
 import { showStartupFailure } from "./startup-failure";
@@ -395,13 +397,38 @@ app
 			},
 			() => !locked && !sleeping && powerMonitor.getSystemIdleState(1) !== "locked",
 		);
+		// A box's `ateam secret NAME`: Touch ID here, then the command set in
+		// Settings → Boxes (mac-secrets.ts).
+		const macSecrets = new MacSecrets({
+			settings: () => readSettings().settings.client.boxSecrets,
+			available: () => !locked && !sleeping && powerMonitor.getSystemIdleState(1) !== "locked",
+			// Touch ID, or the login password where Touch ID can't be used (lid closed):
+			// Electron asks with kSecAccessControlUserPresence, which takes either.
+			approve: async (reason) => {
+				await systemPreferences.promptTouchID(reason).catch(() => {
+					throw new Error("Not approved on your Mac.");
+				});
+			},
+			notify: ({ box, task, name }) => {
+				if (!Notification.isSupported()) return undefined;
+				const notice = new Notification({
+					title: `${box} asks for ${name}`,
+					body: `For “${task}”. Approve on this Mac to send it.`,
+				});
+				notice.show();
+				return () => notice.close();
+			},
+			log: (line) => console.log(line),
+		});
 		powerMonitor.on("lock-screen", () => {
 			locked = true;
 			macBrowser.end();
+			macSecrets.end();
 		});
 		powerMonitor.on("suspend", () => {
 			sleeping = true;
 			macBrowser.end();
+			macSecrets.end();
 		});
 		powerMonitor.on("unlock-screen", () => {
 			locked = false;
@@ -425,6 +452,7 @@ app
 				if (!lead) return null;
 				return lead.onMainChatEvent(alias, id, emit);
 			},
+			process.platform === "darwin" ? macSecrets : undefined,
 		);
 		const boardUrl = new URL(
 			process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, "../renderer/index.html")),
@@ -466,8 +494,20 @@ app
 			if (typeof taskId !== "string" || !taskId) throw new Error("Invalid task.");
 			await openLocalTask(taskId);
 		});
-		app.on("will-quit", () => macBrowser.end());
+		app.on("will-quit", () => {
+			macBrowser.end();
+			macSecrets.end();
+		});
 		ipcMain.handle(HOST_CH.macLinkStatus, () => macLink.status());
+		ipcMain.handle(HOST_CH.boxSecretsGet, () => readSettings().settings.client.boxSecrets ?? null);
+		// The command this Mac runs for a box: only from the Ateam window itself.
+		ipcMain.handle(HOST_CH.boxSecretsSet, (e, value: unknown) => {
+			fromBoard(e);
+			const next = parseBoxSecrets(value);
+			updateSettings({ client: { boxSecrets: next } });
+			void macLink.secretsChanged();
+			return next;
+		});
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));
 		// The Settings → Boxes map: one set of linked machines over both switches.
 		ipcMain.handle(HOST_CH.linkedSet, async (_e, member: unknown, linked: unknown) => {

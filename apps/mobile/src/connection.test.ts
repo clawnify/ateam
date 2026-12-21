@@ -81,6 +81,43 @@ describe("connect", () => {
 		}
 	});
 
+	test("tells a v49 box which secrets the phone keeps, names only, and again on each change", async () => {
+		const held: unknown[][] = [];
+		const box = fakeBox(PROTOCOL_VERSION, undefined, (method, args) => {
+			if (method === "secrets:hold") held.push(args);
+		});
+		const oldBox = fakeBox(48, undefined, (method, args) => {
+			if (method === "secrets:hold") held.push(["old box", ...args]);
+		});
+		let tell: (names: string[]) => void = () => {};
+		let subscribed = 0;
+		const secretNames = (fn: (names: string[]) => void) => {
+			subscribed++;
+			tell = fn;
+			fn(["API_TOKEN"]);
+			return () => {
+				subscribed--;
+				tell = () => {};
+			};
+		};
+		try {
+			const c = await connect(`ws://127.0.0.1:${box.port}`, { secretNames });
+			tell(["API_TOKEN", "OTHER"]);
+			await Bun.sleep(30);
+			expect(held).toEqual([[["API_TOKEN"]], [["API_TOKEN", "OTHER"]]]);
+			c.close();
+			expect(subscribed).toBe(0);
+			// A box before v49 would answer "Unknown method": it is told nothing.
+			const o = await connect(`ws://127.0.0.1:${oldBox.port}`, { secretNames });
+			await Bun.sleep(30);
+			o.close();
+			expect(held).toHaveLength(2);
+		} finally {
+			box.stop(true);
+			oldBox.stop(true);
+		}
+	});
+
 	test("a box on this protocol is not flagged", async () => {
 		const c = await connect(`ws://127.0.0.1:${level.port}`);
 		try {

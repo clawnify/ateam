@@ -230,7 +230,27 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // as base64, or null. A new method only, so no gate: an engine before v48 answers
 // "Unknown method", and it never kept files for a page anyway. A desktop older
 // than v48 draws such a page without its files (its page address was no folder).
-export const PROTOCOL_VERSION = 48;
+// v49: a box asks the Mac that holds it for a secret. links:offer takes
+// `secrets: true` from a paired desktop, and the box then calls
+// secrets:macRead({ taskId, terminalId }, { id, name }) back down that
+// connection, or ({...}, { cancel: id }) when its caller gave up; the Mac
+// answers the value its own command printed, after Touch ID unless that command
+// asks itself (client.boxSecrets). A new method and a flag an older end ignores:
+// a v48 box never asks, and a v48 Mac never offers, so `ateam secret` on the box
+// says no Mac offers secrets. No gate.
+// Ateam Go is the other device that answers (v49 too): a paired phone tells the
+// box which names it holds with secrets:hold(names), names only, and the box
+// files each request on its task as a question of kind "secret" (Needs You),
+// whose `secret.name` says what is asked. The phone answers it on that box's own
+// connection with secrets:answer(questionId, { value } | { decline: true }),
+// after Face ID; anyone can decline it with tasks:answerQuestion. A phone sends
+// secrets:hold only to a box of v49 (FEATURE_MIN_VERSION.phoneSecrets); an older
+// client draws the question like any other, with its Decline option.
+export const PROTOCOL_VERSION = 49;
+
+/** A secret's name, as `ateam secret NAME` takes it and a device keeps it (v49):
+ *  a shell variable's name, plus `.` and `-`. */
+export const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/;
 
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
@@ -287,8 +307,14 @@ export interface TaskQuestionDTO {
 	 *  client with no special handling draws it like an ask_user question.
 	 *  "handoff": filed by Ateam when a task's agent hits its usage limit
 	 *  (usage-limits.ts in the server); answering with a "Continue with" option
-	 *  opens that agent in a new tab of the task, told to call get_handoff. */
-	kind?: "permission" | "askUserQuestion" | "handoff";
+	 *  opens that agent in a new tab of the task, told to call get_handoff.
+	 *  "secret": filed by Ateam on a box when a terminal of the task runs
+	 *  `ateam secret NAME` (v49), until a device sends it or it is declined:
+	 *  Ateam Go sends it with secrets:answer, a Mac after Touch ID, and its one
+	 *  option, Decline, declines it. Its id is the request's. */
+	kind?: "permission" | "askUserQuestion" | "handoff" | "secret";
+	/** secret: the name asked for. */
+	secret?: { name: string };
 	/** The task's page (TaskDTO.page) drawn with this question: the agent laid
 	 *  the decision out in HTML, and the page's own buttons can answer. Only
 	 *  independently of TaskDTO.page, which names only the latest artifact. */
@@ -538,6 +564,9 @@ export const FEATURE_MIN_VERSION = {
 	 *  Moving a loop to or from an older box leaves its notes behind (and, from
 	 *  one, its task unarchived), so the loop dialog says so first. */
 	loopMoves: 43,
+	/** v49 added secrets:hold and secrets:answer. An older box answers "Unknown
+	 *  method", so the phone tells it nothing. */
+	phoneSecrets: 49,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;
@@ -1003,6 +1032,22 @@ export interface ClientSettings {
 	 * not listed joins, so a new box is linked as before. Read by the desktop alone.
 	 */
 	unlinked?: string[];
+	/**
+	 * How this Mac answers a box's `ateam secret NAME` (v49). Unset: it refuses.
+	 * Read by the desktop alone, on this Mac only.
+	 */
+	boxSecrets?: BoxSecretsSettings | null;
+}
+
+/** client.boxSecrets: a command on this Mac that prints one secret. */
+export interface BoxSecretsSettings {
+	/** Run by /bin/sh on this Mac with the secret's name as its last argument
+	 *  (`~/bin/read-secret` runs as `~/bin/read-secret NAME`). What it prints
+	 *  goes to the box. */
+	command: string;
+	/** The command asks you on every run itself (Touch ID or a password), so
+	 *  Ateam doesn't ask first. Off: Ateam asks for Touch ID before each run. */
+	asksItself: boolean;
 }
 export type ThemeId = "dark" | "light" | "classic";
 

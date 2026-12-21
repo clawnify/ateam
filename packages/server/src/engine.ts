@@ -23,7 +23,13 @@ import {
 	runsAgent,
 	type TaskDTO,
 } from "@ateam/protocol";
-import { ensureGhShim, ensureNotifyScript, ensurePeerSecret, verifyPeerToken } from "./agent-setup";
+import {
+	ensureGhShim,
+	ensureNotifyScript,
+	ensurePeerSecret,
+	verifyPeerToken,
+	verifySecretToken,
+} from "./agent-setup";
 import { ARCHIVE_SWEEP_MS, archiveIdleTasks } from "./archive";
 import { BoardConnections } from "./board-connections";
 import { stampBrowserUse } from "./browser";
@@ -89,6 +95,7 @@ import {
 	takeProposalNote,
 } from "./proposals";
 import { answerQuestion, applyAskUser } from "./questions";
+import { SECRET_DECLINE, SecretRequests, secretQuestion } from "./secret-requests";
 import { readSettings } from "./settings-file";
 import { createTurnClassifier } from "./turn-classifier";
 import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
@@ -102,6 +109,21 @@ import { createWorktreeSweep, type WorktreeSweep } from "./worktree-sweep";
 
 export interface EngineOptions {
 	browserRoute?: BrowserRoute;
+	/** Who answers `ateam secret` on a box (secret-requests.ts): the Mac that holds
+	 *  it (links.ts) and the paired phones that hold the name. */
+	secrets?: {
+		/** Whether this box is private: only then is it sent secrets. */
+		allowed(): boolean;
+		mac: {
+			hasSecretMac(): boolean;
+			macSecret(
+				session: { taskId: string; terminalId: string },
+				name: string,
+				signal?: AbortSignal,
+			): Promise<string>;
+		};
+		phones: { has(name: string): { holds: boolean; online: boolean } };
+	};
 	/** Where the SQLite db, hooks, and notify script live (app userData or ~/.ateam). */
 	dataDir: string;
 	/** Path to the built PTY daemon entry (out/main/daemon.js). */
@@ -566,6 +588,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	const services: Services = {
 		browserRoute: opts.browserRoute,
 		sharedBrowser: opts.browserRoute ? SharedBrowserHost.onBox(dataDir) : undefined,
+		secrets: undefined,
 		db,
 		pty,
 		hooks,
@@ -694,8 +717,60 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			browsers.call(terminalId, service, body, signal),
 		);
 	}
+	if (opts.secrets) {
+		const from = opts.secrets;
+		const isShell = (terminalId: string) =>
+			repo.getSessionByTerminal(db, terminalId)?.agentId === "shell";
+		const requests = new SecretRequests({
+			allowed: () => from.allowed(),
+			mac: () =>
+				from.mac.hasSecretMac()
+					? (asker, name, signal) => from.mac.macSecret(asker, name, signal)
+					: null,
+			phone: (name) => from.phones.has(name),
+			// Filed on its task: Needs You, on the board and the phone, until answered.
+			opened: (r) => {
+				repo.enqueueTaskQuestion(
+					db,
+					r.asker.taskId,
+					secretQuestion(r, isShell(r.asker.terminalId)),
+				);
+				sendTaskUpdated(r.asker.taskId);
+			},
+			closed: (r, end) => {
+				const shell = isShell(r.asker.terminalId);
+				const answered = end.how === "sent" || end.how === "declined";
+				// Running while an agent of the task is at work, or is about to be told
+				// to run it again; otherwise Review, as for a dismissed question.
+				const working = repo.getTask(db, r.asker.taskId)?.agentStatus === "running";
+				const settled = (answered && !shell) || working ? "running" : "review";
+				if (repo.removeTaskQuestion(db, r.asker.taskId, r.id, { column: settled, isUnread: false }))
+					sendTaskUpdated(r.asker.taskId);
+				// Its run had given up waiting: tell the agent, which would otherwise
+				// sit on "waiting for approval". A shell's user reruns it themselves.
+				if (!answered || end.delivered || shell) return;
+				const res = peers.sendFrom("user", {
+					to: r.asker.taskId,
+					toTerminalId: r.asker.terminalId,
+					body:
+						end.how === "sent"
+							? `${r.name} was approved. Run the same \`ateam secret ${r.name}\` command again now to get it (it waits 10 minutes).`
+							: `${r.name} was not approved (${end.reason}). Carry on without it, or ask the user.`,
+				});
+				if (!res.ok)
+					console.warn(`[ateam] secret ${r.name}: could not tell the agent: ${res.reason}`);
+			},
+		});
+		services.secrets = requests;
+		hooks.setSecretRelay(async (terminalId, name, signal) => {
+			const session = repo.getSessionByTerminal(db, terminalId);
+			if (!session || !pty.has(terminalId)) throw new Error("This terminal's session has ended.");
+			return requests.ask({ taskId: session.taskId, terminalId }, name, signal);
+		});
+	}
 	hooks.setPeerInbox({
 		verify: (terminalId, token) => verifyPeerToken(peerSecret, terminalId, token),
+		verifySecret: (terminalId, token) => verifySecretToken(peerSecret, terminalId, token),
 		// A listener polling is its agent up: OpenCode's only sign, as it sends no hooks.
 		wait: (terminalId, conversationId, generation, openCode) => {
 			boardConnections.up(terminalId, false);
@@ -759,6 +834,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	});
 	pty.on("exit", (e) => {
 		emitter.emit("ptyExit", e);
+		// What it asked for, and any value it never took, go with it.
+		services.secrets?.ended(e.terminalId);
 		permissions.settle(e.terminalId);
 		// Record the exit in the DB so a session is never left looking "running"
 		// after its process is gone — the gap that previously stranded cards in
@@ -1115,6 +1192,22 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// Ateam's own question when an agent hit its usage limit: an answer
 			// opens the chosen agent rather than messaging the stopped one.
 			if (limits.handles(req.taskId, req.questionId)) return limits.answer(req);
+			// A request for a secret: anyone may decline it here, and only a device
+			// sends it (secrets:answer from Ateam Go, the Mac after Touch ID).
+			const asked = repo.getTask(db, req.taskId)?.question;
+			if (asked?.id === req.questionId && asked.kind === "secret") {
+				const picked = Array.isArray(req.answer) ? req.answer[0] : req.answer;
+				if (picked != null && picked !== SECRET_DECLINE)
+					throw new Error("Send it from Ateam Go or your Mac, or decline it.");
+				if (services.secrets?.pending(asked.id))
+					return services.secrets.answer(asked.id, { decline: true });
+				// Nothing waits on it any more (it ended with its terminal or the engine).
+				if (
+					repo.removeTaskQuestion(db, req.taskId, asked.id, { column: "review", isUnread: false })
+				)
+					sendTaskUpdated(req.taskId);
+				return;
+			}
 			// A permission prompt is answered by resolving the hook that holds it,
 			// not by a message: the agent is mid-turn, waiting on exactly this.
 			if (permissions.holds(req.questionId)) {

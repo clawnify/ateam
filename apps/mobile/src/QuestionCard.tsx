@@ -6,10 +6,11 @@
 // a message from the user. A page drawn with the question shows on the desktop.
 import type { QuestionChoiceDTO, TaskDTO } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AgentIcon } from "./AgentIcon";
 import { LeadMarkdown } from "./LeadMarkdown";
+import { SecretSendContext, useSecretNames } from "./secrets";
 import { C } from "./theme";
 
 export interface QuestionAnswer {
@@ -134,7 +135,25 @@ export function QuestionCard({
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const sendSecret = useContext(SecretSendContext);
+	const held = useSecretNames();
 	if (!q) return null;
+	// A box asking for a secret (kind "secret", v49): this phone sends it only if
+	// it holds the name, after Face ID; anyone can decline it.
+	const secret = q.kind === "secret" ? (q.secret?.name ?? null) : null;
+	const canSend = secret !== null && !!sendSecret && !!held?.includes(secret);
+	const send = async () => {
+		if (!secret || !sendSecret) return;
+		setSending(true);
+		setError(null);
+		try {
+			await sendSecret(task, q.id, secret);
+		} catch (e) {
+			setError(cleanError(e));
+		} finally {
+			setSending(false);
+		}
+	};
 
 	const answer = async (value: string | string[] | null) => {
 		setSending(true);
@@ -164,6 +183,7 @@ export function QuestionCard({
 					</Text>
 				</Pressable>
 				{q.kind === "permission" && <Text style={styles.kind}>permission</Text>}
+				{secret !== null && <Text style={styles.kind}>secret</Text>}
 				<Text style={styles.when}>{ago(q.askedAt)}</Text>
 				{!!task.queuedQuestions?.length && (
 					<Text style={styles.kind}>{task.queuedQuestions.length} more waiting</Text>
@@ -182,7 +202,40 @@ export function QuestionCard({
 			{q.pageId ? (
 				<Text style={styles.note}>It drew a page for this: open it on your Mac to see it.</Text>
 			) : null}
-			{q.select === "many" && q.choices ? (
+			{secret !== null ? (
+				<View style={styles.gap}>
+					{canSend ? null : (
+						<Text style={styles.note}>
+							This phone doesn't keep {secret}. To send it from here, add it under Boxes → Secrets
+							on this phone.
+						</Text>
+					)}
+					<View style={styles.options}>
+						{canSend ? (
+							<Pressable
+								style={[styles.primary, sending && styles.off]}
+								disabled={sending}
+								onPress={() => void send()}
+								accessibilityRole="button"
+								accessibilityHint={`Reads ${secret} with Face ID and sends it to this task's box`}
+							>
+								<Text style={styles.primaryText}>Send with Face ID</Text>
+							</Pressable>
+						) : null}
+						{q.options.map((o) => (
+							<Pressable
+								key={o}
+								style={[styles.secondary, sending && styles.off]}
+								disabled={sending}
+								onPress={() => void answer(o)}
+								accessibilityRole="button"
+							>
+								<Text style={styles.secondaryText}>{o}</Text>
+							</Pressable>
+						))}
+					</View>
+				</View>
+			) : q.select === "many" && q.choices ? (
 				// Keyed by question: the next question of a call must not keep these ticks.
 				<Checklist
 					key={q.id}

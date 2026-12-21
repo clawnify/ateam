@@ -77,6 +77,14 @@ export const CH = {
 	linksList: "links:list",
 	macBrowserSelect: "browser:selectMac",
 	macBrowserCall: "browser:macSessionCall",
+	// A box asks the Mac that holds it for one secret (v49): the Mac's own
+	// command reads it after Touch ID, and the value comes back to the asker.
+	macSecretRead: "secrets:macRead",
+	// A paired phone tells a box which secret names it holds (names only, v49),
+	// and answers a request filed on a task (TaskQuestionDTO kind "secret") with
+	// the value after Face ID, or declines it.
+	secretsHold: "secrets:hold",
+	secretsAnswer: "secrets:answer",
 	sharedBrowserSelect: "browser:selectHost",
 	sharedBrowserGrant: "browser:grant",
 	sharedBrowserCall: "browser:call",
@@ -87,6 +95,9 @@ export const CH = {
 	// on the connection it opened and the box calls back down it (duplex.ts).
 	linksOffer: "links:offer",
 	linksWithdraw: "links:withdraw",
+	// v49: the linked Mac now reads secrets for boxes, or no longer does (its
+	// Settings → Boxes command was set or cleared).
+	linksSecrets: "links:secrets",
 	fsListDir: "fs:listDir",
 	utilPickFiles: "util:pickFiles",
 	utilAttachImages: "util:attachImages",
