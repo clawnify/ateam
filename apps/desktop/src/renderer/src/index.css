@@ -1111,40 +1111,160 @@ input {
 	color: var(--text-dim);
 	white-space: nowrap;
 }
-.browser-grant {
+/* A box task's browser: Own | its preferred browser as tabs, over the terminal's
+   top right with the box's Chrome as a miniature under them, or atop the Browser
+   panel. The miniature and the panel are one iframe, only restyled. */
+.browser-float {
+	position: absolute;
+	top: 8px;
+	/* clear of the terminal's scrollbar */
+	right: 18px;
+	z-index: 3;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 6px;
+	max-width: min(320px, calc(100% - 36px));
+	/* only the tabs and the miniature take clicks, not the gap between them */
+	pointer-events: none;
+}
+/* A page or second session takes the right half (.page-pane): stay over the terminal. */
+.browser-float.beside-companion {
+	right: calc(50% + 18px);
+	max-width: min(320px, calc(50% - 36px));
+}
+.browser-float > * {
+	pointer-events: auto;
+}
+.browser-wrap {
+	flex-direction: column;
+}
+.browser-wrap > .browser-choice {
+	flex-direction: row;
+	align-items: center;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+}
+.browser-choice {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 6px;
+	min-width: 0;
+}
+.browser-tabs {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px;
+	border: 1px solid var(--border-hover);
+	border-radius: 999px;
+	background: var(--bg-elev);
+	box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
+	font-size: 11px;
+}
+.browser-tabs-track {
+	display: flex;
+	gap: 2px;
+}
+.browser-tab {
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
-	height: 24px;
-	padding: 0 2px 0 8px;
-	font-size: 11px;
-}
-.browser-grant button {
 	height: 20px;
-	padding: 0 5px;
+	padding: 0 9px;
+	border: 0;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	cursor: pointer;
+}
+.browser-tab:hover:not(:disabled) {
+	color: var(--text);
+}
+.browser-tab[aria-selected="true"] {
+	background: var(--text);
+	color: var(--bg);
+	cursor: default;
+}
+.browser-tab:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.browser-tab-time {
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
+.browser-tab-warn {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--amber);
+}
+.browser-tab-stop {
+	height: 20px;
+	margin-left: 2px;
+	padding: 0 8px;
 	border: 0;
 	border-left: 1px solid var(--border);
 	border-radius: 0 999px 999px 0;
 	background: transparent;
 	color: var(--text);
 	font: inherit;
+	cursor: pointer;
 }
-.browser-grant button:hover {
+.browser-tab-stop:hover {
 	background: var(--bg-elev-2);
 }
-.browser-session-choice {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: 6px;
-	padding: 6px 10px;
-	border-bottom: 1px solid var(--border);
-	font-size: 12px;
+.browser-status {
+	max-width: 320px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg-elev);
+	font-size: 11px;
+	line-height: 1.4;
 	color: var(--text-dim);
+	text-align: right;
 }
-.browser-session-choice button {
-	font-size: inherit;
-	padding: 2px 6px;
+.browser-wrap .browser-status {
+	padding: 0;
+	border: 0;
+	background: none;
+	text-align: left;
+}
+.browser-status.problem {
+	color: var(--amber);
+}
+.browser-frame {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+}
+.browser-mini {
+	position: relative;
+	display: flex;
+	width: 240px;
+	aspect-ratio: 16 / 9;
+	border: 1px solid var(--border-hover);
+	border-radius: 6px;
+	overflow: hidden;
+	background: var(--bg-elev);
+	box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
+}
+/* A preview, not a remote control: a click opens the Browser panel. */
+.browser-mini .editor-frame {
+	pointer-events: none;
+}
+.browser-mini-open {
+	position: absolute;
+	inset: 0;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+}
+.browser-mini-open:focus-visible {
+	outline: 1px solid var(--border-focus);
+	outline-offset: -1px;
 }
 .pill.green {
 	--pill: var(--green);
@@ -1506,6 +1626,7 @@ input {
 
 /* panel body: terminal, or the changes view (files left · diff right) */
 .panel-body {
+	position: relative;
 	flex: 1;
 	min-height: 0;
 	display: flex;
