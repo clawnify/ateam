@@ -823,6 +823,9 @@ export class BoxLinks implements PeerRelay {
 				throw new Error("Sharing this Mac browser is turned off.");
 			const rpc = this.browserMacs.get(url.slice(4));
 			if (!rpc) throw new Error("The Mac browser is offline. Open Ateam on the Mac.");
+			// A Mac asleep keeps its connection open, so the call would wait out BROWSER_TIMEOUT.
+			if ([...this.attached.values()].some((l) => l.quiet === rpc))
+				throw new Error("The Mac stopped answering: it may be asleep or offline.");
 			signal?.throwIfAborted();
 			const cancel = () => {
 				let message;

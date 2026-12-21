@@ -204,6 +204,7 @@ function Tile({
 					taskId={task.id}
 					terminalId={shownSession.terminalId}
 					route={shownSession.browserRoute}
+					host={task.browserHost}
 				/>
 			)}
 			<Pressable

@@ -29,6 +29,18 @@ function toolError(id: unknown, text: string): BrowserReply {
 	};
 }
 
+/** Settles with `work`, or rejects once the agent stops waiting. A host that never
+ *  answers (a Mac asleep with its connection open) would otherwise hold the session
+ *  busy for BROWSER_TIMEOUT, refusing Retry and Use own browser all that time. */
+function whileWaited<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+	if (signal.aborted) return Promise.reject(signal.reason);
+	return new Promise<T>((resolve, reject) => {
+		const stop = () => reject(signal.reason);
+		signal.addEventListener("abort", stop, { once: true });
+		work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+	});
+}
+
 function isOwn(session: AgentSession) {
 	return (
 		session.browserRoute === "own" ||
@@ -63,7 +75,8 @@ async function offlineDiscovery(msg: JsonRpcMessage, host: string): Promise<Brow
 }
 
 /** The task keeps its preferred host. Only this live terminal can be switched.
- * Changing profiles is exclusive with dispatch so an outstanding action cannot land across a switch. */
+ * Changing profiles is exclusive with dispatch so an action the agent still waits on cannot
+ * land across a switch. One it gave up on no longer counts: its result reaches nobody. */
 export class SessionBrowsers {
 	private readonly busy = new Map<string, number>();
 	private readonly switching = new Set<string>();
@@ -214,7 +227,10 @@ export class SessionBrowsers {
 			if (own && action && msg.params) {
 				msg.params.arguments = { ...msg.params.arguments, sessionToken: session.id };
 			}
-			const reply = await send(own && action ? JSON.stringify(msg) : body, signal);
+			const reply = await whileWaited(
+				send(own && action ? JSON.stringify(msg) : body, signal),
+				signal,
+			);
 			if (service === "taskwindow" && (reply.status === 401 || reply.status === 403))
 				throw new Error("Check TaskWindow pairing on the browser host.");
 			if (service === "taskwindow" && (reply.status === 409 || reply.status >= 500))
