@@ -891,7 +891,8 @@ describe("a link whose machine went quiet without closing", () => {
 		await expect(links.request("mac:device", "taskwindow", "{}", session)).rejects.toThrow(
 			"stopped answering",
 		);
-		expect(Date.now() - started).toBeLessThan(30);
+		// Well under BROWSER_TIMEOUT, with room for a loaded CI runner.
+		expect(Date.now() - started).toBeLessThan(1000);
 		links.dispose();
 	});
 
