@@ -63,6 +63,14 @@ export function macLinkId(installationId: string | null | undefined): string | u
 	return createHash("sha256").update(`ateam mac link ${installationId}`).digest("hex").slice(0, 32);
 }
 
+/** A message for a task on a linked machine (deliver). */
+interface LinkMessage {
+	to: string;
+	body: string;
+	hop: number;
+	from: Omit<RemoteSenderDTO, "box">;
+}
+
 /** An attached link's key: the Mac's id when it sent one, else the name it gave. */
 const attachKey = (name: string, id?: string) => (id ? `id:${id}` : name);
 
@@ -355,7 +363,8 @@ export class BoxLinks implements PeerRelay {
 		// A Mac by its id, so it stays the main under a new hostname; a pair made
 		// before Macs sent one, by its name.
 		if (pair.mainId) return this.attached.get(attachKey(pair.main, pair.mainId));
-		return [...this.attached.values()].find((l) => l.stored.name === pair.main);
+		const named = [...this.attached.values()].filter((l) => l.stored.name === pair.main);
+		return named.find((l) => l.rpc) ?? named[0];
 	}
 
 	private mainReady(pair: LeadPair): boolean {
@@ -741,6 +750,8 @@ export class BoxLinks implements PeerRelay {
 			}
 			if (
 				l.stored.leadPair?.id === pair?.id &&
+				l.stored.leadPair?.main === pair?.main &&
+				l.stored.leadPair?.mainId === pair?.mainId &&
 				l.stored.leadPair?.shareHistory === pair?.shareHistory &&
 				l.stored.leadPair?.allowControl === pair?.allowControl
 			)
@@ -1108,6 +1119,11 @@ export class BoxLinks implements PeerRelay {
 				this.drop(key);
 				return;
 			}
+			// Its Mac is back, held by its id (attach): nothing waits on this one now.
+			if (!id && [...this.attached].some(([k, x]) => k !== key && x.stored.name === name)) {
+				this.drop(key);
+				return;
+			}
 			if (held.timer) clearInterval(held.timer);
 			held.timer = null;
 			held.rpc = null;
@@ -1229,16 +1245,13 @@ export class BoxLinks implements PeerRelay {
 		};
 	}
 
-	async deliver(
-		box: string,
-		msg: {
-			to: string;
-			body: string;
-			hop: number;
-			from: Omit<RemoteSenderDTO, "box">;
-		},
-	): Promise<SendResult> {
-		const l = this.all().find((x) => x.stored.name === box);
+	async deliver(box: string, msg: LinkMessage): Promise<SendResult> {
+		// Two Macs can go by one name (each held by its id): the one connected now.
+		const named = this.all().filter((x) => x.stored.name === box);
+		return this.deliverTo(named.find((x) => x.rpc) ?? named[0], box, msg);
+	}
+
+	private async deliverTo(l: Live | undefined, box: string, msg: LinkMessage): Promise<SendResult> {
 		if (!l?.rpc)
 			return { ok: false, reason: `the box ${box} can't be reached right now; try again later` };
 		try {
@@ -1265,9 +1278,9 @@ export class BoxLinks implements PeerRelay {
 	 *  a message from this box's Lead, which that box weighs as a colleague's
 	 *  request: a link never speaks with the user's own weight. */
 	asLead(backend: AggregateBackend, to: string, body: string): Promise<SendResult> {
-		const name = this.nameOf(backend);
-		if (!name) return Promise.resolve({ ok: false, reason: "that box isn't linked any more" });
-		return this.deliver(name, {
+		const l = this.all().find((x) => x.backend === backend);
+		if (!l) return Promise.resolve({ ok: false, reason: "that box isn't linked any more" });
+		return this.deliverTo(l, l.stored.name, {
 			to,
 			body,
 			hop: 1,
@@ -1658,6 +1671,8 @@ export function offerExtension(
 			};
 			const want = typeof raw.name === "string" ? raw.name.trim().slice(0, 100) : "";
 			if (!want) throw new Error("Say what this computer is called (name).");
+			// The prefix keys a Mac by its id (attachKey): a name can't take one's place.
+			if (want.startsWith("id:")) throw new Error(`"${want}" can't name a computer here.`);
 			const wantId =
 				typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : undefined;
 			if (links.status().some((l) => l.name === want))

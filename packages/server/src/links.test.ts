@@ -1649,6 +1649,47 @@ describe("a Mac known by its id, whatever its hostname", () => {
 		}
 	});
 
+	it("sends to the Mac a task is on, and by name to the one connected", async () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		const sent: string[] = [];
+		const recording = (who: string) =>
+			({
+				call: (method: string) => {
+					if (method === CH.peersSendFromBox) sent.push(who);
+					return Promise.resolve(method === CH.peersSendFromBox ? { ok: true, reason: "ok" } : {});
+				},
+				on: () => () => {},
+			}) as unknown as RpcClient;
+		try {
+			const a = links.attach("Studio-Mac", recording("a"), OFFER_AWAY, false, false, "mac-a");
+			links.attach("Studio-Mac", recording("b"), OFFER_AWAY, false, false, "mac-b");
+			const [onA, onB] = links.backends;
+			if (!onA || !onB) throw new Error("both Macs are linked");
+			await links.asLead(onB, "t-1", "from the Lead");
+			await links.asLead(onA, "t-2", "from the Lead");
+			expect(sent).toEqual(["b", "a"]);
+			a();
+			expect((await links.deliver("Studio-Mac", message(1))).ok).toBe(true);
+			expect(sent).toEqual(["b", "a", "b"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
+	it("drops a Mac's link from before its id once that connection ends", () => {
+		const links = new BoxLinks({ dataDir: dir() });
+		try {
+			// Still open (a Mac asleep keeps it), so the Mac's return by id leaves it be.
+			const before = links.attach("Studio-Mac", answering(), OFFER_AWAY);
+			links.attach("Studio-Mac", answering(), OFFER_AWAY, false, false, "mac-1");
+			expect(names(links)).toEqual(["Studio-Mac", "Studio-Mac"]);
+			before();
+			expect(names(links)).toEqual(["Studio-Mac"]);
+		} finally {
+			links.dispose();
+		}
+	});
+
 	it("finds the main by name in a pair made before Macs sent an id, until the Mac heals it", () => {
 		const dataDir = dir();
 		const links = new BoxLinks({ dataDir });
@@ -1681,6 +1722,13 @@ describe("a Mac known by its id, whatever its hostname", () => {
 		const second = macHolding(fakeBox([]), boxLinks, fakeBox([]));
 		await second.rpc.call(CH.linksOffer, [{ name: "Studio-Mac", id: "mac-1" }]);
 		expect(names(boxLinks)).toEqual(["Studio-Mac"]);
+		// A name can't stand in for its id.
+		const third = macHolding(fakeBox([]), boxLinks, fakeBox([]));
+		await expect(third.rpc.call(CH.linksOffer, [{ name: "id:mac-1" }])).rejects.toThrow(
+			"can't name",
+		);
+		expect(names(boxLinks)).toEqual(["Studio-Mac"]);
+		third.close();
 		second.close();
 		boxLinks.dispose();
 	});
