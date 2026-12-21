@@ -716,6 +716,8 @@ describe("LoopRunner", () => {
 			expect(sent).toContain(`${worktree}/.ateam/loop-state.md`);
 			expect(sent).toContain("never one outside this worktree");
 			expect(sent).toContain("update deps"); // the user's prompt still leads the task
+			// The agent is told which loop it is running, by the loop's own name.
+			expect(sent).toContain('one run of the recurring loop "Nightly deps"');
 			// Writes are not tied to completion; the text says so in as many words.
 			expect(sent).toContain("not only when you finish");
 
