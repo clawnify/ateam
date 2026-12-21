@@ -137,7 +137,7 @@ export class SecretRequests {
 			const phone = this.sources.phone(name).holds;
 			if (!mac && !phone)
 				throw new Error(
-					`no device of yours holds ${name}. Save it in Ateam Go (Settings → Secrets on this phone), or link a Mac that reads secrets (Ateam on the Mac: Settings → Boxes → Secrets for boxes).`,
+					`no device of yours holds ${name}. Save it in Ateam Go (Boxes → Secrets on this phone), or link a Mac that reads secrets (Ateam on the Mac: Settings → Boxes → Secrets for boxes).`,
 				);
 			if (this.byId.size >= MAX_SECRET_REQUESTS)
 				throw new Error("Too many secret requests are waiting on this box. Try again later.");
