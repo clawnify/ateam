@@ -146,8 +146,16 @@ async function landedPaths(
 	// it merges cleanly but wrongly when base moved code around the branch's
 	// lines, so the merge applies them a second time. Either way it counts as
 	// landed when base, at some commit since the fork, held exactly HEAD's
-	// version of the file.
-	const recheck = committed.filter((path) => !landed.has(path));
+	// version of the file. Only paths base now differs on can qualify: where
+	// base is back at the fork's content (a landed change that was reverted) the
+	// branch's work is not on base, and where base never touched the path there
+	// is nothing to look up.
+	const unlanded = committed.filter((path) => !landed.has(path));
+	const changedOnBase =
+		unlanded.length === 0
+			? new Set<string>()
+			: new Set(nameOnly(await safeRaw(git, ["diff", "--name-only", "--merge-base", head, base])));
+	const recheck = unlanded.filter((path) => changedOnBase.has(path));
 	if (recheck.length > 0) {
 		const headBlobs = new Map<string, string>();
 		for (const line of (await safeRaw(git, ["ls-tree", head, "--", ...recheck])).split("\n")) {

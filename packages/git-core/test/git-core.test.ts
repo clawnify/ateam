@@ -956,7 +956,23 @@ describe("diff after a squash merge", () => {
 			"one\ntwo\nX\nthree\nfour\nfive\nsix\nseven\nY\n",
 		);
 		const after = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
-		expect(after.files).toMatchObject([{ path: file }]);
+		expect(after.files).toMatchObject([{ path: file, additions: 1, deletions: 0 }]);
+	});
+
+	it("keeps counting a file base once held and then reverted to the fork's content", async () => {
+		// base lands the branch's change, then reverts it. The branch's work is
+		// not on base, so the file stays: base held its blob once, but not now.
+		const file = "reverted.txt";
+		await advanceOrigin(repo, { file, content: "A\n" });
+		await simpleGit(repo.work).pull("origin", "main");
+		const task = await createTask({ repoPath: repo.work, name: "reverted" });
+		await commitFile(task.worktreePath, file, "B\n", "b");
+		await advanceOrigin(repo, { file, content: "B\n" });
+		await advanceOrigin(repo, { file, content: "A\n" });
+		await simpleGit(task.worktreePath).fetch("origin", "main");
+
+		const d = await diff({ worktreePath: task.worktreePath, baseBranch: "main" });
+		expect(d.files).toMatchObject([{ path: file, additions: 1, deletions: 1 }]);
 	});
 
 	it("leaves an unmerged branch's counts alone, conflicts included", async () => {
