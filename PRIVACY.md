@@ -28,7 +28,7 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
   lists them; it goes when you remove that machine from the list,
 - your last-selected project, the machine whose Lead chat you use, and the
   machine new tasks start on when a project is on more than one,
-- your preview-port preference, and
+- your preview-port preference,
 - your API key for each provider you have the app wake a machine through, which
   is kept in the iOS Keychain,
 - for each machine kept private to its paired devices, this phone's key to
@@ -40,10 +40,10 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
   to log in to that machine, and are deleted when you remove it from the list.
   A key the app creates never leaves the phone; only its public half goes to
   the machine,
-- secrets you save under Boxes, then Secrets on this phone: each a name and a
-  value, kept in the iOS Keychain on this device only (not backed up or
-  synced) and readable only with the Face ID set up when you saved it.
-  Removing a secret deletes it, and
+- secrets you save under Boxes, then Secrets on this phone: each one's name,
+  kept with the app's other settings, and its value, kept in the iOS Keychain
+  on this device only (not backed up or synced) and readable only with the
+  Face ID set up when you saved it. Removing a secret deletes both, and
 - reminders for tasks you parked until a date: the task's name, what it waits on and when it comes
   due, handed to iOS as local notifications that the phone itself delivers. No
   push service is involved, and the app asks for notification permission the
