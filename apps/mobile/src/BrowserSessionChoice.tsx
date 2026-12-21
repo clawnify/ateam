@@ -3,25 +3,34 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { C } from "./theme";
 
-const status = {
-	unavailable: "The shared browser is unavailable.",
-	setup: "Check sharing and TaskWindow pairing on the shared browser.",
+/** The task's preferred browser by name: Chrome on the Mac, or one a box shares. */
+const statusFor = (mac: boolean) => ({
+	unavailable: mac
+		? "Mac Chrome is unavailable. The Mac may be locked or asleep."
+		: "The shared browser is unavailable.",
+	setup: mac
+		? "Check Mac Chrome sharing and TaskWindow pairing on the Mac."
+		: "Check sharing and TaskWindow pairing on the shared browser.",
 	own: "Using this box’s Chrome.",
 	"own-unavailable": "This box’s Chrome is unavailable. Check Chrome and TaskWindow on the box.",
-	preferred: "The shared browser is ready.",
-};
+	preferred: mac ? "Mac Chrome is ready." : "The shared browser is ready.",
+});
 
 export function BrowserSessionChoice({
 	api,
 	taskId,
 	terminalId,
 	route,
+	host,
 }: {
 	api: AteamApi;
 	taskId: string;
 	terminalId: string;
 	route: NonNullable<SessionDTO["browserRoute"]>;
+	/** The task's browserHost: `mac:<device>` for Chrome on the Mac. */
+	host: string | null | undefined;
 }) {
+	const mac = host?.startsWith("mac:") ?? false;
 	const [checking, setChecking] = useState(false);
 	const [error, setError] = useState("");
 	async function select(target: "own" | "preferred") {
@@ -38,7 +47,7 @@ export function BrowserSessionChoice({
 	return (
 		<View style={styles.bar}>
 			<Text accessibilityLiveRegion="polite" style={styles.status}>
-				{checking ? "Checking browser…" : status[route]}
+				{checking ? "Checking browser…" : statusFor(mac)[route]}
 			</Text>
 			{error ? (
 				<Text accessibilityRole="alert" style={styles.status}>
@@ -63,7 +72,7 @@ export function BrowserSessionChoice({
 						style={styles.button}
 						onPress={() => void select("preferred")}
 					>
-						<Text style={styles.label}>Retry shared browser</Text>
+						<Text style={styles.label}>{mac ? "Retry Mac Chrome" : "Retry shared browser"}</Text>
 					</Pressable>
 				)}
 			</View>
