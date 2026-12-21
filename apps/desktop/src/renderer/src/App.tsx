@@ -4989,8 +4989,10 @@ export function TaskPanel({
 	const browserLead = task.browserHost?.startsWith("mac:")
 		? "Mac"
 		: (task.browserHost?.replace(/^wss?:\/\//, "").replace(/:\d+$/, "") ?? "");
-	// The miniature asks for the view quietly and keeps asking, as the phone does.
-	// Only the globe offers to install a browser.
+	// The miniature asks for the view quietly and keeps asking while the box's
+	// browser may still be starting, as the phone does; a box that says it has no
+	// browser, or an engine too old to show one, is not asked again. Only the globe
+	// offers to install a browser.
 	useEffect(() => {
 		const visit = browserVisit.current;
 		if (!browserMini || browserSrc || browserBusy || !visit || visit.taskId !== task.id) return;
@@ -5002,8 +5004,10 @@ export function TaskPanel({
 				(view) => {
 					if (live && !visit.signal.aborted) setBrowserSrc(view.url);
 				},
-				() => {
+				(e) => {
 					if (!live || visit.signal.aborted) return;
+					if (String(e).includes(BROWSER_NOT_INSTALLED_ERROR) || /Unknown method/.test(String(e)))
+						return;
 					timer = setTimeout(ask, MINI_RETRY_MS[Math.min(misses++, MINI_RETRY_MS.length - 1)]);
 				},
 			);
@@ -5569,7 +5573,11 @@ export function TaskPanel({
 					// One iframe whichever way it shows (the panel, or the miniature over
 					// the terminal), so switching only restyles it and noVNC never reconnects.
 					<div
-						className={browserOpen ? "editor-wrap browser-wrap" : "browser-float"}
+						className={
+							browserOpen
+								? "editor-wrap browser-wrap"
+								: `browser-float${companionShown ? " beside-companion" : ""}`
+						}
 						style={{ display: browserOpen || browserFloats ? "flex" : "none" }}
 					>
 						{browserChoice && terminalId ? (

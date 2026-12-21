@@ -1127,6 +1127,11 @@ input {
 	/* only the tabs and the miniature take clicks, not the gap between them */
 	pointer-events: none;
 }
+/* A page or second session takes the right half (.page-pane): stay over the terminal. */
+.browser-float.beside-companion {
+	right: calc(50% + 18px);
+	max-width: min(320px, calc(50% - 36px));
+}
 .browser-float > * {
 	pointer-events: auto;
 }

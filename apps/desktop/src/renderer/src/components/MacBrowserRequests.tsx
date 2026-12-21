@@ -136,17 +136,25 @@ export function BrowserTabs({
 	// Known only once Own was tried: nothing tells a client whether a box has Chrome.
 	const [noOwnBrowser, setNoOwnBrowser] = useState(false);
 	const own = route === "own" || route === "own-unavailable";
+	// A failed switch's reason holds until the session's browser changes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
+	useEffect(() => setError(""), [route]);
 	const select = async (target: BrowserTarget) => {
 		setChecking(target);
 		setError("");
 		try {
 			await onSelect(target);
 		} catch (e) {
-			const message = String(e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+			// As App's run(): Electron wraps a main-process error in "Error invoking
+			// remote method '<channel>': Error: …", which means nothing to the user.
+			const message = (e instanceof Error ? e.message : String(e)).replace(
+				/^Error invoking remote method '[^']+': (Error: )?/,
+				"",
+			);
 			if (target === "own" && /install the browser/i.test(message)) {
 				setNoOwnBrowser(true);
 				setError("No browser on this box.");
-			} else setError(message.replace(/^Error: /, ""));
+			} else setError(message);
 		} finally {
 			setChecking(null);
 		}

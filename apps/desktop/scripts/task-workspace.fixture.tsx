@@ -104,7 +104,11 @@ window.ateam = {
 	browser: {
 		selectSession: async (task: string, terminal: string, target: string) => {
 			if (task !== "task" || terminal !== "a") throw new Error("Wrong session");
-			if (target === "preferred" && !macOnline) throw new Error("Browser unavailable");
+			// As Electron delivers a main-process error to the renderer.
+			if (target === "preferred" && !macOnline)
+				throw new Error(
+					"Error invoking remote method 'ateam:browser:selectSession': Error: Browser unavailable",
+				);
 			browserRoute = target === "preferred" ? "preferred" : "own";
 			for (const fn of exits) fn();
 		},
@@ -262,9 +266,19 @@ Object.assign(window, {
 		browserTab("Mac").click();
 		await pause();
 		check(
-			selected("Own") && status().includes("unavailable"),
-			"a failed retry keeps the box browser and says why",
+			selected("Own") && status() === "Browser unavailable",
+			"a failed retry keeps the box browser and says why, without Electron's wrapper",
 		);
+		browserRoute = "own-unavailable";
+		for (const fn of exits) fn();
+		await pause();
+		check(
+			status().startsWith("This box’s Chrome is unavailable"),
+			"a change of route replaces a failed retry's reason",
+		);
+		browserRoute = "own";
+		for (const fn of exits) fn();
+		await pause();
 		macOnline = true;
 		browserTab("Mac").click();
 		await pause();

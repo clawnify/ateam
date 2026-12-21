@@ -4,7 +4,7 @@
 // answers; tapping the selected one while it is unavailable retries it. The
 // desktop shows the same tabs (MacBrowserRequests.tsx BrowserTabs).
 import type { AteamApi, SessionDTO } from "@ateam/protocol";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, type StyleProp, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import { GlassPill } from "./GlassPill";
 import { C } from "./theme";
@@ -58,6 +58,9 @@ export function BrowserTabs({
 	const own = route === "own" || route === "own-unavailable";
 	const ownDown = route === "own-unavailable";
 	const leadDown = route === "unavailable" || route === "setup";
+	// A failed switch's reason holds until the session's browser changes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
+	useEffect(() => setError(""), [route]);
 	async function select(target: Target) {
 		setChecking(target);
 		setError("");
