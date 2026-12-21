@@ -69,6 +69,8 @@ interface LinkMessage {
 	body: string;
 	hop: number;
 	from: Omit<RemoteSenderDTO, "box">;
+	/** The task's id, as find gave it: `to` may be a terminal address naming it. */
+	taskId?: string;
 }
 
 /** An attached link's key: the Mac's id when it sent one, else the name it gave. */
@@ -1250,10 +1252,10 @@ export class BoxLinks implements PeerRelay {
 
 	async deliver(box: string, msg: LinkMessage): Promise<SendResult> {
 		// Two Macs can go by one name (each held by its id): the one the task was
-		// found on (find), else the one connected now.
+		// found on (find), reachable or not, else the one connected now.
 		const named = this.all().filter((x) => x.stored.name === box);
-		const at = this.where.get(peerAddress(msg.to).task);
-		const l = at?.rpc && named.includes(at) ? at : (named.find((x) => x.rpc) ?? named[0]);
+		const at = this.where.get(msg.taskId ?? peerAddress(msg.to).task);
+		const l = at && named.includes(at) ? at : (named.find((x) => x.rpc) ?? named[0]);
 		return this.deliverTo(l, box, msg);
 	}
 

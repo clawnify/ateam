@@ -1690,11 +1690,25 @@ describe("a Mac known by its id, whatever its hostname", () => {
 			}) as unknown as RpcClient;
 		try {
 			links.attach("Studio-Mac", holding("a", []), OFFER_AWAY, false, false, "mac-a");
-			links.attach("Studio-Mac", holding("b", [MAC_TASK]), OFFER_AWAY, false, false, "mac-b");
+			const b = links.attach(
+				"Studio-Mac",
+				holding("b", [MAC_TASK]),
+				OFFER_AWAY,
+				false,
+				false,
+				"mac-b",
+			);
 			const found = await links.find(MAC_TASK.taskId);
 			expect(found).toEqual({ box: "Studio-Mac", taskId: MAC_TASK.taskId });
 			expect((await links.deliver("Studio-Mac", message(1))).ok).toBe(true);
-			expect(sent).toEqual(["b"]);
+			// To a terminal by the task's name, with the id find gave.
+			const tab = { ...message(2), to: `tab:${MAC_TASK.branch}:term-1`, taskId: MAC_TASK.taskId };
+			expect((await links.deliver("Studio-Mac", tab)).ok).toBe(true);
+			expect(sent).toEqual(["b", "b"]);
+			// Its Mac gone: said so, not handed to the other one.
+			b();
+			expect((await links.deliver("Studio-Mac", message(3))).reason).toContain("can't be reached");
+			expect(sent).toEqual(["b", "b"]);
 		} finally {
 			links.dispose();
 		}

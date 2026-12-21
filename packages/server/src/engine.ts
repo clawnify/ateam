@@ -164,6 +164,8 @@ export interface PeerRelay {
 			body: string;
 			hop: number;
 			from: Omit<RemoteSenderDTO, "box">;
+			/** The task's id, as find gave it: `to` may be a terminal address naming it. */
+			taskId?: string;
 		},
 	): Promise<SendResult>;
 }
@@ -529,6 +531,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			if (!out.ok) return out;
 			return relay.deliver(found.box, {
 				to: address.terminalId ? req.to.trim() : found.taskId,
+				taskId: found.taskId,
 				body: out.body,
 				hop: out.hop,
 				from: out.from,
