@@ -191,60 +191,86 @@ Object.assign(window, {
 			[...document.querySelectorAll<HTMLButtonElement>("button")].find(
 				(b) => b.textContent?.trim() === text,
 			)!;
-		const row = () => document.querySelector<HTMLElement>(".panel .actions")!;
-		const height = row().offsetHeight;
+		const stop = () =>
+			document.querySelector('[aria-label="Stop Mac Chrome access for this session"]');
+		const browserTab = (name: string) =>
+			[...document.querySelectorAll<HTMLButtonElement>('.browser-tabs [role="tab"]')].find(
+				(b) => b.firstChild?.textContent === name,
+			)!;
+		const selected = (name: string) => browserTab(name)?.getAttribute("aria-selected") === "true";
+		const status = () => document.querySelector(".browser-status")?.textContent ?? "";
 		byText("Allow for this task session").click();
 		await pause();
 		check(
-			!document.querySelector(".panel-question") && document.querySelector(".browser-grant"),
-			"approval collapses into the session toolbar",
+			!document.querySelector(".panel-question") && stop() && selected("Mac"),
+			"approval collapses into the browser tabs, Mac selected with Stop",
 		);
 		for (const mode of ["side", "full"] as const) {
 			changeMode(mode);
 			await pause();
-			const pill = document.querySelector<HTMLElement>(".browser-grant")!;
-			const editor = pill.nextElementSibling!.getBoundingClientRect();
+			const body = document.querySelector(".panel-body")!.getBoundingClientRect();
+			const tabs = document.querySelector(".browser-tabs")!.getBoundingClientRect();
 			check(
-				row().offsetHeight === height &&
-					pill.getBoundingClientRect().right <= editor.left &&
-					row().scrollWidth <= row().clientWidth + 1,
-				`grant and editor fit in the ${mode} toolbar`,
+				tabs.width > 0 &&
+					tabs.left >= body.left &&
+					tabs.right <= body.right &&
+					tabs.top >= body.top,
+				`the browser tabs fit over the ${mode} terminal`,
 			);
 		}
 		clickButton("Stop Mac Chrome access for this session");
 		await pause();
-		check(!document.querySelector(".browser-grant"), "Stop removes the grant pill");
+		check(!stop() && !document.querySelector(".browser-tabs"), "Stop ends the grant and its tabs");
 		grantTerminal = "a";
 		grantState = "pending";
 		for (const fn of macListeners) fn();
 		await pause();
 		byText("Allow for this task session").click();
 		await pause();
-		check(terminal("a") && document.querySelector(".browser-grant"), "approving a sibling selects its session and exposes Stop");
+		check(terminal("a") && stop(), "approving a sibling selects its session and exposes Stop");
 		clickButton("Stop Mac Chrome access for this session");
 		await pause();
 		browserRoute = "unavailable";
 		for (const fn of exits) fn();
 		await pause();
-		byText("Use own browser").click();
-		await pause();
 		check(
-			document.querySelector(".browser-session-choice")?.textContent?.includes("Using this box"),
-			"explicit choice selects the box browser",
+			selected("Mac") &&
+				browserTab("Mac").querySelector(".browser-tab-warn") &&
+				status().includes("unavailable"),
+			"an unavailable Mac Chrome marks its tab and says so",
 		);
-		byText("Retry Mac Chrome").click();
+		browserTab("Own").click();
+		await pause();
+		check(selected("Own") && !status(), "the Own tab selects the box browser");
+		const mini = browser();
+		check(
+			mini?.closest(".browser-mini") && mini.closest(".browser-float"),
+			"the box browser shows as a miniature under the tabs",
+		);
+		clickButton("Open the browser");
 		await pause();
 		check(
-			String(errors.pop()).includes("unavailable") && !!byText("Retry Mac Chrome"),
-			"failed retry keeps the box browser and retry control",
+			browser() === mini && mini?.closest(".browser-wrap") && selected("Own"),
+			"the miniature opens the Browser panel on the same view, tabs on top",
+		);
+		clickButton("Back to terminal");
+		await pause();
+		check(
+			browser() === mini && mini?.closest(".browser-mini"),
+			"closing the panel puts the miniature back",
+		);
+		browserTab("Mac").click();
+		await pause();
+		check(
+			selected("Own") && status().includes("unavailable"),
+			"a failed retry keeps the box browser and says why",
 		);
 		macOnline = true;
-		byText("Retry Mac Chrome").click();
+		browserTab("Mac").click();
 		await pause();
 		check(
-			document.querySelector(".browser-session-choice")?.textContent ===
-				"Preferred browser is ready.",
-			"successful retry returns to the preferred browser on the same terminal",
+			selected("Mac") && !status() && !browser(),
+			"a successful retry returns to Mac Chrome on the same terminal, with no miniature",
 		);
 		browserRoute = undefined;
 		for (const fn of exits) fn();

@@ -1,7 +1,7 @@
 import type { MacPermissionNotice } from "../../shared/host";
 import type { PinEdit } from "../../shared/task-pins";
 import {
-	BrowserSessionChoice,
+	BrowserTabs,
 	MacBrowserRequests,
 	useMacBrowserSessions,
 } from "./components/MacBrowserRequests";
@@ -4380,6 +4380,9 @@ const taskCompanions = new Map<string, TaskCompanion>();
 // Remember the open pane across task switches and remounts. Resolve a fresh
 // browser URL on each visit, since the box connection may have changed.
 const openTaskBrowsers = new Set<string>();
+// Waits between asks for the browser miniature's view; the last repeats. A box
+// that just woke misses for a while; one with no browser keeps it hidden.
+const MINI_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 
 export function TaskPanel({
 	task,
@@ -4970,6 +4973,52 @@ export function TaskPanel({
 		({ session }) => session.terminalId === terminalId && session.agentId !== "shell",
 	);
 
+	// A box task's browser beside its terminal: tabs to pick between the box's own
+	// Chrome and the task's preferred one (Chrome on the Mac, or one a box shares),
+	// and the box's Chrome as a miniature in the terminal's top right once the agent
+	// has used it. Chrome on the Mac has no view to show, so its tab stands alone.
+	const browserChoice =
+		alias !== null &&
+		!!task.browserHost &&
+		!!terminalId &&
+		(!!browserRoute || !!activeGrant || (agentTerminal && task.browserUsedAt != null));
+	const browserMini =
+		alias !== null &&
+		!usesMacBrowser &&
+		(!!ownBrowserTerminal || (agentTerminal && task.browserUsedAt != null));
+	const browserLead = task.browserHost?.startsWith("mac:")
+		? "Mac"
+		: (task.browserHost?.replace(/^wss?:\/\//, "").replace(/:\d+$/, "") ?? "");
+	// The miniature asks for the view quietly and keeps asking, as the phone does.
+	// Only the globe offers to install a browser.
+	useEffect(() => {
+		const visit = browserVisit.current;
+		if (!browserMini || browserSrc || browserBusy || !visit || visit.taskId !== task.id) return;
+		let live = true;
+		let misses = 0;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const ask = () =>
+			window.ateam.browser.view(task.id, ownBrowserTerminal).then(
+				(view) => {
+					if (live && !visit.signal.aborted) setBrowserSrc(view.url);
+				},
+				() => {
+					if (!live || visit.signal.aborted) return;
+					timer = setTimeout(ask, MINI_RETRY_MS[Math.min(misses++, MINI_RETRY_MS.length - 1)]);
+				},
+			);
+		void ask();
+		return () => {
+			live = false;
+			clearTimeout(timer);
+		};
+	}, [browserMini, browserSrc, browserBusy, task.id, ownBrowserTerminal]);
+	const openBrowserPanel = () => {
+		setBrowserOpen(true);
+		setEditorOpen(false);
+		setChangesOpen(false);
+	};
+
 	// Whether a view covers the terminal, and whether the terminal instead docks
 	// beside it (both open at once). Only when the toggle wants it.
 	const mainViewOpen = editorOpen || browserOpen || changesOpen;
@@ -4993,6 +5042,9 @@ export function TaskPanel({
 		return () => ro.disconnect();
 	}, []);
 	const companionFills = companionShown && (!bodyWide || !terminalId);
+	// Over the terminal, and only while the terminal is what the panel shows.
+	const browserFloats =
+		!mainViewOpen && !companionFills && (browserChoice || (browserMini && !!browserSrc));
 	useLayoutEffect(() => {
 		// A narrow pane covers the session. Typing must not reach a hidden agent.
 		const active = document.activeElement;
@@ -5197,25 +5249,6 @@ export function TaskPanel({
 
 				<span className="spacer" />
 
-				{activeGrant && (
-					<span
-						className="pill browser-grant"
-						title={`Chrome on this Mac for ${activeGrant.task} on ${activeGrant.box}`}
-					>
-						Mac Chrome until{" "}
-						{new Date(activeGrant.expiresAt).toLocaleTimeString([], {
-							hour: "2-digit", minute: "2-digit",
-						})}
-						<button
-							type="button"
-							aria-label="Stop Mac Chrome access for this session"
-							onClick={() => run(() => window.ateamHost.macBrowserDecide(activeGrant.id, false))}
-						>
-							Stop
-						</button>
-					</span>
-				)}
-
 				<IconButton
 					icon={VscodeLogo}
 					active={editorOpen}
@@ -5404,16 +5437,6 @@ export function TaskPanel({
 				<DiffStat diff={diff} open={changesOpen} onToggle={toggleChanges} />
 			</div>
 
-			{browserRoute && terminalId && (
-				<BrowserSessionChoice
-					key={terminalId}
-					route={browserRoute}
-					preferred={task.browserHost?.startsWith("mac:") ? "Mac Chrome" : "shared browser"}
-					onSelect={(target) =>
-						run(() => window.ateam.browser.selectSession(task.id, terminalId, target))
-					}
-				/>
-			)}
 			<MacBrowserRequests
 				sessions={macSessions.filter((s) => s.state === "pending")}
 				loadError={browser.error}
@@ -5542,19 +5565,53 @@ export function TaskPanel({
 					</div>
 				)}
 
-				{(browserSrc || browserBusy) && (
-					<div className="editor-wrap" style={{ display: browserOpen ? "flex" : "none", flexDirection: "column" }}>
-						{!ownBrowserTerminal && browserHostName && (
+				{(browserSrc || browserBusy || browserChoice) && (
+					// One iframe whichever way it shows (the panel, or the miniature over
+					// the terminal), so switching only restyles it and noVNC never reconnects.
+					<div
+						className={browserOpen ? "editor-wrap browser-wrap" : "browser-float"}
+						style={{ display: browserOpen || browserFloats ? "flex" : "none" }}
+					>
+						{browserChoice && terminalId ? (
+							<BrowserTabs
+								key={terminalId}
+								route={browserRoute}
+								lead={browserLead}
+								mac={!!task.browserHost?.startsWith("mac:")}
+								grant={activeGrant}
+								onSelect={async (target) => {
+									await window.ateam.browser.selectSession(task.id, terminalId, target);
+								}}
+								onStop={() => {
+									if (activeGrant)
+										void run(() => window.ateamHost.macBrowserDecide(activeGrant.id, false));
+								}}
+							/>
+						) : browserOpen && !ownBrowserTerminal && browserHostName ? (
 							<div className="muted">Shared browser on {browserHostName}</div>
-						)}
+						) : null}
 						{/* The box's Chrome, on its virtual desktop, in noVNC. */}
 						{browserSrc ? (
-							<iframe className="editor-frame" src={browserSrc} title="Browser" />
-						) : (
+							<div
+								className={browserOpen ? "browser-frame" : "browser-mini"}
+								style={browserOpen || browserMini ? undefined : { display: "none" }}
+							>
+								<iframe className="editor-frame" src={browserSrc} title="Browser" />
+								{!browserOpen && (
+									<button
+										type="button"
+										className="browser-mini-open"
+										aria-label="Open the browser"
+										title={`Open the browser on "${browserHostName ?? alias}"`}
+										onClick={openBrowserPanel}
+									/>
+								)}
+							</div>
+						) : browserOpen ? (
 							<div className="muted" style={{ display: "grid", placeItems: "center", flex: 1 }}>
 								{browserBusy}
 							</div>
-						)}
+						) : null}
 					</div>
 				)}
 

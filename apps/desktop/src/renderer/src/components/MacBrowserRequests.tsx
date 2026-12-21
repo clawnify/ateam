@@ -91,44 +91,132 @@ export function MacBrowserRequests({
 	);
 }
 
-export function BrowserSessionChoice({
+type BrowserTarget = "own" | "preferred";
+
+/** What a session's browser problem says, by the tab that fixes it. */
+function browserProblem(route: SessionDTO["browserRoute"], lead: string, mac: boolean) {
+	if (route === "unavailable")
+		return mac
+			? "Mac Chrome is unavailable: the Mac may be locked or asleep. Click Mac to retry."
+			: `The browser on ${lead} is unavailable. Click ${lead} to retry.`;
+	if (route === "setup")
+		return mac
+			? "Check Mac Chrome sharing and TaskWindow pairing on the Mac."
+			: `Check browser sharing and TaskWindow pairing on ${lead}.`;
+	if (route === "own-unavailable")
+		return "This box’s Chrome is unavailable. Check Chrome and TaskWindow on the box, then click Own to retry.";
+	return "";
+}
+
+/**
+ * The browser a box task session drives, as two tabs: Own (the box's Chrome) and
+ * the task's preferred browser (Chrome on the Mac, or the one a box shares). Clicking
+ * the other tab switches once that browser answers; clicking the selected one while
+ * it is unavailable retries it. A live grant on this Mac's Chrome shows its end time
+ * and Stop beside the tabs.
+ */
+export function BrowserTabs({
 	route,
-	preferred,
+	lead,
+	mac,
+	grant,
 	onSelect,
+	onStop,
 }: {
-	route: NonNullable<SessionDTO["browserRoute"]>;
-	preferred: string;
-	onSelect: (target: "own" | "preferred") => Promise<void>;
+	route: SessionDTO["browserRoute"];
+	/** The preferred browser's tab: "Mac", or the box that shares its Chrome. */
+	lead: string;
+	mac: boolean;
+	grant?: Pick<MacBrowserSession, "expiresAt">;
+	onSelect: (target: BrowserTarget) => Promise<void>;
+	onStop: () => void;
 }) {
-	const [checking, setChecking] = useState(false);
-	const select = async (target: "own" | "preferred") => {
-		setChecking(true);
+	const [checking, setChecking] = useState<BrowserTarget | null>(null);
+	const [error, setError] = useState("");
+	// Known only once Own was tried: nothing tells a client whether a box has Chrome.
+	const [noOwnBrowser, setNoOwnBrowser] = useState(false);
+	const own = route === "own" || route === "own-unavailable";
+	const select = async (target: BrowserTarget) => {
+		setChecking(target);
+		setError("");
 		try {
 			await onSelect(target);
+		} catch (e) {
+			const message = String(e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+			if (target === "own" && /install the browser/i.test(message)) {
+				setNoOwnBrowser(true);
+				setError("No browser on this box.");
+			} else setError(message.replace(/^Error: /, ""));
 		} finally {
-			setChecking(false);
+			setChecking(null);
 		}
 	};
-	const status = {
-		unavailable: "Browser unavailable. Wait and retry in a bit.",
-		own: "Using this box’s Chrome",
-		"own-unavailable": "This box’s Chrome is unavailable. Check Chrome and TaskWindow on the box.",
-		setup: "Check browser sharing and TaskWindow pairing on the preferred host.",
-		preferred: "Preferred browser is ready.",
-	};
+	const ownDown = route === "own-unavailable";
+	const leadDown = route === "unavailable" || route === "setup";
+	const problem = browserProblem(route, lead, mac);
+	const status = checking
+		? `Checking ${checking === "own" ? "this box’s Chrome" : mac ? "Mac Chrome" : `the browser on ${lead}`}…`
+		: error || problem;
 	return (
-		<section className="browser-session-choice" aria-label="Browser for this session">
-			<output>{checking ? "Checking browser…" : status[route]}</output>
-			{route !== "preferred" && (
-				<button type="button" disabled={checking} onClick={() => void select("preferred")}>
-					Retry {preferred}
-				</button>
+		<div className="browser-choice">
+			<div className="browser-tabs">
+				<div role="tablist" aria-label="Browser for this session" className="browser-tabs-track">
+					<button
+						type="button"
+						role="tab"
+						className="browser-tab"
+						aria-selected={own}
+						aria-label={ownDown ? "Own, unavailable" : undefined}
+						disabled={!!checking || noOwnBrowser}
+						title={noOwnBrowser ? "No browser on this box" : "This box’s own Chrome"}
+						onClick={() => {
+							if (!own || ownDown) void select("own");
+						}}
+					>
+						Own
+						{ownDown && <span className="browser-tab-warn" aria-hidden="true" />}
+					</button>
+					<button
+						type="button"
+						role="tab"
+						className="browser-tab"
+						aria-selected={!own}
+						aria-label={leadDown ? `${lead}, unavailable` : undefined}
+						disabled={!!checking}
+						title={
+							mac ? "Chrome on the Mac, with its signed-in accounts" : `The Chrome ${lead} shares`
+						}
+						onClick={() => {
+							if (own || leadDown) void select("preferred");
+						}}
+					>
+						{lead}
+						{grant && !own && (
+							<span className="browser-tab-time">
+								{new Date(grant.expiresAt).toLocaleTimeString([], {
+									hour: "2-digit",
+									minute: "2-digit",
+								})}
+							</span>
+						)}
+						{leadDown && <span className="browser-tab-warn" aria-hidden="true" />}
+					</button>
+				</div>
+				{grant && (
+					<button
+						type="button"
+						className="browser-tab-stop"
+						aria-label="Stop Mac Chrome access for this session"
+						title="Stop Mac Chrome access for this session"
+						onClick={onStop}
+					>
+						Stop
+					</button>
+				)}
+			</div>
+			{status && (
+				<output className={`browser-status${error || problem ? " problem" : ""}`}>{status}</output>
 			)}
-			{(route === "unavailable" || route === "setup") && (
-				<button type="button" disabled={checking} onClick={() => void select("own")}>
-					Use own browser
-				</button>
-			)}
-		</section>
+		</div>
 	);
 }
