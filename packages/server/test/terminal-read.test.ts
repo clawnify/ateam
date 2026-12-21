@@ -211,15 +211,23 @@ describe("readTerminal", () => {
 		expect(atMost.reason).toContain("2000 lines is the most one read gives");
 	});
 
-	it("caps an answer at READ_CHARS_MAX, keeping the newest whole lines", async () => {
+	it("caps an answer at READ_CHARS_MAX, keeping the newest characters", async () => {
 		let out = "";
 		for (let i = 0; i < 400; i++) out += `${String(i).padStart(3, "0")} ${"z".repeat(195)}\r\n`;
 		screens.login = await daemonSnapshot(`${out}% `, 220, 40);
 		const res = await read("login", 400);
 		const body = res.reason.slice(res.reason.indexOf("\n\n") + 2);
-		expect(body.length).toBeLessThanOrEqual(READ_CHARS_MAX);
-		expect(body.split("\n")[0]).toMatch(/^\d{3} z+$/);
+		expect(body.length).toBe(READ_CHARS_MAX);
+		expect(body).toStartWith("…");
 		expect(body.endsWith(`399 ${"z".repeat(195)}\n%`)).toBe(true);
 		expect(res.reason).toContain("an answer stops at");
+	});
+
+	it("gives the end of a line longer than the cap, not just the prompt after it", async () => {
+		screens.login = await daemonSnapshot(`${"x".repeat(300_000)}\r\n% `);
+		const res = await read("login");
+		const body = res.reason.slice(res.reason.indexOf("\n\n") + 2);
+		expect(body).toMatch(/^…x+\n%$/);
+		expect(body.length).toBe(READ_CHARS_MAX);
 	});
 });

@@ -19,7 +19,10 @@ export const READ_CHARS_MAX = 20_000;
 
 // Wider than any real terminal: drawn narrower than it was serialized, a
 // cursor-forward that skipped blank cells stops at the edge and the row comes
-// out mangled. Wider is harmless, since a row that wrapped is joined anyway.
+// out mangled. Wider is harmless for a line up to 500 columns, since a row that
+// wrapped is joined anyway. Past that, the same holds at this reader's own edge:
+// a run of blank cells that crosses it comes out shorter, and a wrapped row
+// ending in blank cells (the serializer's forced wrap) can leave stray dashes.
 // shortcut: a fixed width; draw at the PTY's own size (the dispatcher's size
 // arbiter knows it) if a mangled row is ever seen.
 const COLS = 500;
@@ -61,7 +64,7 @@ export async function snapshotText(snapshot: string, maxLines: number): Promise<
 		// the daemon's own history already cut (5000 rows at the tab's width)
 		// shows no sign of it in the snapshot, so it still reads as whole.
 		const cut = buf.getLine(0)?.isWrapped === true;
-		if (cut && lines.length > 0) lines[0] = `…${lines[0]}`;
+		if (cut && lines[0]?.trim()) lines[0] = `…${lines[0]}`;
 		const trimmed = lines.map((l) => l.trimEnd());
 		while (trimmed.length > 0 && trimmed[trimmed.length - 1] === "") trimmed.pop();
 		const full = buf.length >= scrollback + ROWS;
@@ -128,8 +131,10 @@ export async function readTerminal(
 	let body = lines.join("\n");
 	let clipped = false;
 	if (body.length > READ_CHARS_MAX) {
-		body = body.slice(body.length - READ_CHARS_MAX);
-		body = body.slice(body.indexOf("\n") + 1);
+		// The newest characters, the first line marked as cut: going back to a
+		// whole line would drop a line longer than the cap (a minified file) and
+		// leave only the prompt after it.
+		body = `…${body.slice(body.length - READ_CHARS_MAX + 1)}`;
 		clipped = true;
 	}
 	const tab = target.label?.trim() ? `Shell tab "${target.label.trim()}"` : "Shell tab";
