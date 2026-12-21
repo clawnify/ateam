@@ -651,7 +651,10 @@ export function serveRpc(
 		if (method === LEAD_CH.callActive) return ext.handle(method, args, client);
 		if (
 			guard &&
-			(method === CH.linksOffer || method === CH.linksWithdraw || method === CH.macBrowserSelect)
+			(method === CH.linksOffer ||
+				method === CH.linksWithdraw ||
+				method === CH.macBrowserSelect ||
+				method === CH.linksSecrets)
 		) {
 			const paired = guard.store.status(device ?? sshDesktop ?? null);
 			const desktop =

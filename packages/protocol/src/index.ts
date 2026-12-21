@@ -252,6 +252,10 @@ export const PROTOCOL_VERSION = 49;
  *  a shell variable's name, plus `.` and `-`. */
 export const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/;
 
+/** What the Mac answers a box's secret request when you turn it down at Touch ID
+ *  (v49): the box then declines it, even if a phone could also send it. */
+export const MAC_SECRET_DECLINED = "Not approved on your Mac.";
+
 /**
  * The oldest client protocol an engine of this version still serves correctly, sent
  * in system:hello (SystemInfo.minClient). A client older than the engine but at or

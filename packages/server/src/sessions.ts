@@ -28,6 +28,7 @@ import {
 	ensureClaudeHooks,
 	peerToken,
 	removeAteamCodexHooks,
+	secretToken,
 } from "./agent-setup";
 import { ensureAntigravityPlugin, removeWorktreePlugin } from "./agent-setup/antigravity";
 import { desktopMcpConfig, taskwindowMcpConfig } from "./browser";
@@ -109,10 +110,10 @@ export function spawnShellInTask(
 			...process.env,
 			// Who this shell is, for `ateam secret` alone: under their own names, so
 			// an agent started by hand here isn't taken for this tab's (its hooks
-			// read ATEAM_TERMINAL_ID).
+			// read ATEAM_TERMINAL_ID), and with a token no other route takes.
 			...(services.secrets && {
 				ATEAM_SHELL_ID: terminalId,
-				ATEAM_SHELL_TOKEN: peerToken(services.peerSecret, terminalId),
+				ATEAM_SHELL_TOKEN: secretToken(services.peerSecret, terminalId),
 				ATEAM_SHELL_PORT: String(services.hookPort),
 			}),
 		},

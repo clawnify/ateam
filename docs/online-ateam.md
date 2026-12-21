@@ -826,8 +826,8 @@ What a run does:
   **Needs You**. When you send the value, Ateam tells the agent to run the command again,
   and that run gets it. In a Shell tab, run it again yourself.
 - **Fails at once** when no device of yours holds the name, saying where to add it.
-- **Decline** on the card, from any client, declines it. The next run in that terminal is
-  told so for 30 seconds.
+- **Decline** on the card, from any client, declines it, and so does turning it down at
+  Touch ID on the Mac. The next run in that terminal is told so for 30 seconds.
 
 - **From agents and Shell tabs** of a task on the box. A Shell tab opened before the box
   was updated can't ask: open a new one. Capture the value with `$( )` or a pipe.
@@ -836,6 +836,9 @@ What a run does:
 - **Exit codes:** 0 with the value and a newline on stdout, 75 when it waits for your
   approval, 1 when nothing will come (the reason goes to stderr), 2 when it was called
   wrongly.
+- **You trust the box, not just the task.** The prompt names the task that asked, but a
+  program running on the box as your user could ask in any of its tasks' names. Decline
+  a request you didn't expect.
 - **Nothing is kept.** A value sent is held in the box's memory until the asking terminal
   takes it, at most 10 minutes, and goes when that terminal closes. It is never written to
   disk or logged. The Mac logs which secret went to which box and task, never the value.

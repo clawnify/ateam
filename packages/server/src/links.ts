@@ -1592,12 +1592,20 @@ export function offerExtension(
 	let dropSecrets: (() => void) | undefined;
 	let detach: ((withdraw?: boolean) => void) | null = null;
 	return {
-		methods: [CH.linksOffer, CH.linksWithdraw, CH.macBrowserSelect],
+		methods: [CH.linksOffer, CH.linksWithdraw, CH.macBrowserSelect, CH.linksSecrets],
 		handle: async (method, args, desktop) => {
 			if (method === CH.macBrowserSelect) {
 				if (!desktop || !dropBrowser || typeof args[0] !== "boolean")
 					throw new Error("Pair and link this Mac first.");
 				return links.selectMac(desktop, args[0]);
+			}
+			// The linked Mac's secrets command was set or cleared (v49).
+			if (method === CH.linksSecrets) {
+				if (!desktop || !rpc || name === null || typeof args[0] !== "boolean")
+					throw new Error("Pair and link this Mac first.");
+				dropSecrets?.();
+				dropSecrets = args[0] ? links.offerSecretMac(desktop, rpc) : undefined;
+				return;
 			}
 			const current = ++generation;
 			if (method === CH.linksWithdraw) {

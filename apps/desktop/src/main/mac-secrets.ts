@@ -150,6 +150,11 @@ export class MacSecrets {
 
 	constructor(private readonly deps: MacSecretsDeps) {}
 
+	/** Whether a command is set: only then does this Mac offer boxes to read secrets. */
+	reads(): boolean {
+		return !!this.deps.settings()?.command.trim();
+	}
+
 	/** The box's connection ended: its requests end, and their commands with them. */
 	disconnected(box: string) {
 		for (const r of this.inFlight.values()) {

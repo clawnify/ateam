@@ -25,7 +25,7 @@ function box(browserSelected = false, identity?: string, sessions: unknown[] = [
 		rpc: {
 			call: async (method: string, args?: unknown[]) => {
 				calls.push(method);
-				if (method === CH.linksOffer) offers.push(args?.[0]);
+				if (method === CH.linksOffer || method === CH.linksSecrets) offers.push(args?.[0]);
 				if (method === CH.linksOffer) return { browserSelected };
 				return method === CH.ptyListForTask ? sessions : undefined;
 			},
@@ -217,14 +217,21 @@ it("ends the Mac Chrome grants of sessions that ended while their box was away",
 	expect(told).toEqual(["disconnected a", "sessionEnded a gone"]);
 });
 
-it("offers to read secrets only with a reader, and ends a box's requests when its connection drops", async () => {
+it("offers to read secrets only with a command set, says when that changes, and ends a box's requests when its connection drops", async () => {
 	const told: string[] = [];
+	let reads = false;
 	const secrets = {
+		reads: () => reads,
 		disconnected: (alias: string) => told.push(`disconnected ${alias}`),
 	} as unknown as MacSecrets;
-	const { a, mac, held, change } = fixture(undefined, false, secrets);
+	const { a, b, mac, held, change } = fixture(undefined, false, secrets);
 	await mac.refresh();
-	expect(a.offers.at(-1)).toMatchObject({ name: "Mac", secrets: true });
+	expect(a.offers.at(-1)).toMatchObject({ name: "Mac", secrets: false });
+	// The command is set in Settings → Boxes: every linked box hears it.
+	reads = true;
+	await mac.secretsChanged();
+	expect(a.offers.at(-1)).toBe(true);
+	expect(b.offers.at(-1)).toBe(true);
 	held.delete("a");
 	change("a", "released");
 	expect(told).toEqual(["disconnected a"]);

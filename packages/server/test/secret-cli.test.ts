@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { peerToken, verifyPeerToken } from "../src/agent-setup";
+import { peerToken, secretToken, verifyPeerToken } from "../src/agent-setup";
 import { HookServer } from "../src/hooks/hook-server";
 import { runSecret } from "../src/secret-cli";
 
@@ -67,15 +67,24 @@ describe("ateam secret", () => {
 		expect(r.err).toContain("API_TOKEN: waiting for you to approve API_TOKEN in Ateam Go.");
 	});
 
-	it("works from a Shell tab by its own variables", async () => {
+	it("works from a Shell tab by its own variables, with a token no other route takes", async () => {
 		const shell = randomUUID();
 		const r = await run(["QA_LOGIN"], {
 			ATEAM_SHELL_ID: shell,
-			ATEAM_SHELL_TOKEN: peerToken(SECRET, shell),
+			ATEAM_SHELL_TOKEN: secretToken(SECRET, shell),
 			ATEAM_SHELL_PORT: String(server.port),
 		});
 		expect(r).toMatchObject({ code: 0, out: "v-QA_LOGIN\n" });
 		expect(asked.at(-1)?.terminalId).toBe(shell);
+		// The peer tools and inboxes check the peer token, which this is not.
+		expect(verifyPeerToken(SECRET, shell, secretToken(SECRET, shell))).toBe(false);
+		// Nor does one terminal's token open another's.
+		const other = await run(["QA_LOGIN"], {
+			ATEAM_SHELL_ID: randomUUID(),
+			ATEAM_SHELL_TOKEN: secretToken(SECRET, shell),
+			ATEAM_SHELL_PORT: String(server.port),
+		});
+		expect(other.code).toBe(1);
 	});
 
 	it("refuses a terminal whose token is wrong, before any device is asked", async () => {

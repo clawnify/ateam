@@ -51,6 +51,8 @@ export interface MacLink {
 	set(on: boolean): Promise<MacLinkStatusDTO>;
 	/** client.unlinked changed: leave the boxes taken out of Linked, join the rest. */
 	refresh(): Promise<MacLinkStatusDTO>;
+	/** client.boxSecrets changed: tell each linked box whether this Mac reads secrets now. */
+	secretsChanged(): Promise<void>;
 	dispose(): void;
 }
 
@@ -210,7 +212,9 @@ export function startMacLink(
 		let browserSelected: boolean | undefined;
 		try {
 			const offered = (await withTimeout(
-				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser, secrets: !!secrets }]),
+				link.rpc.call(CH.linksOffer, [
+					{ name, sessionBrowser: !!browser, secrets: !!secrets?.reads() },
+				]),
 				OFFER_TIMEOUT_MS,
 				"the box",
 			)) as { browserSelected?: boolean } | undefined;
@@ -350,6 +354,18 @@ export function startMacLink(
 		async refresh() {
 			await refresh();
 			return status();
+		},
+		async secretsChanged() {
+			if (!secrets) return;
+			const reads = secrets.reads();
+			await Promise.all(
+				[...joined.values()].map(({ link }) =>
+					// Best effort: an older box takes no secrets from this Mac at all.
+					withTimeout(link.rpc.call(CH.linksSecrets, [reads]), OFFER_TIMEOUT_MS, "the box").catch(
+						() => {},
+					),
+				),
+			);
 		},
 		dispose() {
 			offBox();

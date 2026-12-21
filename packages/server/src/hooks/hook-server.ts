@@ -286,17 +286,24 @@ export class HookServer extends EventEmitter {
 					return;
 				}
 
-				// `ateam secret NAME` from a session on this box: its own token, the
+				// `ateam secret NAME` from a session on this box: its own token (an
+				// agent's peer token, or a Shell tab's secretToken, agent-setup), the
 				// name in the body, the value in the answer (never logged).
 				const secret = /^\/secret\/([a-f0-9-]{36})$/.exec(url.pathname);
 				if (secret) {
 					if (req.method !== "POST") return json(405, { error: "POST required" });
 					const [, terminalId] = secret;
+					const token = req.headers.authorization?.startsWith("Bearer ")
+						? req.headers.authorization.slice(7)
+						: "";
 					if (
 						!terminalId ||
 						(req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) ||
-						!req.headers.authorization?.startsWith("Bearer ") ||
-						!this.inbox?.verify(terminalId, req.headers.authorization.slice(7))
+						!token ||
+						!(
+							this.inbox?.verify(terminalId, token) ||
+							this.inbox?.verify(`secret:${terminalId}`, token)
+						)
 					)
 						return json(403, { error: "This terminal can't ask for secrets." });
 					const relay = this.secretRelay;

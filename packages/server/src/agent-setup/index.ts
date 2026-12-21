@@ -514,6 +514,12 @@ export function peerToken(secret: string, terminalId: string): string {
 	return createHmac("sha256", secret).update(terminalId).digest("hex");
 }
 
+/** A Shell tab's token: good for `ateam secret` (`/secret/<terminal id>`) alone, not
+ *  for the peer tools or an inbox, which hold `peerToken`. */
+export function secretToken(secret: string, terminalId: string): string {
+	return peerToken(secret, `secret:${terminalId}`);
+}
+
 export function verifyPeerToken(secret: string, terminalId: string, token: string): boolean {
 	const want = Buffer.from(peerToken(secret, terminalId));
 	const got = Buffer.from(token);

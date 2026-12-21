@@ -666,8 +666,17 @@ describe("the Mac in a box's links", () => {
 			const id = (seen.at(-2)?.[1] as { id: string }).id;
 			expect(seen.at(-1)).toEqual([session, { cancel: id }]);
 
+			// Its command cleared on the Mac, then set again.
+			await held.rpc.call(CH.linksSecrets, [false]);
+			expect(links.hasSecretMac()).toBe(false);
+			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
+			await held.rpc.call(CH.linksSecrets, [true]);
+			expect(links.hasSecretMac()).toBe(true);
+
 			await held.rpc.call(CH.linksWithdraw, []);
 			await expect(links.macSecret(session, "API_KEY")).rejects.toThrow("No Mac");
+			// No longer linked: nothing to turn on.
+			await expect(held.rpc.call(CH.linksSecrets, [true])).rejects.toThrow("link this Mac first");
 		} finally {
 			held.close();
 			links.dispose();

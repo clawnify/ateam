@@ -734,7 +734,10 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			closed: (r, end) => {
 				const shell = isShell(r.asker.terminalId);
 				const answered = end.how === "sent" || end.how === "declined";
-				const settled = answered && !shell ? "running" : "review";
+				// Running while an agent of the task is at work, or is about to be told
+				// to run it again; otherwise Review, as for a dismissed question.
+				const working = repo.getTask(db, r.asker.taskId)?.agentStatus === "running";
+				const settled = (answered && !shell) || working ? "running" : "review";
 				if (repo.removeTaskQuestion(db, r.asker.taskId, r.id, { column: settled, isUnread: false }))
 					sendTaskUpdated(r.asker.taskId);
 				// Its run had given up waiting: tell the agent, which would otherwise

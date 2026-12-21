@@ -95,6 +95,9 @@ export const CH = {
 	// on the connection it opened and the box calls back down it (duplex.ts).
 	linksOffer: "links:offer",
 	linksWithdraw: "links:withdraw",
+	// v49: the linked Mac now reads secrets for boxes, or no longer does (its
+	// Settings → Boxes command was set or cleared).
+	linksSecrets: "links:secrets",
 	fsListDir: "fs:listDir",
 	utilPickFiles: "util:pickFiles",
 	utilAttachImages: "util:attachImages",

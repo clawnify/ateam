@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repo } from "@ateam/db";
-import { CH, type TaskDTO } from "@ateam/protocol";
+import { CH, MAC_SECRET_DECLINED, type TaskDTO } from "@ateam/protocol";
 import { BoxLinks, createEngine, type Engine, readSettings, updateSettings } from "@ateam/server";
 import {
 	app,
@@ -406,7 +406,7 @@ app
 			// Electron asks with kSecAccessControlUserPresence, which takes either.
 			approve: async (reason) => {
 				await systemPreferences.promptTouchID(reason).catch(() => {
-					throw new Error("Not approved on your Mac.");
+					throw new Error(MAC_SECRET_DECLINED);
 				});
 			},
 			notify: ({ box, task, name }) => {
@@ -505,6 +505,7 @@ app
 			fromBoard(e);
 			const next = parseBoxSecrets(value);
 			updateSettings({ client: { boxSecrets: next } });
+			void macLink.secretsChanged();
 			return next;
 		});
 		ipcMain.handle(HOST_CH.macLinkSet, (_e, on: unknown) => macLink.set(on === true));

@@ -150,6 +150,7 @@ const ROUTES: Record<RpcChannel, Route> = {
 	[CH.linksRemove]: "fallback",
 	[CH.linksOffer]: "fallback",
 	[CH.linksWithdraw]: "fallback",
+	[CH.linksSecrets]: "fallback",
 	[CH.macBrowserSelect]: "fallback",
 	[CH.macBrowserCall]: "fallback",
 	[CH.macSecretRead]: "fallback",

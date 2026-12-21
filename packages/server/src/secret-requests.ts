@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { TaskQuestion } from "@ateam/db";
-import { SECRET_NAME } from "@ateam/protocol";
+import { MAC_SECRET_DECLINED, SECRET_NAME } from "@ateam/protocol";
 
 /** How long a request waits for a device. */
 export const SECRET_PENDING_MS = 10 * 60_000;
@@ -181,9 +181,11 @@ export class SecretRequests {
 			(e) => {
 				if (r.mac !== prompt) return;
 				r.mac = undefined;
-				// A phone that holds it may still answer; otherwise this is the answer.
-				if (this.sources.phone(r.name).holds) this.wake(r);
-				else this.settle(r, { reason: e instanceof Error ? e.message : String(e) });
+				const reason = e instanceof Error ? e.message : String(e);
+				// A phone that holds it may still answer, unless you turned it down at
+				// Touch ID; otherwise this is the answer.
+				if (reason !== MAC_SECRET_DECLINED && this.sources.phone(r.name).holds) this.wake(r);
+				else this.settle(r, { reason });
 			},
 		);
 	}
@@ -208,6 +210,12 @@ export class SecretRequests {
 	}
 
 	private take(r: Request): SecretOutcome {
+		// Another run of this terminal took the value, or the request ended, while
+		// this one waited.
+		if (this.byId.get(r.id) !== r)
+			throw new Error(
+				`${r.name} was taken by another run in this terminal, or its request ended. Run this again to ask again.`,
+			);
 		if (r.state === "sent" && r.value !== undefined) {
 			const value = r.value;
 			this.forget(r);
