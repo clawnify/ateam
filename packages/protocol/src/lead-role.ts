@@ -39,8 +39,12 @@ export const LEAD_ROLE = {
 
 export interface LeadPair {
 	id: string;
+	/** The main's name: the box's, or the Mac's hostname, which changes with its network. */
 	main: string;
 	mac: boolean;
+	/** The Mac main's link id (macLinkId), which the fallback finds it by. A fallback
+	 *  too old to know it, or a pair made before it, goes by `main`. */
+	mainId?: string;
 	/** Set when the owner enables read-only sharing with this fallback. */
 	shareHistory?: true;
 	/** Set when the owner enables relayed control of the main Lead through this fallback. */
@@ -80,6 +84,7 @@ export function isLeadPair(value: unknown): value is LeadPair {
 		name(p.fallback) &&
 		p.main !== p.fallback &&
 		typeof p.mac === "boolean" &&
+		(p.mainId === undefined || (p.mac && name(p.mainId))) &&
 		(p.shareHistory === undefined || p.shareHistory === true) &&
 		(p.allowControl === undefined || p.allowControl === true)
 	);

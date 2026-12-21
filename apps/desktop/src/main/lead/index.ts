@@ -25,6 +25,7 @@ import {
 	type LeadFile,
 	type LeadHome,
 	type LeadItem,
+	type LeadPair,
 	type LeadPermissionAnswer,
 	type LeadRole,
 	type LeadSnapshot,
@@ -73,6 +74,8 @@ export interface LeadDeps {
 	sendTo(project: string | null, channel: string, payload: unknown): void;
 	/** The boxes, for a main chat that lives on one. */
 	boxes: Pick<Host, "boxLink" | "onBoxChange" | "connect">;
+	/** The id this Mac's links carry (links.ts macLinkId): what a fallback finds it by. */
+	macId?: string;
 }
 
 export interface Lead {
@@ -281,6 +284,43 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 		}
 		tellHome();
 	};
+	// A pair made while this Mac had another hostname, or before Macs sent their
+	// id: its fallback can't find the main and takes the Lead while the Mac is awake.
+	// Put this Mac's name and id in it again, under the same pair id, so a hold and
+	// the relay key stay (links.ts configureLead). An older fallback goes by the
+	// name, which this keeps current; a newer one by the id.
+	let healedAt = 0;
+	const healPair = async (target: LeadPair, onBox: LeadPair) => {
+		if (!target.mac || changing || Date.now() - healedAt < 60_000) return;
+		const next: LeadPair = {
+			...target,
+			main: macLabel(),
+			...(deps.macId ? { mainId: deps.macId } : {}),
+		};
+		const stale = onBox.main !== next.main || onBox.mainId !== next.mainId;
+		if (!stale && target.main === next.main && target.mainId === next.mainId) return;
+		const link = deps.boxes.boxLink(target.fallback);
+		if (!isLeadPair(next) || !link) return;
+		healedAt = Date.now();
+		changing = true;
+		try {
+			if (stale)
+				await withTimeout(
+					link.rpc.call(LEAD_ROLE.configure, [next, target.id]),
+					5_000,
+					target.fallback,
+				);
+			if (disposed || pair !== target) return;
+			updateSettings({ client: { leadPair: next } });
+			pair = next;
+			tellHome();
+		} catch {
+			/* Again in a minute: this Mac may not be linked with the fallback yet. */
+		} finally {
+			changing = false;
+		}
+		if (pair === next) void refresh();
+	};
 	let pending: Promise<void> | null = null;
 	let disposed = false;
 	const refresh = (): Promise<void> => {
@@ -299,6 +339,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 				isLeadRole(status) && status.self === target.fallback && status.pair.id === target.id
 					? status
 					: null;
+			if (report) void healPair(target, report.pair);
 			const primary = target.mac ? null : deps.boxes.boxLink(target.main);
 			const local =
 				!report && primary?.supportsMainChat
@@ -723,6 +764,7 @@ export async function startLead(deps: LeadDeps): Promise<Lead> {
 					fallback: box,
 					main: mainBox ?? macLabel(),
 					mac: !mainBox,
+					...(!mainBox && deps.macId ? { mainId: deps.macId } : {}),
 					shareHistory: true as const,
 					allowControl: true as const,
 				}

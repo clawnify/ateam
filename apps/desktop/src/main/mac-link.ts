@@ -104,13 +104,14 @@ async function sessionRuns(link: BoxLink, { taskId, terminalId }: BrowserCaller)
 	);
 }
 
-/** `name` is what this Mac is called on the boxes (host.ts macLabel). Free of
- *  Electron, so a script can run it against a real box (wiki, testing/box-e2e). */
+/** `self` is what this Mac is called on the boxes (host.ts macLabel), and the id
+ *  a box knows it by whatever it is called (macLinkId). Free of Electron, so a
+ *  script can run it against a real box (wiki, testing/box-e2e). */
 export function startMacLink(
 	host: Pick<Host, "boxLink" | "heldBoxes" | "onBoxChange"> & Partial<Pick<Host, "onLocked">>,
 	engine: Engine,
 	links: BoxLinks,
-	name: string,
+	self: string | { name: string; id?: string },
 	log: (line: string) => void = () => {},
 	browser?: MacBrowser,
 	mainChat?: (alias: string, id: unknown, request: unknown) => Promise<unknown>,
@@ -121,6 +122,7 @@ export function startMacLink(
 	) => Promise<(() => void) | null>,
 	secrets?: MacSecrets,
 ): MacLink {
+	const { name, id } = typeof self === "string" ? { name: self, id: undefined } : self;
 	// Its own dispatcher: a link's calls never share a window's terminal state.
 	const dispatcher = createDispatcher(engine);
 	const limiter = new LinkLimiter();
@@ -213,7 +215,9 @@ export function startMacLink(
 		const reads = !!secrets?.reads();
 		try {
 			const offered = (await withTimeout(
-				link.rpc.call(CH.linksOffer, [{ name, sessionBrowser: !!browser, secrets: reads }]),
+				link.rpc.call(CH.linksOffer, [
+					{ name, ...(id && { id }), sessionBrowser: !!browser, secrets: reads },
+				]),
 				OFFER_TIMEOUT_MS,
 				"the box",
 			)) as { browserSelected?: boolean } | undefined;

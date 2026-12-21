@@ -307,8 +307,10 @@ export interface BoxLink {
 }
 
 /** What this Mac is called on a box: its pairing there, and its tasks in the
- *  box's links. */
-export const macLabel = () => hostname().replace(/\.local$/, "") || "Mac";
+ *  box's links. Read once: the hostname follows the network the Mac is on, and the
+ *  name its links were offered under must stay the one the Lead pair says. */
+let label: string | undefined;
+export const macLabel = () => (label ??= hostname().replace(/\.local$/, "") || "Mac");
 export type BoxChange = "held" | "released" | "forgotten";
 
 export interface HostDeps {
