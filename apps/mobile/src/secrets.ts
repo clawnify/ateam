@@ -124,12 +124,16 @@ function utf8Length(s: string): number {
 	return n;
 }
 
-/** Put `value` in the keychain behind Face ID. */
-async function keep(key: string, value: string) {
+function needFaceId() {
 	if (!SecureStore.canUseBiometricAuthentication())
 		throw new Error(
 			"Set up Face ID on this iPhone first (Settings → Face ID & Passcode): a secret is kept behind it.",
 		);
+}
+
+/** Put `value` in the keychain behind Face ID. */
+async function keep(key: string, value: string) {
+	needFaceId();
 	// Replacing an item kept behind Face ID would ask for it; a new one doesn't.
 	await SecureStore.deleteItemAsync(key, OPTIONS);
 	await SecureStore.setItemAsync(key, value, OPTIONS);
@@ -197,12 +201,17 @@ async function credential({ manager }: ConnectedManager, prompt: string): Promis
 	return JSON.parse(kept) as ManagerValues;
 }
 
+/** Counts disconnects, so one made while a connection is being checked wins. */
+let disconnects = 0;
+
 /** Read `manager` from now on, once it accepts `typed`; answers how many secrets it
  *  shows there. Secret fields left empty keep what this phone has, after Face ID. */
 export async function connectManager(
 	manager: SecretManager,
 	typed: ManagerValues,
 ): Promise<number> {
+	needFaceId();
+	const asked = disconnects;
 	const isSecret = (key: string) => manager.fields.some((f) => f.key === key && f.secret);
 	const before = (await load()).manager;
 	const filled = Object.fromEntries(Object.entries(typed).filter(([, v]) => v.trim()));
@@ -213,6 +222,7 @@ export async function connectManager(
 		: {};
 	const values = manager.clean({ ...kept, ...filled });
 	const count = await manager.check(values);
+	if (asked !== disconnects) throw new Error(`${manager.label} was disconnected meanwhile.`);
 	const part = (secret: boolean) =>
 		Object.fromEntries(Object.entries(values).filter(([k]) => isSecret(k) === secret));
 	await keep(CREDENTIAL_KEY, JSON.stringify(part(true)));
@@ -222,6 +232,7 @@ export async function connectManager(
 }
 
 export async function disconnectManager(): Promise<void> {
+	disconnects++;
 	await SecureStore.deleteItemAsync(CREDENTIAL_KEY, OPTIONS);
 	await AsyncStorage.removeItem(MANAGER_KEY);
 	set({ ...(await load()), manager: null });

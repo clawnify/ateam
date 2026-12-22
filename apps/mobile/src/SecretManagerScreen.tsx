@@ -153,7 +153,12 @@ export function SecretManagerScreen({
 					</View>
 
 					{connected ? (
-						<Pressable onPress={disconnect} hitSlop={8} accessibilityRole="button">
+						<Pressable
+							onPress={disconnect}
+							disabled={busy}
+							hitSlop={8}
+							accessibilityRole="button"
+						>
 							<Text style={styles.removeText}>Disconnect {manager.label}</Text>
 						</Pressable>
 					) : null}

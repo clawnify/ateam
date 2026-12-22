@@ -93,6 +93,8 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 								<Pressable
 									key={m.id}
 									style={[styles.row, i > 0 && styles.divider]}
+									// The page starts from what is connected, so not before that is known.
+									disabled={!held}
 									onPress={() => setSetup(m)}
 									accessibilityRole="button"
 								>
