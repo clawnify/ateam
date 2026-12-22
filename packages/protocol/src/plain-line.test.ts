@@ -26,3 +26,13 @@ test("a line's block marker goes", () => {
 	expect(plainLine("1. first")).toBe("first");
 	expect(plainLine("  ")).toBe("");
 });
+
+test("a long line of unclosed markers stays fast", () => {
+	// An open-ended search for the closing mark took 2 to 4 s on these.
+	for (const line of [" _a".repeat(33_333), " **a".repeat(25_000)]) {
+		const start = performance.now();
+		expect(plainLine(line)).toBe(line.trim());
+		expect(performance.now() - start).toBeLessThan(1000);
+	}
+	expect(plainLine(`**${"word ".repeat(30).trim()}**`)).toBe("word ".repeat(30).trim());
+});
