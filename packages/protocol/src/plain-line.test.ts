@@ -36,3 +36,23 @@ test("a long line of unclosed markers stays fast", () => {
 	}
 	expect(plainLine(`**${"word ".repeat(30).trim()}**`)).toBe("word ".repeat(30).trim());
 });
+
+test("marks the old cleanups dropped are still dropped", () => {
+	expect(plainLine("> # Pick one")).toBe("Pick one");
+	expect(plainLine(">Pick one")).toBe("Pick one");
+	expect(plainLine("#")).toBe("");
+	expect(plainLine(">")).toBe("");
+	expect(plainLine("## Pick one ##")).toBe("Pick one");
+	expect(plainLine("**_hello_**")).toBe("hello");
+	expect(plainLine("***")).toBe("");
+	expect(plainLine("___")).toBe("");
+	expect(plainLine("- - -")).toBe("");
+});
+
+test("a heading's text and code spans are kept as written", () => {
+	expect(plainLine("# 1. My App")).toBe("1. My App");
+	expect(plainLine("# Use C#")).toBe("Use C#");
+	expect(plainLine("Check `__init__.py`?")).toBe("Check __init__.py?");
+	expect(plainLine("**Delete `build_cache/*`?**")).toBe("Delete build_cache/*?");
+	expect(plainLine("Keep `/*foo*/` and `_private_`?")).toBe("Keep /*foo*/ and _private_?");
+});

@@ -125,7 +125,8 @@ function checkLoopSchedule(input: { intervalMs?: number; cron?: string; timeZone
 
 /** Project display name from the repo's README H1 (md or HTML), if present. */
 function readmeTitle(repoPath: string): string | null {
-	const clean = (s: string) => plainLine(s.replace(/<[^>]+>/g, "")).slice(0, 60);
+	// Read as a heading's text: a leading "1." is part of the name, a closing "#" is not.
+	const clean = (s: string) => plainLine(`# ${s.replace(/<[^>]+>/g, "")}`).slice(0, 60);
 	for (const f of ["README.md", "readme.md", "Readme.md"]) {
 		try {
 			const txt = readFileSync(join(repoPath, f), "utf8").slice(0, 4000);
