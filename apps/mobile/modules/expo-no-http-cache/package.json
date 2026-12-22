@@ -1,0 +1,6 @@
+{
+  "name": "expo-no-http-cache",
+  "version": "1.0.0",
+  "description": "Keeps web requests, and the credentials in them, off the phone's disk (Ateam mobile)",
+  "private": true
+}
