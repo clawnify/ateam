@@ -1,6 +1,16 @@
 import { type AgentEffort, type AgentModelOption, modelLabel } from "@ateam/protocol";
 import { useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+	KeyboardAvoidingView,
+	Modal,
+	Platform,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Text,
+	TextInput,
+	View,
+} from "react-native";
 import { C } from "./theme";
 
 const SEARCH_THRESHOLD = 12;
@@ -131,7 +141,10 @@ export function ModelPicker({
 				</Text>
 			</Pressable>
 			<Modal visible={open} transparent animationType="fade" onRequestClose={close}>
-				<View style={styles.backdrop}>
+				<KeyboardAvoidingView
+					style={styles.backdrop}
+					behavior={Platform.OS === "ios" ? "padding" : undefined}
+				>
 					<Pressable
 						style={StyleSheet.absoluteFill}
 						onPress={close}
@@ -223,7 +236,7 @@ export function ModelPicker({
 							)}
 						</ScrollView>
 					</View>
-				</View>
+				</KeyboardAvoidingView>
 			</Modal>
 		</>
 	);
