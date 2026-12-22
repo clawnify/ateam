@@ -1,17 +1,24 @@
 // The secrets this phone keeps for `ateam secret NAME` on your boxes (src/secrets.ts):
-// a name and a pasted value, in the iPhone keychain behind Face ID. Reached from the
+// a secrets manager it reads (SecretManagerScreen), and for what lives in none, a name
+// and a pasted value, in the iPhone keychain behind Face ID. Reached from the
 // Boxes page: a secret is the phone's, for every box paired with it, not one box's.
 // A value is typed once and never shown again; only the names are listed.
 import Feather from "@expo/vector-icons/Feather";
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { deleteSecret, nameProblem, saveSecret, useSecretNames } from "./secrets";
-import { C, CONTENT_MAX } from "./theme";
+import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { SecretManagerScreen } from "./SecretManagerScreen";
+import { styles } from "./SecretsScreen.styles";
+import { SECRET_MANAGERS, type SecretManager } from "./secret-managers";
+import { deleteSecret, nameProblem, saveSecret, useSecretsHeld } from "./secrets";
+import { C } from "./theme";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function SecretsScreen({ onClose }: { onClose: () => void }) {
-	const names = useSecretNames();
+	const held = useSecretsHeld();
+	const names = held?.names;
+	const connected = held?.manager ?? null;
+	const [setup, setSetup] = useState<SecretManager | null>(null);
 	const [name, setName] = useState("");
 	const [value, setValue] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -47,6 +54,15 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 			},
 		]);
 
+	if (setup)
+		return (
+			<SecretManagerScreen
+				manager={setup}
+				connected={connected?.manager.id === setup.id ? connected : null}
+				onClose={() => setSetup(null)}
+			/>
+		);
+
 	return (
 		<View style={styles.root}>
 			<View style={styles.header}>
@@ -58,6 +74,7 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 			</View>
 			<ScrollView
 				contentContainerStyle={styles.scroll}
+				automaticallyAdjustKeyboardInsets
 				keyboardShouldPersistTaps="handled"
 				keyboardDismissMode="interactive"
 			>
@@ -68,6 +85,40 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 						name, and only Face ID sends it.
 					</Text>
 
+					<Text style={styles.label}>Secrets manager</Text>
+					<View style={styles.list}>
+						{SECRET_MANAGERS.map((m, i) => {
+							const on = connected?.manager.id === m.id ? connected : null;
+							return (
+								<Pressable
+									key={m.id}
+									style={[styles.row, i > 0 && styles.divider]}
+									// The page starts from what is connected, so not before that is known.
+									disabled={!held}
+									onPress={() => setSetup(m)}
+									accessibilityRole="button"
+								>
+									<View style={styles.rowText}>
+										<Text style={styles.rowTitle}>{m.label}</Text>
+										<Text style={styles.note}>
+											{on
+												? `Connected: ${m.where(on.values)}`
+												: "Connect it to send its current values, with nothing to paste again"}
+										</Text>
+									</View>
+									<Feather name="chevron-right" size={18} color={C.muted} />
+								</Pressable>
+							);
+						})}
+					</View>
+					{connected ? (
+						<Text style={styles.note}>
+							A box asks for these once its Ateam is up to date. A name also kept below is sent from
+							this phone instead.
+						</Text>
+					) : null}
+
+					<Text style={styles.label}>Kept on this phone</Text>
 					<View style={styles.card}>
 						<Text style={styles.cardTitle}>Add a secret</Text>
 						<TextInput
@@ -126,9 +177,14 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 							{names.map((n, i) => (
 								<View key={n} style={[styles.row, i > 0 && styles.divider]}>
 									<Feather name="lock" size={15} color={C.muted} />
-									<Text style={styles.name} numberOfLines={1}>
-										{n}
-									</Text>
+									<View style={styles.rowText}>
+										<Text style={styles.name} numberOfLines={1}>
+											{n}
+										</Text>
+										{connected ? (
+											<Text style={styles.note}>Sent instead of {connected.manager.label}'s</Text>
+										) : null}
+									</View>
 									<Pressable
 										onPress={() => remove(n)}
 										hitSlop={8}
@@ -154,75 +210,3 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 		</View>
 	);
 }
-
-const styles = StyleSheet.create({
-	root: { flex: 1, backgroundColor: C.bg, paddingTop: 60 },
-	header: {
-		flexDirection: "row",
-		alignItems: "center",
-		justifyContent: "space-between",
-		paddingHorizontal: 16,
-		paddingBottom: 12,
-		borderBottomWidth: 1,
-		borderBottomColor: C.line,
-	},
-	back: { color: C.muted, fontSize: 15, width: 54 },
-	title: { color: C.ink, fontSize: 16, fontWeight: "700" },
-	scroll: { paddingBottom: 60 },
-	column: {
-		width: "100%",
-		maxWidth: CONTENT_MAX,
-		alignSelf: "center",
-		paddingHorizontal: 16,
-		paddingTop: 16,
-		gap: 12,
-	},
-	body: { color: C.ink, fontSize: 15, lineHeight: 21 },
-	code: { fontFamily: "Menlo", fontSize: 14 },
-	problem: { color: C.amber, fontSize: 13, lineHeight: 19 },
-	note: { color: C.muted, fontSize: 12, lineHeight: 17 },
-	card: {
-		gap: 8,
-		padding: 14,
-		borderRadius: 10,
-		borderWidth: 1,
-		borderColor: C.line,
-		backgroundColor: C.surface,
-		alignItems: "flex-start",
-	},
-	cardTitle: { color: C.ink, fontSize: 15, fontWeight: "600" },
-	input: {
-		alignSelf: "stretch",
-		color: C.ink,
-		backgroundColor: C.sunken,
-		fontSize: 15,
-		paddingHorizontal: 12,
-		paddingVertical: 10,
-		borderRadius: 8,
-	},
-	primary: {
-		backgroundColor: C.ink,
-		paddingHorizontal: 16,
-		paddingVertical: 10,
-		borderRadius: 8,
-		alignItems: "center",
-	},
-	primaryText: { color: "#15151a", fontSize: 14, fontWeight: "700" },
-	disabled: { opacity: 0.5 },
-	list: {
-		borderRadius: 10,
-		borderWidth: 1,
-		borderColor: C.line,
-		backgroundColor: C.surface,
-	},
-	row: {
-		flexDirection: "row",
-		alignItems: "center",
-		gap: 10,
-		paddingHorizontal: 14,
-		paddingVertical: 12,
-	},
-	divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line },
-	name: { flex: 1, color: C.ink, fontSize: 15, fontFamily: "Menlo" },
-	removeText: { color: C.red, fontSize: 14 },
-});

@@ -10,7 +10,7 @@ import { useContext, useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AgentIcon } from "./AgentIcon";
 import { LeadMarkdown } from "./LeadMarkdown";
-import { FaceIdOffError, SecretSendContext, useSecretNames } from "./secrets";
+import { FaceIdOffError, mayHold, SecretSendContext, useSecretsHeld } from "./secrets";
 import { C } from "./theme";
 
 export interface QuestionAnswer {
@@ -138,12 +138,14 @@ export function QuestionCard({
 	// The last send failed because Face ID is off for the app: offer its Settings page.
 	const [faceIdOff, setFaceIdOff] = useState(false);
 	const sendSecret = useContext(SecretSendContext);
-	const held = useSecretNames();
+	const held = useSecretsHeld();
 	if (!q) return null;
 	// A box asking for a secret (kind "secret", v49): this phone sends it only if
-	// it holds the name, after Face ID; anyone can decline it.
+	// it keeps the name or reads a secrets manager, after Face ID; anyone can decline it.
 	const secret = q.kind === "secret" ? (q.secret?.name ?? null) : null;
-	const canSend = secret !== null && !!sendSecret && !!held?.includes(secret);
+	const canSend = secret !== null && !!sendSecret && mayHold(held, secret);
+	// Said on the card: a value kept here is sent instead of the manager's.
+	const from = secret !== null && !held?.names.includes(secret) ? held?.manager : null;
 	const send = async () => {
 		if (!secret || !sendSecret) return;
 		setSending(true);
@@ -209,10 +211,16 @@ export function QuestionCard({
 			) : null}
 			{secret !== null ? (
 				<View style={styles.gap}>
-					{canSend ? null : (
+					{canSend ? (
+						from ? (
+							<Text style={styles.note}>
+								Read from {from.manager.label} ({from.manager.where(from.values)}) when you send it.
+							</Text>
+						) : null
+					) : (
 						<Text style={styles.note}>
-							This phone doesn't keep {secret}. To send it from here, add it under Boxes → Secrets
-							on this phone.
+							This phone doesn't keep {secret}. To send it from here, add it, or connect your
+							secrets manager, under Boxes → Secrets on this phone.
 						</Text>
 					)}
 					<View style={styles.options}>

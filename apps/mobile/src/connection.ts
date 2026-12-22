@@ -114,9 +114,10 @@ export interface ConnectOptions {
 	log?: (event: string) => void;
 	/** The waits below, shortened by a test. */
 	timing?: { stallProbeMs?: number; pingTimeoutMs?: number };
-	/** The names of the secrets this phone keeps, now and on each change
-	 *  (src/secrets.ts onSecretNames); returns the unsubscribe. */
-	secretNames?: (fn: (names: string[]) => void) => () => void;
+	/** The names of the secrets this phone keeps, and whether it reads a secrets
+	 *  manager and so may be asked any name, now and on each change (src/secrets.ts
+	 *  onSecretsHeld); returns the unsubscribe. */
+	secretsHeld?: (fn: (names: string[], any: boolean) => void) => () => void;
 }
 
 /** What a call rejects with when its socket is gone (packages/protocol/src/rpc.ts). */
@@ -318,9 +319,9 @@ export async function connect(
 	// change: the box then files a request for one of them even while the phone is
 	// away, and waits for it while the phone is here. A box that hasn't paired this
 	// phone, or isn't private, refuses: nothing to do about that here.
-	if (opts.secretNames && boxSupports("phoneSecrets", info.protocolVersion)) {
-		const unsubscribe = opts.secretNames((names) => {
-			rpc.call(CH.secretsHold, [names]).catch(() => {});
+	if (opts.secretsHeld && boxSupports("phoneSecrets", info.protocolVersion)) {
+		const unsubscribe = opts.secretsHeld((names, any) => {
+			rpc.call(CH.secretsHold, [names, { any }]).catch(() => {});
 		});
 		// Once: close() and the socket's own close both get here.
 		stopSecrets = () => {
