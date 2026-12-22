@@ -66,8 +66,8 @@ async function infisical(
 			method: init.method ?? "GET",
 			headers: {
 				Accept: "application/json",
-				// Keeps the answer, a value, out of iOS's on-disk HTTP cache: Infisical sends
-				// no Cache-Control, and React Native ignores fetch's own `cache` option.
+				// Keeps the answer, a value, off the disk where the app's own guard is missing
+				// (modules/expo-no-http-cache). React Native ignores fetch's `cache` option.
 				"Cache-Control": "no-store",
 				...(init.json ? { "Content-Type": "application/json" } : {}),
 				...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
