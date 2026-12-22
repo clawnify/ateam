@@ -244,6 +244,7 @@ describe("ask_user with a page", () => {
 
 	it("titles a page from the question's first line", () => {
 		expect(titleFrom("\n**Pick one** of these")).toBe("Pick one of these");
+		expect(titleFrom("Rename user_id in PR #723?")).toBe("Rename user_id in PR #723?");
 		expect(titleFrom("")).toBe("Question");
 	});
 });

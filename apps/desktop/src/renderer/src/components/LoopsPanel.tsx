@@ -29,6 +29,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useBoxName } from "../box-name";
 import { moveLoop } from "../lib/loop-move";
+import { loopUpdatedAt } from "../loops-view";
 import { AgentPicker } from "./AgentPicker";
 import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
 import { ModelPicker } from "./ModelPicker";
@@ -292,7 +293,7 @@ export function LoopForm({
 					},
 					// "Local" means nothing to an agent on a box reading the notes.
 					{ from: machineName(fromAlias), to: machineName(ownerAlias) },
-					{ notes: notesStuckOn === undefined },
+					{ notes: notesStuckOn === undefined, updatedAt: loopUpdatedAt(editing, loopTask) },
 				);
 			} else if (editing) {
 				await window.ateam.loops.update({

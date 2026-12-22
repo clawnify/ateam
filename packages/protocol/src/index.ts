@@ -1246,6 +1246,11 @@ export interface LoopDTO {
 	/** IANA zone the cron is read in: whoever set it, so a UTC box still fires at their 9:00. */
 	timeZone: string | null;
 	lastRunAt: number | null;
+	/** When a loop moved here from another environment was last updated there
+	 *  (`config.movedUpdatedAt`, set by the desktop's moveLoop). For ordering only:
+	 *  `lastRunAt` stays null until it runs here, since the schedule is computed
+	 *  from that. Absent from an engine that doesn't report it. */
+	movedUpdatedAt?: number | null;
 	nextRunAt: number | null;
 	lastStatus: "ok" | "error" | "done" | null;
 	lastSummary: string | null;
@@ -2141,6 +2146,8 @@ export {
 } from "./board-snapshot";
 // The URL every client loads for a box's browser view (noVNC).
 export { browserViewUrl } from "./browser-view";
+// One line of Markdown as plain text (question headlines, page and project titles).
+export { plainLine } from "./plain-line";
 export type { NativeClientApi } from "./client-api";
 // Client-side binding of the AteamApi surface over an RpcClient.
 export {

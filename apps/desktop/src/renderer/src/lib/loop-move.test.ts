@@ -78,7 +78,7 @@ function engines(boxLoops: LoopDTO[], unreachable: string[] = []) {
 describe("moving a loop to another environment", () => {
 	it("reads its notes, creates it on the target with them, then takes it off the old one", async () => {
 		const e = engines([]);
-		await moveLoop(e.api, ran, target, labels, { notes: true, now });
+		await moveLoop(e.api, ran, target, labels, { notes: true, updatedAt: 0, now });
 		// The delete archives the task the loop leaves behind.
 		expect(e.calls).toEqual(["state old", "create p-box", "remove old +archive"]);
 		// The notes as they were, then the line that tells the next run it moved.
@@ -93,23 +93,29 @@ describe("moving a loop to another environment", () => {
 
 	it("moves without its notes when an end is too old to carry them", async () => {
 		const e = engines([]);
-		await moveLoop(e.api, ran, target, labels, { notes: false });
+		await moveLoop(e.api, ran, target, labels, { notes: false, updatedAt: 0 });
 		expect(e.calls).toEqual(["create p-box", "remove old +archive"]);
 		expect(e.configs[0]).toEqual({ prompt: "write it" });
+	});
+
+	it("carries when it was last updated, so the copy keeps its place in the list", async () => {
+		const e = engines([]);
+		await moveLoop(e.api, ran, target, labels, { notes: false, updatedAt: 1234 });
+		expect(e.configs[0]).toEqual({ prompt: "write it", movedUpdatedAt: 1234 });
 	});
 
 	it("tells a loop with no notes yet that it moved, in a file of that line alone", async () => {
 		const e = engines([]);
 		e.api.state = async () => null;
-		await moveLoop(e.api, ran, target, labels, { notes: true, now });
+		await moveLoop(e.api, ran, target, labels, { notes: true, updatedAt: 0, now });
 		expect(e.configs[0]).toEqual({ prompt: "write it", movedNotes: `${line}\n` });
 	});
 
 	it("changes nothing when the old engine can't be read", async () => {
 		const e = engines([], ["old"]);
-		await expect(moveLoop(e.api, ran, target, labels, { notes: true })).rejects.toThrow(
-			"Couldn't read the loop's notes on the Mac, so nothing moved",
-		);
+		await expect(
+			moveLoop(e.api, ran, target, labels, { notes: true, updatedAt: 0 }),
+		).rejects.toThrow("Couldn't read the loop's notes on the Mac, so nothing moved");
 		expect(e.calls).toEqual(["state old"]);
 		expect([...e.mac.keys()]).toEqual(["old"]);
 	});
@@ -119,15 +125,17 @@ describe("moving a loop to another environment", () => {
 		e.api.create = async () => {
 			throw new Error('"box" is asleep or out of reach');
 		};
-		await expect(moveLoop(e.api, ran, target, labels, { notes: true })).rejects.toThrow("asleep");
+		await expect(
+			moveLoop(e.api, ran, target, labels, { notes: true, updatedAt: 0 }),
+		).rejects.toThrow("asleep");
 		expect([...e.mac.keys()]).toEqual(["old"]);
 	});
 
 	it("takes the new copy back off when the old engine can't be reached", async () => {
 		const e = engines([], ["old"]);
-		await expect(moveLoop(e.api, ran, target, labels, { notes: false })).rejects.toThrow(
-			"Couldn't take the loop off the Mac, so it stays there",
-		);
+		await expect(
+			moveLoop(e.api, ran, target, labels, { notes: false, updatedAt: 0 }),
+		).rejects.toThrow("Couldn't take the loop off the Mac, so it stays there");
 		expect([...e.mac.keys()]).toEqual(["old"]);
 		expect([...e.box.keys()]).toEqual([]);
 	});
@@ -135,9 +143,9 @@ describe("moving a loop to another environment", () => {
 	it("never deletes a never-run loop of the same name it can't tell from the copy", async () => {
 		const twin = loop({ id: "twin", projectId: "p-box" });
 		const e = engines([twin], ["old"]);
-		await expect(moveLoop(e.api, ran, target, labels, { notes: false })).rejects.toThrow(
-			"Delete one of the two, or both will run",
-		);
+		await expect(
+			moveLoop(e.api, ran, target, labels, { notes: false, updatedAt: 0 }),
+		).rejects.toThrow("Delete one of the two, or both will run");
 		expect([...e.box.keys()].sort()).toEqual(["new", "twin"]);
 	});
 });

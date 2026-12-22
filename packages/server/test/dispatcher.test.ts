@@ -17,7 +17,7 @@ import {
 // under Bun). Cross-package test helper — the DRY source of a test AteamDb.
 import { createTestDb } from "../../db/test/helpers/test-db";
 // Same cross-package pattern: a real git repo, because createTask really runs git.
-import { makeTempRepoPair } from "../../git-core/test/helpers/temp-repo";
+import { commitFile, makeTempRepoPair } from "../../git-core/test/helpers/temp-repo";
 import { createDispatcher } from "../src/dispatcher";
 import type { Engine } from "../src/engine";
 import { PageFiles } from "../src/page-files";
@@ -1408,6 +1408,46 @@ describe("createDispatcher", () => {
 			refreshed.length = 0;
 			await expect(d.handle(channel, [...args])).rejects.toThrow();
 			expect(refreshed).toEqual([{ id: task.id, force: true }]);
+		}
+	});
+
+	// Push used to send HEAD to the branch the task began with, so a second branch
+	// cut in the same worktree landed on the first one's pull request.
+	it("pushes the branch checked out, not the one the task began with", async () => {
+		const tmp = await makeTempRepoPair();
+		try {
+			const db = createTestDb();
+			const { engine } = makeEngine(db);
+			(engine as unknown as { worktreeSweep: unknown }).worktreeSweep = { refresh: async () => null };
+			const project = repo.upsertProject(db, {
+				repoPath: tmp.work,
+				name: "P",
+				defaultBranch: "main",
+			});
+			if (!project) throw new Error("project was not created");
+			const task = repo.createTask(db, {
+				projectId: project.id,
+				name: "first",
+				slug: "first",
+				branch: "first",
+				baseBranch: "main",
+				worktreePath: tmp.work,
+			});
+			const onOrigin = async (branch: string) =>
+				(await tmp.git.raw(["ls-remote", "origin", `refs/heads/${branch}`])).split("\t")[0];
+			const d = createDispatcher(engine);
+
+			await tmp.git.checkoutLocalBranch("first");
+			const first = await commitFile(tmp.work, "one.txt", "1\n", "first");
+			await d.handle(CH.gitPush, [task.id]);
+			await tmp.git.checkoutLocalBranch("second");
+			const second = await commitFile(tmp.work, "two.txt", "2\n", "second");
+			await d.handle(CH.gitPush, [task.id]);
+
+			expect(await onOrigin("first")).toBe(first);
+			expect(await onOrigin("second")).toBe(second);
+		} finally {
+			await tmp.cleanup();
 		}
 	});
 });

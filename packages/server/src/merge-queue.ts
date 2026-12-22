@@ -1,8 +1,10 @@
 import type { AteamDb, MergeStatus, Task } from "@ateam/db";
 import { repo } from "@ateam/db";
 import {
+	findPr,
 	type MergeStrategy,
 	mergeViaPR,
+	normalizeWorktreePath,
 	type PrStatus,
 	prStatus,
 	SerialQueue,
@@ -16,6 +18,12 @@ export interface MergeJobInput {
 	/** How to absorb the (possibly just-merged) base before merging. */
 	updateStrategy: "merge" | "rebase";
 	deleteRemoteBranch: boolean;
+	/**
+	 * The pull request that was asked for by a terminal's `gh pr merge`. The job
+	 * merges whatever the worktree's branch has when it leaves the queue, so it
+	 * stops if that is no longer this one. The Merge button names none.
+	 */
+	prNumber?: number;
 	/**
 	 * Re-verify checks are still green when the job leaves the queue. Set by the
 	 * auto-merge-when-green loop: its gate samples CI at ENQUEUE time, and the PR
@@ -61,6 +69,29 @@ export function preMergeGate(
 		}
 	}
 	return { proceed: true };
+}
+
+/**
+ * The task's own pull request, when that is what a terminal's `gh pr merge` asked
+ * for, else null. "Own" is the one of the branch checked out in the task's
+ * worktree, since that worktree is what the queue updates, pushes and merges. A
+ * command typed in another checkout (a second worktree, another repository), or
+ * naming another pull request, is not. gh itself resolves what was named (a
+ * number, URL or branch), and the URLs are compared: numbers repeat across
+ * repositories.
+ */
+export async function ownPullRequest(
+	worktreePath: string,
+	asked: { pr?: string; worktree?: string },
+): Promise<number | null> {
+	if (!asked.worktree) return null;
+	if (normalizeWorktreePath(asked.worktree) !== normalizeWorktreePath(worktreePath)) return null;
+	const [own, named] = await Promise.all([
+		findPr(worktreePath),
+		asked.pr ? findPr(worktreePath, asked.pr) : undefined,
+	]);
+	if (!own || (asked.pr && named?.url !== own.url)) return null;
+	return own.number;
 }
 
 export interface MergeQueueDeps {
@@ -136,10 +167,17 @@ export class MergeQueue {
 			// before touching anything. Skipping here (instead of letting GitHub
 			// reject the merge later) keeps a drafted/closed PR from being endlessly
 			// re-enqueued with a base-update push on every pass.
-			const gate = preMergeGate(
-				await prStatus(task.worktreePath),
-				input.verifyChecksGreen === true,
-			);
+			const pr = await prStatus(task.worktreePath);
+			if (input.prNumber != null && pr.prNumber !== input.prNumber) {
+				this.setStatus(task.id, null);
+				const found = pr.prNumber == null ? "no pull request" : `PR #${pr.prNumber}`;
+				return {
+					ok: false,
+					reason: "not-mergeable",
+					message: `asked for PR #${input.prNumber}, but this worktree's branch now has ${found}`,
+				};
+			}
+			const gate = preMergeGate(pr, input.verifyChecksGreen === true);
 			if (!gate.proceed) {
 				this.setStatus(task.id, null);
 				return { ok: false, reason: "not-mergeable", message: gate.message };

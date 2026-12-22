@@ -26,6 +26,7 @@ import {
 	diff,
 	errorMessage,
 	fileDiff,
+	headBranch,
 	GitCoreError,
 	getOriginUrl,
 	removeTask as gitRemoveTask,
@@ -52,6 +53,7 @@ import {
 	MIN_CLIENT_PROTOCOL,
 	NO_GIT_IDENTITY,
 	PROTOCOL_VERSION,
+	plainLine,
 	type RegisterProjectOptions,
 	type SettingsPatch,
 	type SettingsResult,
@@ -124,12 +126,8 @@ function checkLoopSchedule(input: { intervalMs?: number; cron?: string; timeZone
 
 /** Project display name from the repo's README H1 (md or HTML), if present. */
 function readmeTitle(repoPath: string): string | null {
-	const clean = (s: string) =>
-		s
-			.replace(/<[^>]+>/g, "")
-			.replace(/[*_`#]/g, "")
-			.trim()
-			.slice(0, 60);
+	// Read as a heading's text: a leading "1." is part of the name, a closing "#" is not.
+	const clean = (s: string) => plainLine(`# ${s.replace(/<[^>]+>/g, "")}`).slice(0, 60);
 	for (const f of ["README.md", "readme.md", "Readme.md"]) {
 		try {
 			const txt = readFileSync(join(repoPath, f), "utf8").slice(0, 4000);
@@ -708,7 +706,9 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		[CH.gitPush]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
-			await push({ worktreePath: task.worktreePath, branch: task.branch });
+			// Onto the branch checked out, not the one the task began with: a push there
+			// would put a second branch's commits on the first one's pull request.
+			await push({ worktreePath: task.worktreePath, branch: await headBranch(task) });
 			void engine.worktreeSweep.refresh(task.id, { force: true });
 		},
 		[CH.gitUpdate]: async (taskId: string) => {

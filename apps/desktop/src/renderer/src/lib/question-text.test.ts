@@ -41,4 +41,7 @@ test("preserves leading indentation in the context after the title", () => {
 
 test("headline strips the markdown marks", () => {
 	expect(headline("\n# Pick `one`")).toBe("Pick one");
+	expect(headline("**A shell of this task asks for TEST_SECRET**\n\nmore")).toBe(
+		"A shell of this task asks for TEST_SECRET",
+	);
 });

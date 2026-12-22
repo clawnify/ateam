@@ -19,6 +19,7 @@ export interface LocalMainResult {
 export interface MergeViaPRInput {
 	repoPath: string;
 	worktreePath: string;
+	/** The task's own branch, used only when the worktree's HEAD names none. */
 	branch: string;
 	baseBranch: string;
 	strategy: MergeStrategy;
@@ -137,6 +138,22 @@ export interface DetectMergedResult {
 }
 
 /**
+ * The branch a task's worktree is ON, not the one the task was created with: an
+ * agent often cuts a fresh branch inside its worktree (a loop opens one per run),
+ * and that is the branch whose PR gets merged. Detached HEAD, or HEAD on base
+ * itself, has no PR of its own, so keep the task's branch.
+ */
+export async function headBranch(input: {
+	worktreePath: string;
+	branch: string;
+	baseBranch: string;
+}): Promise<string> {
+	const git = worktreeGit(input.worktreePath);
+	const current = (await safeRaw(git, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+	return current && current !== "HEAD" && current !== input.baseBranch ? current : input.branch;
+}
+
+/**
  * Detect a merge that happened OUTSIDE Ateam — the agent ran `gh pr merge` in
  * its terminal, or the PR was merged on github.com. `gh pr view` is the
  * primary signal because squash/rebase merges rewrite the commits, so the
@@ -150,13 +167,7 @@ export async function detectMerged(input: {
 	baseBranch: string;
 }): Promise<DetectMergedResult> {
 	const git = worktreeGit(input.worktreePath);
-	// Ask about the branch the worktree is ON, not the one the task was created
-	// with: an agent often cuts a fresh branch inside its worktree (a loop opens
-	// one per run), and that is the branch whose PR gets merged. Detached HEAD,
-	// or HEAD on base itself, has no PR of its own, so keep the task's branch.
-	const current = (await safeRaw(git, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-	const branch =
-		current && current !== "HEAD" && current !== input.baseBranch ? current : input.branch;
+	const branch = await headBranch(input);
 	let tip = "";
 	try {
 		tip = (await git.raw(["rev-parse", branch])).trim();
@@ -290,15 +301,38 @@ export async function prStatus(worktreePath: string): Promise<PrStatus> {
 }
 
 /**
+ * The pull request gh finds from a worktree for `selector` (a number, URL or
+ * branch), or for the branch checked out there when none is given. Null when
+ * there is none, or gh can't say.
+ */
+export async function findPr(
+	worktreePath: string,
+	selector?: string,
+): Promise<{ number: number; url: string } | null> {
+	try {
+		// Behind "--", so a selector that starts with a dash is never read as an option.
+		const named = selector ? ["--", selector] : [];
+		const out = await gh(["pr", "view", "--json", "number,url", ...named], worktreePath);
+		const p = JSON.parse(out) as { number?: number; url?: string };
+		return p.number != null && p.url ? { number: p.number, url: p.url } : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Merge a task branch into base via a GitHub PR (Stage A, entirely remote-side
  * and therefore safe for every local worktree), then auto-update local base
  * (Stage B, via updateLocalMain).
  */
 export async function mergeViaPR(input: MergeViaPRInput): Promise<MergeResult> {
+	// The worktree's HEAD is what gets pushed and `gh pr view` reads its branch, so
+	// the branch pushed to must be that one too.
+	const branch = await headBranch(input);
 	// Ensure the branch is pushed and up to date on the remote.
 	const status = await trackingStatus(input.worktreePath);
 	if (!status || status.ahead > 0) {
-		await push({ worktreePath: input.worktreePath, branch: input.branch });
+		await push({ worktreePath: input.worktreePath, branch });
 	}
 
 	// Find an existing PR, or create one.
@@ -317,7 +351,7 @@ export async function mergeViaPR(input: MergeViaPRInput): Promise<MergeResult> {
 		prUrl = parsed.url ?? null;
 		alreadyMerged = parsed.state === "MERGED";
 	} catch {
-		const createArgs = ["pr", "create", "--base", input.baseBranch, "--head", input.branch];
+		const createArgs = ["pr", "create", "--base", input.baseBranch, "--head", branch];
 		if (input.title) {
 			createArgs.push("--title", input.title, "--body", input.body ?? "");
 		} else {

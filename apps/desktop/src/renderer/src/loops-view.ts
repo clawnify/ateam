@@ -79,22 +79,31 @@ export function loopColumn(task: LoopTask): KanbanColumn {
  * When the loop last did something: its last run or its task's last activity,
  * whichever is later. A run that fails records `lastRunAt` without touching the
  * task, and a task moves on its own when the agent asks a question, so neither
- * alone says "latest". 0 when it has never run.
+ * alone says "latest". A loop moved to another environment is a new row with no
+ * run and no task there, so it counts from its last update before the move. 0
+ * when it has never run.
  */
-export function loopUpdatedAt(loop: Pick<LoopDTO, "lastRunAt">, task: LoopTask): number {
-	return Math.max(loop.lastRunAt ?? 0, task?.lastEventAt ?? 0);
+export function loopUpdatedAt(
+	loop: Pick<LoopDTO, "lastRunAt" | "movedUpdatedAt">,
+	task: LoopTask,
+): number {
+	return Math.max(loop.lastRunAt ?? 0, loop.movedUpdatedAt ?? 0, task?.lastEventAt ?? 0);
 }
 
-/** The loops in the chosen order. Ties keep the incoming order. */
-export function sortLoops<L extends Pick<LoopDTO, "lastRunAt">>(
+/** The loops in the chosen order, the switched-off ones after all the active
+ *  ones. Ties keep the incoming order. */
+export function sortLoops<L extends Pick<LoopDTO, "enabled" | "lastRunAt" | "movedUpdatedAt">>(
 	loops: L[],
 	taskOf: (l: L) => LoopTask,
 	mode: LoopSortMode,
 ): L[] {
 	const at = (l: L) => loopUpdatedAt(l, taskOf(l));
 	const rank = (l: L) => LOOP_STATUS_RANK[loopColumn(taskOf(l))];
-	return [...loops].sort((a, b) =>
-		mode === "status" ? rank(a) - rank(b) || at(b) - at(a) : at(b) - at(a),
+	return [...loops].sort(
+		(a, b) =>
+			Number(b.enabled) - Number(a.enabled) ||
+			(mode === "status" ? rank(a) - rank(b) : 0) ||
+			at(b) - at(a),
 	);
 }
 

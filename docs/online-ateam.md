@@ -254,7 +254,9 @@ from where it moved, and its first run there starts a new task. The task it
 leaves is archived with its worktree. A run still going on the old machine isn't
 stopped, and the dialog says so. Both machines need a **v43** engine to carry
 the notes and archive the old task; with an older box the loop still moves, and
-the dialog says what stays behind.
+the dialog says what stays behind. In a list ordered by **Last updated**, the loop
+keeps its place after the move; on a box too old to report when it was last
+updated, it sits below the loops that have run until its first run there.
 
 > **Editing files by hand on the box.** A task's toolbar has an **Edit files**
 > button that opens VS Code *running on the box*, scoped to that task's worktree,

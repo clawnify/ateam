@@ -369,6 +369,8 @@ export class LoopRunner {
 				cron: cadence?.mode === "cron" ? cadence.pattern : null,
 				timeZone: cadence?.mode === "cron" ? cadence.timeZone : null,
 				lastRunAt: row.lastRunAt ?? null,
+				movedUpdatedAt:
+					typeof row.config?.movedUpdatedAt === "number" ? row.config.movedUpdatedAt : null,
 				nextRunAt: row.nextRunAt ?? null,
 				lastStatus: row.lastStatus ?? null,
 				lastSummary: row.lastSummary ?? null,

@@ -76,12 +76,17 @@ export function hookSessionId(body: string): string | undefined {
 export interface MergeRequestEvent {
 	terminalId: string;
 	strategy?: string;
+	/** The pull request named on the command line: a number, URL or branch. */
+	pr?: string;
+	/** Top of the git checkout the command was typed in. */
+	worktree?: string;
 }
 
 /**
  * Runs an agent's merge request through the queue and resolves with its
- * outcome, or null when the terminal belongs to no task (the shim then falls
- * back to the real `gh`).
+ * outcome, or null when it is not the queue's to merge: the terminal belongs to
+ * no task, or the command means another pull request than the task's own (the
+ * shim then falls back to the real `gh`).
  */
 export type MergeHandler = (e: MergeRequestEvent) => Promise<MergeEnqueueDTO | null>;
 
@@ -171,8 +176,9 @@ export interface HookServerStartOptions {
 /**
  * Tiny localhost HTTP server that agent hooks ping to report lifecycle events.
  * GET /hook/complete?terminalId=&eventType=&sessionId= → emits "hook".
- * GET /merge/request?terminalId=&strategy=          → answers once the merge
- *   settles: 200 merged, 409 not merged (the body says why), 404 no such task.
+ * GET /merge/request?terminalId=&strategy=&pr=&worktree= → answers once the merge
+ *   settles: 200 merged, 409 not merged (the body says why), 404 not the task's
+ *   own pull request, so not the queue's to merge.
  * GET-with-query is trivial to emit from a shell hook with no JSON escaping.
  */
 type BrowserRelay = (
@@ -631,7 +637,9 @@ export class HookServer extends EventEmitter {
 				}
 				if (req.method === "GET" && url.pathname === "/merge/request") {
 					const terminalId = url.searchParams.get("terminalId") ?? "";
-					const strategy = url.searchParams.get("strategy") ?? undefined;
+					const strategy = url.searchParams.get("strategy") || undefined;
+					const pr = url.searchParams.get("pr") || undefined;
+					const worktree = url.searchParams.get("worktree") || undefined;
 					if (!terminalId) {
 						res.writeHead(400);
 						res.end();
@@ -648,9 +656,14 @@ export class HookServer extends EventEmitter {
 						res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
 						res.end(`${body}\n`);
 					};
-					this.merge({ terminalId, strategy }).then(
+					this.merge({ terminalId, strategy, pr, worktree }).then(
 						(r) => {
-							if (!r) return text(404, "Ateam: this terminal belongs to no task.");
+							if (!r) {
+								return text(
+									404,
+									"Ateam: the queue merges only this task's own pull request. Passing the command to gh as typed.",
+								);
+							}
 							text(r.ok ? 200 : 409, describeMergeResult(r));
 						},
 						(err) =>
