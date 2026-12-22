@@ -36,7 +36,7 @@
 		"ios": {
 			"supportsTablet": true,
 			"bundleIdentifier": "com.clawnify.ateam",
-			"buildNumber": "50",
+			"buildNumber": "51",
 			"infoPlist": {
 				"ITSAppUsesNonExemptEncryption": false,
 				"UISupportedInterfaceOrientations~ipad": [
