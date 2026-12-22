@@ -1237,6 +1237,11 @@ export interface LoopDTO {
 	/** IANA zone the cron is read in: whoever set it, so a UTC box still fires at their 9:00. */
 	timeZone: string | null;
 	lastRunAt: number | null;
+	/** When a loop moved here from another environment was last updated there
+	 *  (`config.movedUpdatedAt`, set by the desktop's moveLoop). For ordering only:
+	 *  `lastRunAt` stays null until it runs here, since the schedule is computed
+	 *  from that. Absent from an engine that doesn't report it. */
+	movedUpdatedAt?: number | null;
 	nextRunAt: number | null;
 	lastStatus: "ok" | "error" | "done" | null;
 	lastSummary: string | null;

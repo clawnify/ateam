@@ -8,7 +8,7 @@ import {
 	sortLoops,
 } from "./loops-view";
 
-type L = { id: string; enabled: boolean; lastRunAt: number | null };
+type L = { id: string; enabled: boolean; lastRunAt: number | null; movedUpdatedAt?: number | null };
 type T = {
 	column: "todo" | "running" | "needs_attention" | "review" | "merged";
 	lastEventAt: number | null;
@@ -25,6 +25,10 @@ describe("loopUpdatedAt", () => {
 		expect(loopUpdatedAt({ lastRunAt: 100 }, { column: "review", lastEventAt: 300 })).toBe(300);
 		// A failed run stamps lastRunAt but leaves the task alone.
 		expect(loopUpdatedAt({ lastRunAt: 500 }, { column: "review", lastEventAt: 300 })).toBe(500);
+	});
+	test("a moved loop keeps its time from before the move until it runs again", () => {
+		expect(loopUpdatedAt({ lastRunAt: null, movedUpdatedAt: 300 }, null)).toBe(300);
+		expect(loopUpdatedAt({ lastRunAt: 500, movedUpdatedAt: 300 }, null)).toBe(500);
 	});
 	test("a loop that never ran is 0", () => {
 		expect(loopUpdatedAt({ lastRunAt: null }, null)).toBe(0);
@@ -43,9 +47,32 @@ describe("sortLoops", () => {
 	test("updated: latest first, never-run last", () => {
 		expect(sortLoops(loops, taskOf, "updated").map((l) => l.id)).toEqual(["c", "a", "b", "never"]);
 	});
-	test("a paused loop that just ran leads", () => {
-		const paused = [loop("old", 10), loop("fresh", 999, false)];
-		expect(sortLoops(paused, () => null, "updated").map((l) => l.id)).toEqual(["fresh", "old"]);
+	test("a loop moved to another environment keeps its place", () => {
+		const moved = { ...loop("moved", null), movedUpdatedAt: 500 };
+		expect(sortLoops([...loops, moved], taskOf, "updated").map((l) => l.id)).toEqual([
+			"c",
+			"moved",
+			"a",
+			"b",
+			"never",
+		]);
+	});
+	test("paused loops come after every active one, each group in the chosen order", () => {
+		const mixed = [
+			loop("off-old", 10, false),
+			loop("never", null),
+			loop("off-fresh", 999, false),
+			loop("on", 20),
+		];
+		expect(sortLoops(mixed, () => null, "updated").map((l) => l.id)).toEqual([
+			"on",
+			"never",
+			"off-fresh",
+			"off-old",
+		]);
+		// By status too: a paused loop that needs you is still below the active ones.
+		const byStatus = [loop("b", 50, false), loop("a", 100)];
+		expect(sortLoops(byStatus, taskOf, "status").map((l) => l.id)).toEqual(["a", "b"]);
 	});
 	test("status: Needs You first, then latest within a status; never-run is Backlog", () => {
 		expect(sortLoops(loops, taskOf, "status").map((l) => l.id)).toEqual(["b", "c", "a", "never"]);
