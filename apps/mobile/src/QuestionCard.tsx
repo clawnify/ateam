@@ -162,6 +162,7 @@ export function QuestionCard({
 	const answer = async (value: string | string[] | null) => {
 		setSending(true);
 		setError(null);
+		setFaceIdOff(false);
 		try {
 			await onAnswer({ taskId: task.id, questionId: q.id, answer: value });
 			setText("");
@@ -228,7 +229,8 @@ export function QuestionCard({
 						) : null}
 						{canSend && faceIdOff ? (
 							<Pressable
-								style={styles.secondary}
+								style={[styles.secondary, sending && styles.off]}
+								disabled={sending}
 								onPress={() => void Linking.openSettings()}
 								accessibilityRole="button"
 								accessibilityHint="Opens Ateam Go's page in Settings, where Face ID can be turned on"

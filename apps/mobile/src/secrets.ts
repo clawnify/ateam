@@ -105,7 +105,8 @@ export async function deleteSecret(name: string): Promise<void> {
 }
 
 /** Face ID can't run for this app: turned off for it in Settings (a "Don't Allow" on
- *  the first ask, which iOS keeps), not set up, or locked. The card offers Settings. */
+ *  the first ask, which iOS keeps), not set up, or locked after failed scans (the
+ *  passcode unlocks it). iOS doesn't say which here. The card offers Settings. */
 export class FaceIdOffError extends Error {}
 
 /** The value, after Face ID shows `prompt`. Throws when it was cancelled or is gone. */
@@ -120,7 +121,7 @@ export async function readSecret(name: string, prompt: string): Promise<string> 
 		// iOS shows nothing once Face ID is off for the app, so say where to turn it on.
 		if (!SecureStore.canUseBiometricAuthentication())
 			throw new FaceIdOffError(
-				"Not sent: Ateam Go can't use Face ID. Turn on Face ID for Ateam Go in Settings, then send it again.",
+				"Not sent: Ateam Go can't use Face ID. Turn on Face ID for Ateam Go in Settings, or if Face ID is locked, unlock your iPhone with its passcode. Then send it again.",
 			);
 		throw new Error("Not sent: Face ID didn't confirm it.");
 	}
