@@ -4,7 +4,7 @@
 // under an answer being typed; the other cards stay mounted (hidden) so a
 // half-typed answer survives a tab switch. Styled like the composer's
 // "Select agent" sheet (Composer.tsx, "Floating iOS 26 options sheet").
-import type { TaskDTO } from "@ateam/protocol";
+import { plainLine, type TaskDTO } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -158,7 +158,7 @@ export function WaitingBar({
 				<Text style={styles.barTitle}>Waiting on you · {tasks.length}</Text>
 				<Text style={styles.barLine} numberOfLines={1}>
 					{onOpenTask ? `${first.name}: ` : ""}
-					{headline.replace(/[*_`#]/g, "")}
+					{plainLine(headline)}
 				</Text>
 				<Feather name="chevron-up" size={15} color={C.muted} />
 			</Pressable>

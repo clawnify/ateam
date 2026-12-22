@@ -17,6 +17,7 @@ import {
 	CH,
 	type LeadProposal,
 	type ProjectDTO,
+	plainLine,
 	projectRepo,
 	relativeAge,
 	TASK_LINK_SCHEME,
@@ -312,10 +313,7 @@ function agentState(t: TaskDTO): string {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const firstLine = (text: string) =>
-	(text.split("\n").find((l) => l.trim()) ?? text)
-		.replace(/[*_`#]/g, "")
-		.trim()
-		.slice(0, 160);
+	plainLine(text.split("\n").find((l) => l.trim()) ?? text).slice(0, 160);
 
 /** A summary's room in get_board's one line per task. The board stays in the
  *  Lead's context, so a long one is cut there; read_task carries it whole. */
