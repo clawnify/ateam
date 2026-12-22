@@ -47,6 +47,10 @@ test("marks the old cleanups dropped are still dropped", () => {
 	expect(plainLine("***")).toBe("");
 	expect(plainLine("___")).toBe("");
 	expect(plainLine("- - -")).toBe("");
+	expect(plainLine("> ---")).toBe("");
+	expect(plainLine("*a **b** c*")).toBe("a b c");
+	expect(plainLine("_a __b__ c_")).toBe("a b c");
+	expect(plainLine("_**hello**_")).toBe("hello");
 });
 
 test("a heading's text and code spans are kept as written", () => {
@@ -55,4 +59,7 @@ test("a heading's text and code spans are kept as written", () => {
 	expect(plainLine("Check `__init__.py`?")).toBe("Check __init__.py?");
 	expect(plainLine("**Delete `build_cache/*`?**")).toBe("Delete build_cache/*?");
 	expect(plainLine("Keep `/*foo*/` and `_private_`?")).toBe("Keep /*foo*/ and _private_?");
+	const long = `run_${"x".repeat(240)}_now`;
+	expect(plainLine(`Try \`_${long}_\`?`)).toBe(`Try _${long}_?`);
+	expect(plainLine("\uE000 run `make_it`")).toBe("\uE000 run make_it");
 });

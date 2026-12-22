@@ -6,11 +6,15 @@
 const LEAD = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])(?:\s+|$))*(#{1,6}(?:\s+|$))?/;
 /** A `---`, `***` or `___` rule: nothing to show. */
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
-/** Emphasis, looked for over at most 200 characters: an open-ended search made a
+/** Emphasis by the length of its marks, longest first, so `*a **b** c*` pairs its
+ *  own marks. Looked for over at most 200 characters: an open-ended search made a
  *  long line of unclosed markers take seconds. Longer emphasis keeps its marks. */
-const EMPHASIS = /(^|[^\w*])(\*{1,3}|_{1,3})(\S(?:.{0,198}?\S)?)\2(?![\w*])/g;
-/** Stands in for a code span while emphasis is dropped (a private-use character). */
-const CODE = "\uE000";
+const EMPHASIS = ["\\*{3}|_{3}", "\\*{2}|_{2}", "\\*|_"].map(
+	(marks) => new RegExp(`(^|[^\\w*])(${marks})(\\S(?:.{0,198}?\\S)?)\\2(?![\\w*])`, "g"),
+);
+/** Stands in for a code span while emphasis is dropped: a noncharacter, which
+ *  Unicode keeps for a program's own use, so it is not in real text. */
+const CODE = "\uFDD0";
 
 /**
  * Drops a heading, list or quote marker, code ticks, and the `*` or `_` that
@@ -19,18 +23,20 @@ const CODE = "\uE000";
  * `snake_case`, `` `__init__.py` `` and `5 * 3` stay as written.
  */
 export function plainLine(line: string): string {
-	if (RULE.test(line)) return "";
 	const lead = LEAD.exec(line);
 	let text = line.slice(lead?.[0].length ?? 0);
+	if (!lead?.[1] && RULE.test(text)) return "";
 	// A heading's closing hashes, as in `## Pick one ##`.
 	if (lead?.[1]) text = text.replace(/(^|\s)#+\s*$/, "");
 	const code: string[] = [];
-	text = text.replace(/`([^`]{1,200})`/g, (_, inner: string) => {
+	text = text.replace(/`([^`]+)`/g, (_, inner: string) => {
 		code.push(inner);
 		return CODE;
 	});
-	// Twice, for emphasis inside emphasis: `**_both_**`.
-	text = text.replace(/`+/g, "").replace(EMPHASIS, "$1$3").replace(EMPHASIS, "$1$3");
+	text = text.replace(/`+/g, "");
+	// Twice, for emphasis inside emphasis in either order: `**_both_**`, `_**both**_`.
+	for (let pass = 0; pass < 2; pass++)
+		for (const emphasis of EMPHASIS) text = text.replace(emphasis, "$1$3");
 	let i = 0;
-	return text.replace(/\uE000/g, () => code[i++] ?? "").trim();
+	return text.replace(/\uFDD0/g, () => code[i++] ?? "").trim();
 }
