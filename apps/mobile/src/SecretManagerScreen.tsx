@@ -154,6 +154,7 @@ export function SecretManagerScreen({
 
 					{connected ? (
 						<Pressable
+							style={busy && styles.disabled}
 							onPress={disconnect}
 							disabled={busy}
 							hitSlop={8}

@@ -201,8 +201,15 @@ async function credential({ manager }: ConnectedManager, prompt: string): Promis
 	return JSON.parse(kept) as ManagerValues;
 }
 
-/** Counts disconnects, so one made while a connection is being checked wins. */
-let disconnects = 0;
+/** Each connect and disconnect takes a number, and their writes run one at a time:
+ *  the last one asked for wins, also over a connection still being checked. */
+let latest = 0;
+let writing: Promise<unknown> = Promise.resolve();
+function inTurn<T>(write: () => Promise<T>): Promise<T> {
+	const run = writing.then(write);
+	writing = run.catch(() => {});
+	return run;
+}
 
 /** Read `manager` from now on, once it accepts `typed`; answers how many secrets it
  *  shows there. Secret fields left empty keep what this phone has, after Face ID. */
@@ -211,7 +218,7 @@ export async function connectManager(
 	typed: ManagerValues,
 ): Promise<number> {
 	needFaceId();
-	const asked = disconnects;
+	const mine = ++latest;
 	const isSecret = (key: string) => manager.fields.some((f) => f.key === key && f.secret);
 	const before = (await load()).manager;
 	const filled = Object.fromEntries(Object.entries(typed).filter(([, v]) => v.trim()));
@@ -222,20 +229,27 @@ export async function connectManager(
 		: {};
 	const values = manager.clean({ ...kept, ...filled });
 	const count = await manager.check(values);
-	if (asked !== disconnects) throw new Error(`${manager.label} was disconnected meanwhile.`);
 	const part = (secret: boolean) =>
 		Object.fromEntries(Object.entries(values).filter(([k]) => isSecret(k) === secret));
-	await keep(CREDENTIAL_KEY, JSON.stringify(part(true)));
-	await AsyncStorage.setItem(MANAGER_KEY, JSON.stringify({ id: manager.id, values: part(false) }));
-	set({ ...(await load()), manager: { manager, values: part(false) } });
-	return count;
+	return inTurn(async () => {
+		if (mine !== latest) throw new Error(`${manager.label} was changed or disconnected meanwhile.`);
+		await keep(CREDENTIAL_KEY, JSON.stringify(part(true)));
+		await AsyncStorage.setItem(
+			MANAGER_KEY,
+			JSON.stringify({ id: manager.id, values: part(false) }),
+		);
+		set({ ...(await load()), manager: { manager, values: part(false) } });
+		return count;
+	});
 }
 
 export async function disconnectManager(): Promise<void> {
-	disconnects++;
-	await SecureStore.deleteItemAsync(CREDENTIAL_KEY, OPTIONS);
-	await AsyncStorage.removeItem(MANAGER_KEY);
-	set({ ...(await load()), manager: null });
+	latest++;
+	return inTurn(async () => {
+		await SecureStore.deleteItemAsync(CREDENTIAL_KEY, OPTIONS);
+		await AsyncStorage.removeItem(MANAGER_KEY);
+		set({ ...(await load()), manager: null });
+	});
 }
 
 /** Reads `name` with Face ID and sends it to the box that runs `task`, as the
