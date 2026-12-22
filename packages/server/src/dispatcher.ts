@@ -26,6 +26,7 @@ import {
 	diff,
 	errorMessage,
 	fileDiff,
+	headBranch,
 	GitCoreError,
 	getOriginUrl,
 	removeTask as gitRemoveTask,
@@ -705,7 +706,9 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		},
 		[CH.gitPush]: async (taskId: string) => {
 			const task = requireTask(services, taskId);
-			await push({ worktreePath: task.worktreePath, branch: task.branch });
+			// Onto the branch checked out, not the one the task began with: a push there
+			// would put a second branch's commits on the first one's pull request.
+			await push({ worktreePath: task.worktreePath, branch: await headBranch(task) });
 			void engine.worktreeSweep.refresh(task.id, { force: true });
 		},
 		[CH.gitUpdate]: async (taskId: string) => {

@@ -116,11 +116,20 @@ exit 0
  * A `gh` shim placed FIRST on each agent's PATH. It intercepts `gh pr merge`
  * and routes it into Ateam's merge queue (so two agents merging into the same
  * base can't race); every other gh call passes straight through to the real gh.
+ *
+ * The queue merges one thing: the pull request of the task's own worktree, with a
+ * strategy. So only a command that asks for exactly that goes there. Any other
+ * option (`--auto`, `--match-head-commit`, `--subject`, `-R`, `--help`, or one gh
+ * adds later) sends the command to the real gh untouched, because the queue would
+ * drop it: `gh pr merge 1 --repo other/repo` used to merge the task's own PR. The
+ * PR named and the worktree it was typed in go to the engine, which answers 404
+ * when they are not the task's own (see ownPullRequest in merge-queue.ts).
+ *
  * It waits for the queue's verdict and prints it, exiting non-zero when nothing
  * merged (a conflict, a closed PR, an error), so the agent that asked can act on
- * it. Only an unreachable app (curl exit 7) or a terminal that belongs to no
- * task falls back to a real merge: a timeout or dropped connection may leave a
- * job running, and a second real merge must not race it.
+ * it. After asking, only an unreachable app (curl exit 7) or that 404 falls back
+ * to a real merge: a timeout or dropped connection may leave a job running, and a
+ * second real merge must not race it.
  * Only agent PTYs get this dir on PATH — the main process keeps the real gh.
  */
 const GH_SHIM = `#!/bin/sh
@@ -132,31 +141,44 @@ SHIM_DIR="\${ATEAM_HOOKS_DIR:-}"
 REALPATH=$(printf '%s' "$PATH" | awk -v RS=: -v d="$SHIM_DIR" 'NF && $0!=d' | paste -sd: -)
 REAL_GH=$(PATH="$REALPATH" command -v gh 2>/dev/null)
 
-if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ -n "$PORT" ] && [ -n "$TID" ]; then
+QUEUE=""
+if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ -n "$PORT" ] && [ -n "$TID" ] && [ -z "\${GH_REPO:-}" ]; then
+	QUEUE=1
 	STRAT=""
+	PR=""
+	N=0
 	for a in "$@"; do
+		N=$((N + 1))
+		[ "$N" -le 2 ] && continue
 		case "$a" in
-			--squash) STRAT=squash ;;
-			--merge) STRAT=merge ;;
-			--rebase) STRAT=rebase ;;
+			-s|--squash) STRAT=squash ;;
+			-m|--merge) STRAT=merge ;;
+			-r|--rebase) STRAT=rebase ;;
+			-*|"") QUEUE="" ;;
+			*) [ -n "$PR" ] && QUEUE=""; PR="$a" ;;
 		esac
 	done
-	echo "Ateam: merging through the queue (merges into a base branch run one at a time)..." >&2
-	OUT=$(curl -s -m 900 -w '\\n%{http_code}' "http://127.0.0.1:\${PORT}/merge/request?terminalId=\${TID}&strategy=\${STRAT}")
+fi
+
+if [ -n "$QUEUE" ]; then
+	echo "Ateam: asking the merge queue (merges into a base branch run one at a time)..." >&2
+	OUT=$(curl -s -m 900 -w '\\n%{http_code}' -G "http://127.0.0.1:\${PORT}/merge/request" \\
+		--data-urlencode "terminalId=$TID" --data-urlencode "strategy=$STRAT" --data-urlencode "pr=$PR" \\
+		--data-urlencode "worktree=$(git rev-parse --show-toplevel 2>/dev/null)")
 	RC=$?
 	if [ "$RC" -eq 0 ]; then
 		CODE=$(printf '%s\\n' "$OUT" | tail -n 1)
 		MSG=$(printf '%s\\n' "$OUT" | sed '$d')
 		case "$CODE" in
 			200) printf '%s\\n' "$MSG"; exit 0 ;;
-			404) ;;
+			404) printf '%s\\n' "$MSG" >&2 ;;
 			*) printf '%s\\n' "$MSG" >&2; exit 1 ;;
 		esac
 	elif [ "$RC" -ne 7 ]; then
 		echo "Ateam: no answer from the merge queue (curl exit $RC); the merge may still be running. Check the board before running 'gh pr merge' again." >&2
 		exit 1
 	fi
-	# App unreachable, or not a task terminal: fall through to a real merge.
+	# App unreachable, or not the task's own pull request: fall through to a real merge.
 fi
 
 if [ -n "$REAL_GH" ]; then
