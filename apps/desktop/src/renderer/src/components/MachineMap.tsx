@@ -43,7 +43,9 @@ const errorText = (e: unknown) =>
 const REFRESH_MS = 5_000;
 /** Below this width the columns stack and each card says which browser it uses. */
 const STACK_BELOW = 560;
-const MAC = "\0mac";
+// This Mac among the box aliases: an alias has no space. Not a control character, which
+// CSS.escape replaces, so the wire to this Mac's Chrome would never find its end.
+const MAC = "this mac";
 
 type Use = { host: string | null; access: BrowserAccess };
 type Drag =
@@ -464,8 +466,8 @@ export function MachineMap({
 		const map = mapRef.current;
 		if (!map) return;
 		const r = map.getBoundingClientRect();
-		setStacked(r.width < STACK_BELOW);
-		if (r.width < STACK_BELOW) return setWires([]);
+		const narrow = r.width < STACK_BELOW;
+		setStacked(narrow);
 		const at = (el: Element) => {
 			const b = el.getBoundingClientRect();
 			return { x: b.left + b.width / 2 - r.left, y: b.top + b.height / 2 - r.top };
@@ -475,7 +477,8 @@ export function MachineMap({
 			return `M${a.x + 8},${a.y} C${a.x + 8 + dx},${a.y} ${b.x - 10 - dx},${b.y} ${b.x - 10},${b.y}`;
 		};
 		const next: { id: string; d: string }[] = [];
-		for (const port of map.querySelectorAll<HTMLElement>("[data-port]")) {
+		// Stacked, no wire is drawn.
+		for (const port of narrow ? [] : map.querySelectorAll<HTMLElement>("[data-port]")) {
 			const worker = port.dataset.port ?? "";
 			if (drag?.kind === "wire" && drag.worker === worker) continue;
 			const u = browserOf(worker);
@@ -485,7 +488,7 @@ export function MachineMap({
 			);
 			if (into) next.push({ id: worker, d: curve(at(port), at(into)) });
 		}
-		if (drag?.kind === "wire") {
+		if (!narrow && drag?.kind === "wire") {
 			const port = map.querySelector(`[data-port="${CSS.escape(drag.worker)}"]`);
 			if (port)
 				next.push({
@@ -493,6 +496,7 @@ export function MachineMap({
 					d: curve(at(port), { x: drag.x - r.left, y: drag.y - r.top }),
 				});
 		}
+		// This runs after every render: only a real change may set state, or it never ends.
 		setWires((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
 	};
 	// Every render can move a tile, so the wires are measured again after each one.
