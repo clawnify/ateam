@@ -662,6 +662,7 @@ export function CreateBoxScreen({
 			</View>
 			<ScrollView
 				contentContainerStyle={styles.content}
+				automaticallyAdjustKeyboardInsets
 				keyboardShouldPersistTaps="handled"
 				showsVerticalScrollIndicator={false}
 			>

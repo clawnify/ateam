@@ -150,6 +150,7 @@ export function BoxesScreen({
 			</View>
 
 			<ScrollView
+				automaticallyAdjustKeyboardInsets
 				contentContainerStyle={styles.content}
 				showsVerticalScrollIndicator={false}
 				// Scrolling the list closes an open card, like iOS Mail.

@@ -568,6 +568,7 @@ function ConnectionScreen({
 
 			<ScrollView
 				contentContainerStyle={styles.formContent}
+				automaticallyAdjustKeyboardInsets
 				showsVerticalScrollIndicator={false}
 				keyboardShouldPersistTaps="handled"
 			>

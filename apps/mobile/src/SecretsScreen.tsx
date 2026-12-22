@@ -74,6 +74,7 @@ export function SecretsScreen({ onClose }: { onClose: () => void }) {
 			</View>
 			<ScrollView
 				contentContainerStyle={styles.scroll}
+				automaticallyAdjustKeyboardInsets
 				keyboardShouldPersistTaps="handled"
 				keyboardDismissMode="interactive"
 			>

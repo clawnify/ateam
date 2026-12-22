@@ -75,6 +75,7 @@ export function SecretManagerScreen({
 			</View>
 			<ScrollView
 				contentContainerStyle={styles.scroll}
+				automaticallyAdjustKeyboardInsets
 				keyboardShouldPersistTaps="handled"
 				keyboardDismissMode="interactive"
 			>
