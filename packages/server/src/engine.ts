@@ -52,7 +52,7 @@ import {
 } from "./login-env";
 import { applySetStatus, buildBoardView } from "./loops/board-signals";
 import { LoopRunner } from "./loops/runner";
-import { MergeQueue } from "./merge-queue";
+import { MergeQueue, ownPullRequest } from "./merge-queue";
 import {
 	capPeers,
 	peerAddress,
@@ -1153,7 +1153,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	// Agent ran `gh pr merge` in its terminal → the gh shim routed it here.
 	// Resolve the task from the terminal and enqueue, so terminal merges and the
 	// in-app Merge button share one serialized queue per base branch. The outcome
-	// goes back to the shim, so the agent reads it in its own terminal.
+	// goes back to the shim, so the agent reads it in its own terminal. A command
+	// that means any other pull request is not ours to answer: null hands it back.
 	hooks.setMergeHandler(async (e: MergeRequestEvent) => {
 		const session = repo.getSessionByTerminal(db, e.terminalId);
 		if (!session) return null;
@@ -1161,6 +1162,8 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		if (!task) return null;
 		const project = repo.getProject(db, task.projectId);
 		if (!project) return null;
+		const prNumber = await ownPullRequest(task.worktreePath, e);
+		if (prNumber === null) return null;
 		const { engine: settings } = readSettings().settings;
 		const requested = e.strategy ?? "";
 		const strategy = (
@@ -1168,6 +1171,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		) as MergeStrategy;
 		return mergeQueue.enqueue({
 			task,
+			prNumber,
 			repoPath: project.repoPath,
 			strategy,
 			updateStrategy: settings.defaultUpdateStrategy,

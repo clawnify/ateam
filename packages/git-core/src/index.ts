@@ -12,7 +12,7 @@ export type {
 	MergeViaPRInput,
 	PrStatus,
 } from "./merge";
-export { detectMerged, mergeViaPR, prStatus, updateLocalMain } from "./merge";
+export { detectMerged, findPr, headBranch, mergeViaPR, prStatus, updateLocalMain } from "./merge";
 export type { GithubRepo, ProjectInfo, RemoteRepo } from "./project";
 
 export {

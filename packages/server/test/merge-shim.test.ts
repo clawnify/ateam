@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeEnqueueDTO } from "@ateam/protocol";
@@ -34,11 +34,17 @@ describe("gh shim → /merge/request", () => {
 			return r;
 		});
 
-	const runShim = async (port: number) => {
+	const runShim = async (
+		port: number,
+		args = ["--squash"],
+		opts: { cwd?: string; env?: Record<string, string> } = {},
+	) => {
 		const { hooksDir, realBin } = await dirs;
 		// Async on purpose: the hook server answering it lives in this process.
-		const p = Bun.spawn([join(hooksDir, "gh"), "pr", "merge", "--squash", "--auto"], {
+		const p = Bun.spawn([join(hooksDir, "gh"), "pr", "merge", ...args], {
+			cwd: opts.cwd,
 			env: {
+				...opts.env,
 				PATH: `${hooksDir}:${realBin}:/usr/bin:/bin`,
 				ATEAM_HOOK_PORT: String(port),
 				ATEAM_TERMINAL_ID: "term-1",
@@ -60,7 +66,8 @@ describe("gh shim → /merge/request", () => {
 		const r = await runShim(await started);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain("merged PR #42");
-		expect(lastRequest).toEqual({ terminalId: "term-1", strategy: "squash" });
+		expect(lastRequest).toMatchObject({ terminalId: "term-1", strategy: "squash" });
+		expect(lastRequest?.pr).toBeUndefined();
 	});
 
 	it("hands a conflict back to the agent with the files, exit 1", async () => {
@@ -82,11 +89,64 @@ describe("gh shim → /merge/request", () => {
 		expect(r.err).toContain("push rejected");
 	});
 
-	it("falls through to the real gh for a terminal that is no task's", async () => {
+	it("sends the pull request named and the checkout it was typed in", async () => {
+		const { root } = await dirs;
+		const checkout = join(root, "a checkout");
+		await mkdir(join(checkout, "src"), { recursive: true });
+		await Bun.$`git init -q ${checkout}`;
+		answer({ ok: true, prNumber: 7, prUrl: null });
+
+		await runShim(await started, ["7", "-s"], { cwd: join(checkout, "src") });
+		expect(lastRequest).toEqual({
+			terminalId: "term-1",
+			strategy: "squash",
+			pr: "7",
+			worktree: await realpath(checkout),
+		});
+
+		const url = "https://github.com/acme/demo/pull/7?a=1&strategy=merge";
+		await runShim(await started, [url, "--rebase"], { cwd: checkout });
+		expect(lastRequest).toMatchObject({ strategy: "rebase", pr: url });
+	});
+
+	it("falls through to the real gh for what is not the task's own pull request", async () => {
 		answer(null);
-		const r = await runShim(await started);
+		const r = await runShim(await started, ["12", "--squash"]);
 		expect(r.code).toBe(0);
-		expect(r.out).toContain("REAL GH pr merge --squash --auto");
+		expect(r.err).toContain("only this task's own pull request");
+		expect(r.out).toContain("REAL GH pr merge 12 --squash");
+	});
+
+	// The queue takes a pull request and a strategy. Anything else it would drop,
+	// and has: `1 --repo other/repo` merged the task's own pull request.
+	for (const args of [
+		["1", "--repo", "acme/other", "--squash", "--delete-branch"],
+		["3", "-R", "acme/other", "--squash"],
+		["7", "--squash", "--auto"],
+		["7", "--squash", "--match-head-commit", "abc123"],
+		["7", "--squash", "--subject", "A title", "--body", "Some text"],
+		["7", "--squash", "--body-file", "notes.md"],
+		["7", "--disable-auto"],
+		["--help"],
+		["7", "8", "--squash"],
+		["", "--squash"],
+	]) {
+		it(`leaves '${args.join(" ")}' to the real gh, unasked and unchanged`, async () => {
+			answer({ ok: true, prNumber: 42, prUrl: null });
+			lastRequest = undefined;
+			const r = await runShim(await started, args);
+			expect(r.out).toBe(`REAL GH pr merge ${args.join(" ")}\n`);
+			expect(r.err).toBe("");
+			expect(lastRequest).toBeUndefined();
+		});
+	}
+
+	it("leaves a merge aimed at another repository by GH_REPO to the real gh", async () => {
+		answer({ ok: true, prNumber: 42, prUrl: null });
+		lastRequest = undefined;
+		const r = await runShim(await started, ["7", "--squash"], { env: { GH_REPO: "acme/other" } });
+		expect(r.out).toContain("REAL GH pr merge 7 --squash");
+		expect(lastRequest).toBeUndefined();
 	});
 
 	it("falls through to the real gh when the app is unreachable", async () => {
