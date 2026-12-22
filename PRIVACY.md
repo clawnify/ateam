@@ -54,7 +54,9 @@ projects even while one is asleep, and never asks you to retype a machine. Apart
 from the provider key and machine name, which go to that provider as described
 below, the SSH login, which goes only to its own machine, and the secrets you
 save, which go only to your own machines as described below, it never leaves the
-device, and deleting the app deletes it.
+device. Deleting the app deletes it, except that iOS may keep what is in the
+Keychain: to be sure that goes too, remove your keys, machines and secrets in the
+app before you delete it.
 
 The Ateam desktop app stores your projects, tasks, and settings in a local
 database on your computer. That data likewise never leaves your machine through
