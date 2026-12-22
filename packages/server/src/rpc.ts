@@ -555,7 +555,13 @@ export function serveRpc(
 			const requests = engine.services.secrets;
 			if (!phone || !requests || !opts.secretHolders)
 				throw new Error("Only a phone paired with this private box can do that.");
-			if (method === CH.secretsHold) return opts.secretHolders.set(phone, client, args[0]);
+			if (method === CH.secretsHold)
+				return opts.secretHolders.set(
+					phone,
+					client,
+					args[0],
+					(args[1] as { any?: unknown } | null | undefined)?.any === true,
+				);
 			return requests.answer(args[0], args[1]);
 		}
 		if (method === CH.sharedBrowserCall) {

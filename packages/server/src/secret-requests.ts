@@ -3,7 +3,8 @@
 //
 // - the linked Mac that reads secrets (links.ts macSecret: Touch ID there, then a
 //   command you set), asked as soon as the request is made;
-// - a paired phone that holds NAME (Ateam Go: Face ID, then a value you saved),
+// - a paired phone that holds NAME (Ateam Go: Face ID, then a value you saved, or
+//   one it reads from your secrets manager, for which it may be asked any name),
 //   which answers whenever it is open, since nothing can wake it.
 //
 // So a request outlives the run that made it. It is filed on its task as a
@@ -76,6 +77,8 @@ interface Request extends SecretRequestView {
 	expiresAt: number;
 	value?: string;
 	reason?: string;
+	/** A phone's secrets manager has no such name: only the Mac can still send it. */
+	missing?: boolean;
 	/** The Mac's prompt while it is up. */
 	mac?: AbortController;
 	waiters: Set<() => void>;
@@ -137,7 +140,7 @@ export class SecretRequests {
 			const phone = this.sources.phone(name).holds;
 			if (!mac && !phone)
 				throw new Error(
-					`no device of yours holds ${name}. Save it in Ateam Go (Boxes → Secrets on this phone), or link a Mac that reads secrets (Ateam on the Mac: Settings → Boxes → Secrets for boxes).`,
+					`no device of yours holds ${name}. Save it or connect your secrets manager in Ateam Go (Boxes → Secrets on this phone), or link a Mac that reads secrets (Ateam on the Mac: Settings → Boxes → Secrets for boxes).`,
 				);
 			if (this.byId.size >= MAX_SECRET_REQUESTS)
 				throw new Error("Too many secret requests are waiting on this box. Try again later.");
@@ -185,7 +188,7 @@ export class SecretRequests {
 				// Not final even when Touch ID was turned down: the Mac reports a cancel, a
 				// lock and a lockout alike (promptTouchID documents no reasons), and
 				// Decline on the card ends it anyway.
-				if (this.sources.phone(r.name).holds) this.wake(r);
+				if (!r.missing && this.sources.phone(r.name).holds) this.wake(r);
 				else this.settle(r, { reason: e instanceof Error ? e.message : String(e) });
 			},
 		);
@@ -266,14 +269,23 @@ export class SecretRequests {
 		return typeof id === "string" && this.byId.get(id)?.state === "pending";
 	}
 
-	/** A device's answer: the value, or a decline. */
+	/** A device's answer: the value, a decline, or (v50) that its secrets manager has
+	 *  no such name, which ends the request unless the Mac may still send it. */
 	answer(id: unknown, reply: unknown): void {
 		const r = typeof id === "string" ? this.byId.get(id) : undefined;
 		if (!r || r.state !== "pending" || r.expiresAt <= this.now())
 			throw new Error("This request is no longer waiting.");
-		const a = reply as { value?: unknown; decline?: unknown } | null;
+		const a = reply as { value?: unknown; decline?: unknown; missing?: unknown } | null;
 		if (a?.decline === true) {
 			this.settle(r, { reason: "Not approved." });
+			return;
+		}
+		if (a?.missing === true) {
+			r.missing = true;
+			if (!r.mac)
+				this.settle(r, {
+					reason: `${r.name} is not in the secrets manager Ateam Go reads. Check the name.`,
+				});
 			return;
 		}
 		if (typeof a?.value !== "string" || !a.value || Buffer.byteLength(a.value) > MAX_SECRET_BYTES)
@@ -307,12 +319,18 @@ export class SecretRequests {
 	}
 }
 
+/** In a holder's names: it may be asked any name. */
+const ANY_NAME = "*";
+
 /**
  * Which secret names each paired phone holds (names only), kept in the box's data
  * folder so a request can be made while the phone is away. A device that is no
- * longer paired is left out.
+ * longer paired is left out. One that reads a secrets manager may be asked any
+ * name (v50): it can't list them without Face ID, so it says so instead.
  */
 export class SecretHolders {
+	/** ANY_NAME among them: any name. No secret can be called that, so a box put back
+	 *  on v49 reads the file as before. */
 	private held: Record<string, string[]>;
 	/** Each connection that said what it holds, and its device. */
 	private readonly online = new Map<string, string>();
@@ -337,12 +355,13 @@ export class SecretHolders {
 		}
 	}
 
-	/** `device` says, on `connection`, that it holds `names`. */
-	set(device: string, connection: string, names: unknown): void {
+	/** `device` says, on `connection`, that it holds `names`, and with `any` that it
+	 *  may be asked every other name too. */
+	set(device: string, connection: string, names: unknown, any = false): void {
 		if (!Array.isArray(names) || names.length > 500) throw new Error("Invalid secret names.");
 		if (names.some((n) => typeof n !== "string" || !SECRET_NAME.test(n)))
 			throw new Error("Invalid secret names.");
-		this.held[device] = [...new Set(names as string[])];
+		this.held[device] = [...new Set(names as string[]), ...(any ? [ANY_NAME] : [])];
 		this.online.set(connection, device);
 		writeFileSync(this.file, JSON.stringify(this.held), { mode: 0o600 });
 	}
@@ -355,7 +374,10 @@ export class SecretHolders {
 		const paired = this.paired();
 		const holders = new Set(
 			Object.entries(this.held)
-				.filter(([device, names]) => paired.has(device) && names.includes(name))
+				.filter(
+					([device, names]) =>
+						paired.has(device) && (names.includes(name) || names.includes(ANY_NAME)),
+				)
 				.map(([device]) => device),
 		);
 		return {

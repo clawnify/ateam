@@ -820,6 +820,17 @@ Two devices can send it. The box asks every one that can, and the first to answe
   The phone tells each box it is paired with which names it holds, never a value. A
   request shows in the **Waiting on you** sheet, which opens by itself when the app is
   open. **Send with Face ID** sends it straight down that box's own connection.
+- **Ateam Go, from your secrets manager (v50).** Under **Boxes → Secrets on this phone**,
+  connect **Infisical** (US, EU or your own server) and there is nothing to paste per
+  secret or to keep in sync. The phone keeps one credential, a machine identity's
+  universal auth client ID and secret, in its keychain behind Face ID. Each time you send,
+  it signs in, reads that one value from the project, environment and folder you chose,
+  sends it to that box, and revokes the access token. The value is never stored on the
+  phone. Give the identity read access to only that folder: it is the limit on what a box
+  can ask for. Since only Face ID unlocks the credential, the phone can't list the names,
+  so it tells the box it may be asked any name. A name that isn't there still shows a
+  card; once you approve it, the command is told the name doesn't exist. A value saved on
+  the phone under the same name is sent instead. The box needs v50 too.
 - **The box must be private** (paired with your devices), and Ateam Go must be paired with
   it. A phone that reaches the box over SSH can't send secrets yet: the box can't tell
   which phone it is.
@@ -851,7 +862,7 @@ What a run does:
 - **Nothing is kept.** A value sent is held in the box's memory until the asking terminal
   takes it, at most 10 minutes, and goes when that terminal closes. It is never written to
   disk or logged. The Mac logs which secret went to which box and task, never the value.
-  Values are capped at 64 KB (2 KB on the phone, the keychain's limit).
+  Values are capped at 64 KB (2 KB for one saved on the phone, the keychain's limit).
 - **Limits:** at most 20 requests waiting on a box. On the Mac: one prompt at a time, at
   most two waiting per box, and two minutes to answer. After a Mac request that sent
   nothing (declined, or the command failed), that terminal waits 30 seconds before the

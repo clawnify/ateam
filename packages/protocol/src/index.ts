@@ -246,7 +246,13 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // after Face ID; anyone can decline it with tasks:answerQuestion. A phone sends
 // secrets:hold only to a box of v49 (FEATURE_MIN_VERSION.phoneSecrets); an older
 // client draws the question like any other, with its Decline option.
-export const PROTOCOL_VERSION = 49;
+// v50: a phone that reads your secrets manager may be asked any name. It can't list
+// them without Face ID, so it says secrets:hold(names, { any: true }) and the box
+// then files a request for whatever name a terminal asks. A v49 box ignores the
+// second argument and still asks only for the names it was told. Such a name may
+// not exist: the phone then answers { missing: true }, which a v49 box refuses
+// (FEATURE_MIN_VERSION.phoneSecretsAny), so the phone doesn't send it there.
+export const PROTOCOL_VERSION = 50;
 
 /** A secret's name, as `ateam secret NAME` takes it and a device keeps it (v49):
  *  a shell variable's name, plus `.` and `-`. */
@@ -567,6 +573,9 @@ export const FEATURE_MIN_VERSION = {
 	/** v49 added secrets:hold and secrets:answer. An older box answers "Unknown
 	 *  method", so the phone tells it nothing. */
 	phoneSecrets: 49,
+	/** v50 added `any` to secrets:hold and `missing` to secrets:answer. An older box
+	 *  asks only for names it was told, and refuses `missing`. */
+	phoneSecretsAny: 50,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;

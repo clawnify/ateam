@@ -43,7 +43,11 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
 - secrets you save under Boxes, then Secrets on this phone: each one's name,
   kept with the app's other settings, and its value, kept in the iOS Keychain
   on this device only (not backed up or synced) and readable only with the
-  Face ID set up when you saved it. Removing a secret deletes both, and
+  Face ID set up when you saved it. Removing a secret deletes both,
+- if you connect a secrets manager there, its address, the client ID, and which
+  project, environment and folder to read, kept with the app's other settings, and
+  the client secret, kept in the iOS Keychain the same way as a secret's value.
+  Disconnecting deletes them, and
 - reminders for tasks you parked until a date: the task's name, what it waits on and when it comes
   due, handed to iOS as local notifications that the phone itself delivers. No
   push service is involved, and the app asks for notification permission the
@@ -52,9 +56,12 @@ Ateam Go stores a small amount of data locally on your phone, and only there:
 This exists solely so the app reopens where you left off, shows every machine's
 projects even while one is asleep, and never asks you to retype a machine. Apart
 from the provider key and machine name, which go to that provider as described
-below, the SSH login, which goes only to its own machine, and the secrets you
-save, which go only to your own machines as described below, it never leaves the
-device, and deleting the app deletes it.
+below, the SSH login, which goes only to its own machine, the secrets you save,
+which go only to your own machines as described below, and a secrets manager's
+credential, which goes only to that manager, it never leaves the device. Deleting
+the app deletes it, except that iOS may keep what is in the Keychain: to be sure
+that goes too, remove your keys, machines and secrets in the app, and disconnect
+your secrets manager, before you delete it.
 
 The Ateam desktop app stores your projects, tasks, and settings in a local
 database on your computer. That data likewise never leaves your machine through
@@ -102,6 +109,20 @@ can ask for one by name. When one does, the app shows which machine and task are
 asking, and sends the value only after you approve with Face ID, only to that
 machine, over the same connection. Face ID runs on the phone itself: the app
 learns only whether you approved.
+
+### Reading secrets from your secrets manager (optional)
+
+You can connect Infisical, at `app.infisical.com`, `eu.infisical.com` or your own
+server's address, with a machine identity you create there. When you connect it,
+Ateam Go signs in with that credential and counts the secrets in the folder you
+chose, without asking for their values. After that it contacts Infisical only when
+a command on one of your machines asks for a secret and you approve with Face ID.
+It then sends the credential, the project, environment and folder, and the name
+asked for, reads that one value, and sends it only to the machine that asked. The
+value is not stored on the phone. This happens under your own Infisical account
+and Infisical's terms and privacy policy. Your machines learn that the phone can be
+asked for secrets by name, never the credential. With no secrets manager
+connected, Ateam Go contacts none.
 
 ### Waking a machine through its provider (optional)
 

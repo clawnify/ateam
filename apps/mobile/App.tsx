@@ -144,10 +144,11 @@ import type { SSHSetup } from "./src/provider-setup";
 import type { QuestionAnswer } from "./src/QuestionCard";
 import { ScanQrIcon } from "./src/ScanQrIcon";
 import { SecretsScreen } from "./src/SecretsScreen";
-import { onSecretNames, readSecret, SecretSendContext, secretNames } from "./src/secrets";
 import { emptySSHForm, SSHFields, type SSHForm, savedSSHForm, saveSSHForm } from "./src/SSHFields";
 import { SSHPreview } from "./src/SSHPreview";
 import { type SwipeAction, SwipeActions, swipeAccessibility } from "./src/SwipeActions";
+import { SecretMissing } from "./src/secret-managers";
+import { mayHold, onSecretsHeld, readSecret, SecretSendContext, secretsHeld } from "./src/secrets";
 import { prepareSSH } from "./src/ssh";
 import { parseSSHLink } from "./src/ssh-link";
 import {
@@ -2067,7 +2068,7 @@ export default function App() {
 						return link.conn(boxKey(owner)) ?? undefined;
 					},
 					log: (event) => connLog.add(boxTitle(box), event),
-					secretNames: onSecretNames,
+					secretsHeld: onSecretsHeld,
 				}),
 			boxes: () => boxesRef.current,
 			consented: () => consented.current,
@@ -3585,12 +3586,12 @@ export default function App() {
 		announced.current = open;
 		// On screen in the chat, its tray already shows them.
 		if (leadClient && !leadOnScreen && fresh.length) setAsked(questionSnack(fresh));
-		// A box asking for a secret this phone holds opens the sheet at once, over
+		// A box asking for a secret this phone may hold opens the sheet at once, over
 		// whatever is on screen: Face ID there sends it (src/secrets.ts).
 		const secrets = fresh.filter((t) => t.question?.kind === "secret");
 		if (secrets.length)
-			void secretNames().then((held) => {
-				if (secrets.some((t) => held.includes(t.question?.secret?.name ?? ""))) setAskingOpen(true);
+			void secretsHeld().then((held) => {
+				if (secrets.some((t) => mayHold(held, t.question?.secret?.name ?? ""))) setAskingOpen(true);
 			});
 	}, [tasks, leadClient, leadOnScreen]);
 	useEffect(() => {
@@ -3653,7 +3654,21 @@ export default function App() {
 				throw new Error(
 					`Connect this phone to ${owner ? labelOf(owner) : "the task's box"} to send it: a secret goes to that box only.`,
 				);
-			const value = await readSecret(name, `Send ${name} to ${labelOf(owner)} for “${task.name}”`);
+			let value: string;
+			try {
+				value = await readSecret(name, `Send ${name} to ${labelOf(owner)} for “${task.name}”`);
+			} catch (e) {
+				// No such name in the secrets manager: say so to whoever asked, not only here.
+				// That takes the card away, so this is said outside it.
+				if (
+					!(e instanceof SecretMissing) ||
+					!boxSupports("phoneSecretsAny", conn.info.protocolVersion)
+				)
+					throw e;
+				await conn.rpc.call(CH.secretsAnswer, [requestId, { missing: true }]);
+				Alert.alert(`No ${name}`, `${e.message} ${labelOf(owner)} was told.`);
+				return;
+			}
 			await conn.rpc.call(CH.secretsAnswer, [requestId, { value }]);
 		},
 		[fleet, link, labelOf],
