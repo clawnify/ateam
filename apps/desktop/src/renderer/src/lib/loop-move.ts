@@ -36,13 +36,17 @@ export function movedLine(labels: { from: string; to: string }, at: Date): strin
  * where (movedLine), so that run knows the work before it is on another
  * machine. The task itself stays on the old engine with its worktree,
  * archived by the delete (an engine older than v43 ignores that and leaves it).
+ *
+ * `updatedAt` is when the loop was last updated (loopUpdatedAt, 0 for never). The
+ * copy keeps it as `movedUpdatedAt`, so a move doesn't send it to the bottom of
+ * the list as a loop that never ran.
  */
 export async function moveLoop(
 	api: LoopMoveApi,
 	from: LoopDTO,
 	to: CreateLoopInput & { projectId: string },
 	labels: { from: string; to: string },
-	opts: { notes: boolean; now?: Date },
+	opts: { notes: boolean; updatedAt: number; now?: Date },
 ): Promise<void> {
 	let notes: string | null = null;
 	if (opts.notes) {
@@ -57,9 +61,14 @@ export async function moveLoop(
 		const line = movedLine(labels, opts.now ?? new Date());
 		notes = kept?.trim() ? `${kept.trimEnd()}\n\n${line}\n` : `${line}\n`;
 	}
-	const created = await api.create(
-		notes === null ? to : { ...to, config: { ...to.config, movedNotes: notes } },
-	);
+	const created = await api.create({
+		...to,
+		config: {
+			...to.config,
+			...(notes === null ? {} : { movedNotes: notes }),
+			...(opts.updatedAt > 0 ? { movedUpdatedAt: opts.updatedAt } : {}),
+		},
+	});
 	try {
 		await api.remove(from.id, { archiveTask: true });
 	} catch (e) {

@@ -726,6 +726,34 @@ describe("LoopRunner", () => {
 			runner.stop();
 		});
 
+		it("a moved loop says when it was last updated before, and its schedule ignores that", async () => {
+			const projectId = seedProject();
+			const runner = makeRunner(makeLog());
+			runner.start();
+			const HOUR = 3_600_000;
+			const before = Date.now() - 5 * HOUR;
+			const made = runner
+				.createUserLoop({
+					templateId: "agent-session",
+					name: "Docs digest",
+					projectId,
+					config: { prompt: "write the digest", agentId: "claude", movedUpdatedAt: before },
+					cadenceMode: "fixed",
+					intervalMs: HOUR,
+				})
+				.find((l) => l.kind === "user");
+			const id = made?.id as string;
+			expect(made).toMatchObject({ movedUpdatedAt: before, lastRunAt: null, runs: 0 });
+			// Not overdue from the old environment's last run: a full interval from now.
+			expect(made?.nextRunAt).toBeGreaterThan(Date.now() + HOUR / 2);
+
+			// An edit and a run both keep it.
+			runner.updateUserLoop({ id, config: { prompt: "write it" } });
+			await runner.runNow(id);
+			expect(runner.describe().find((l) => l.id === id)?.movedUpdatedAt).toBe(before);
+			runner.stop();
+		});
+
 		describe("notes moved from another environment", () => {
 			const NOTES = "Run 4 published the draft. Next: the index page.";
 			const roots: string[] = [];
