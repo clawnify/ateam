@@ -67,7 +67,7 @@ describe("SecretRequests", () => {
 	it("fails at once, saying what is missing, when no device holds the name", async () => {
 		const { store, opened } = setup();
 		await expect(store.ask(agent, "API_TOKEN")).rejects.toThrow(
-			"no device of yours holds API_TOKEN. Save it in Ateam Go",
+			"no device of yours holds API_TOKEN. Save it or connect your secrets manager in Ateam Go",
 		);
 		expect(opened).toHaveLength(0);
 	});
@@ -225,6 +225,34 @@ describe("SecretRequests", () => {
 		expect(() => store.answer(opened[0]?.id, { value: "late" })).toThrow("no longer waiting");
 	});
 
+	it("tells the asker a name the phone's secrets manager doesn't have", async () => {
+		const { store, opened, closed } = setup({ phoneHolds: true });
+		await store.ask(agent, "API_TOKN");
+		store.answer(opened[0]?.id, { missing: true });
+		expect(closed[0]?.end).toMatchObject({ how: "declined", delivered: false });
+		await expect(store.ask(agent, "API_TOKN")).rejects.toThrow(
+			"API_TOKN is not in the secrets manager Ateam Go reads",
+		);
+	});
+
+	it("still takes the Mac's answer after the phone's manager had no such name", async () => {
+		const m = mac();
+		const { store, opened, closed } = setup({ mac: () => m.read, phoneHolds: true });
+		const sent = store.ask(agent, "API_TOKEN");
+		await Bun.sleep(5);
+		store.answer(opened[0]?.id, { missing: true });
+		expect(closed).toHaveLength(0);
+		m.prompts[0]?.approve("mac");
+		expect(await sent).toEqual({ value: "mac" });
+
+		// And when the Mac sends nothing either, nobody is left to wait for.
+		const refused = store.ask(agent, "OTHER");
+		await Bun.sleep(5);
+		store.answer(opened[1]?.id, { missing: true });
+		m.prompts[1]?.refuse("Not approved on your Mac.");
+		await expect(refused).rejects.toThrow("Not approved on your Mac.");
+	});
+
 	it("refuses an empty or oversized answer", async () => {
 		const { store, opened } = setup({ phoneHolds: true });
 		await store.ask(agent, "API_TOKEN");
@@ -284,6 +312,22 @@ describe("SecretHolders", () => {
 		// A phone no longer paired holds nothing here.
 		paired = new Set(["phone-b"]);
 		expect(later.has("OTHER").holds).toBe(false);
+	});
+
+	it("asks a phone that reads a secrets manager for any name, until it stops", () => {
+		dir = mkdtempSync(join(tmpdir(), "holders-"));
+		const file = join(dir, "h.json");
+		const holders = new SecretHolders(file, () => new Set(["p"]));
+		holders.set("p", "c", ["TYPED"], true);
+		expect(holders.has("ANYTHING")).toEqual({ holds: true, online: true });
+		// Also after the box restarted, while the phone is away.
+		const later = new SecretHolders(file, () => new Set(["p"]));
+		expect(later.has("ANYTHING")).toEqual({ holds: true, online: false });
+		later.set("p", "c", ["TYPED"]);
+		expect(later.has("ANYTHING").holds).toBe(false);
+		expect(later.has("TYPED").holds).toBe(true);
+		// Only the flag says it, never a name.
+		expect(() => later.set("p", "c", ["*"])).toThrow("Invalid secret names.");
 	});
 
 	it("refuses names that aren't names", () => {

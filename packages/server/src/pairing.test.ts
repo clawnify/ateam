@@ -364,10 +364,11 @@ describe("a connection to a box's network port", () => {
 		(box.engine as { services?: unknown }).services = {
 			secrets: { answer: (...args: unknown[]) => answered.push(args) },
 		};
-		const held: { device: string; names: unknown }[] = [];
+		const held: { device: string; names: unknown; any: unknown }[] = [];
 		const gone: string[] = [];
 		const secretHolders = {
-			set: (device: string, _conn: string, names: unknown) => void held.push({ device, names }),
+			set: (device: string, _conn: string, names: unknown, any?: boolean) =>
+				void held.push({ device, names, any }),
 			closed: (conn: string) => void gone.push(conn),
 		};
 		const guard = guardIn();
@@ -384,7 +385,9 @@ describe("a connection to a box's network port", () => {
 
 		await phone.call(CH.secretsHold, ["API_TOKEN"]);
 		await phone.call(CH.secretsAnswer, "r1", { value: "v" });
-		expect(held).toEqual([{ device: grant.device.id, names: ["API_TOKEN"] }]);
+		expect(held).toEqual([{ device: grant.device.id, names: ["API_TOKEN"], any: false }]);
+		await phone.call(CH.secretsHold, [], { any: true });
+		expect(held.at(-1)).toEqual({ device: grant.device.id, names: [], any: true });
 		expect(answered).toEqual([["r1", { value: "v" }]]);
 
 		// The Mac, a stranger, another box: none of them.
@@ -401,7 +404,7 @@ describe("a connection to a box's network port", () => {
 		await expect(ssh.call(CH.secretsHold, ["X"])).rejects.toThrow(refused);
 		await ssh.call(CH.systemHello, { token: grant.token });
 		await ssh.call(CH.secretsHold, ["X"]);
-		expect(held.at(-1)).toEqual({ device: grant.device.id, names: ["X"] });
+		expect(held.at(-1)).toEqual({ device: grant.device.id, names: ["X"], any: false });
 		expect(answered).toHaveLength(1);
 
 		// Its connection gone, the phone is away (its names stay known).

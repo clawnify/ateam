@@ -245,6 +245,7 @@ export function GithubAccessScreen({
 			{header}
 			<ScrollView
 				contentContainerStyle={styles.scroll}
+				automaticallyAdjustKeyboardInsets
 				keyboardShouldPersistTaps="handled"
 				keyboardDismissMode="interactive"
 			>

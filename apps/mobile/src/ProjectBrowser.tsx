@@ -356,7 +356,11 @@ export function ProjectBrowser({
 							<ActivityIndicator color={C.ink} />
 						</View>
 					) : (
-						<ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+						<ScrollView
+							style={styles.list}
+							contentContainerStyle={styles.listContent}
+							automaticallyAdjustKeyboardInsets
+						>
 							{shown.length === 0 ? (
 								<>
 									<Text style={styles.empty}>

@@ -34,9 +34,12 @@ on:
     branches: [main]
     paths:
       - apps/mobile/app.json
+  # Native code compiles here before it merges, not first on the release run.
   pull_request:
     paths:
       - .github/workflows/ios-release.yml
+      - apps/mobile/modules/**
+      - apps/mobile/plugins/**
 
 concurrency:
   group: ios-release-${{ github.ref }}

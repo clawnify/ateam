@@ -81,7 +81,7 @@ describe("connect", () => {
 		}
 	});
 
-	test("tells a v49 box which secrets the phone keeps, names only, and again on each change", async () => {
+	test("tells a box which secrets the phone keeps, names only, and whether it may be asked others, on each change", async () => {
 		const held: unknown[][] = [];
 		const box = fakeBox(PROTOCOL_VERSION, undefined, (method, args) => {
 			if (method === "secrets:hold") held.push(args);
@@ -89,26 +89,29 @@ describe("connect", () => {
 		const oldBox = fakeBox(48, undefined, (method, args) => {
 			if (method === "secrets:hold") held.push(["old box", ...args]);
 		});
-		let tell: (names: string[]) => void = () => {};
+		let tell: (names: string[], any: boolean) => void = () => {};
 		let subscribed = 0;
-		const secretNames = (fn: (names: string[]) => void) => {
+		const secretsHeld = (fn: (names: string[], any: boolean) => void) => {
 			subscribed++;
 			tell = fn;
-			fn(["API_TOKEN"]);
+			fn(["API_TOKEN"], false);
 			return () => {
 				subscribed--;
 				tell = () => {};
 			};
 		};
 		try {
-			const c = await connect(`ws://127.0.0.1:${box.port}`, { secretNames });
-			tell(["API_TOKEN", "OTHER"]);
+			const c = await connect(`ws://127.0.0.1:${box.port}`, { secretsHeld });
+			tell(["API_TOKEN", "OTHER"], true);
 			await Bun.sleep(30);
-			expect(held).toEqual([[["API_TOKEN"]], [["API_TOKEN", "OTHER"]]]);
+			expect(held).toEqual([
+				[["API_TOKEN"], { any: false }],
+				[["API_TOKEN", "OTHER"], { any: true }],
+			]);
 			c.close();
 			expect(subscribed).toBe(0);
 			// A box before v49 would answer "Unknown method": it is told nothing.
-			const o = await connect(`ws://127.0.0.1:${oldBox.port}`, { secretNames });
+			const o = await connect(`ws://127.0.0.1:${oldBox.port}`, { secretsHeld });
 			await Bun.sleep(30);
 			o.close();
 			expect(held).toHaveLength(2);

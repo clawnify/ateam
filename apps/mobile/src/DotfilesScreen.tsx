@@ -119,7 +119,11 @@ export function DotfilesScreen({
 				<Action title="Back" onPress={onClose} />
 				<Text style={styles.title}>Dotfiles</Text>
 			</View>
-			<ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+			<ScrollView
+				contentContainerStyle={styles.content}
+				automaticallyAdjustKeyboardInsets
+				keyboardShouldPersistTaps="handled"
+			>
 				<View style={styles.column}>
 					<Text style={styles.title}>{boxLabel}</Text>
 					{!supported ? (
