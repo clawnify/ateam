@@ -310,8 +310,9 @@ export async function findPr(
 	selector?: string,
 ): Promise<{ number: number; url: string } | null> {
 	try {
-		const named = selector ? [selector] : [];
-		const out = await gh(["pr", "view", ...named, "--json", "number,url"], worktreePath);
+		// Behind "--", so a selector that starts with a dash is never read as an option.
+		const named = selector ? ["--", selector] : [];
+		const out = await gh(["pr", "view", "--json", "number,url", ...named], worktreePath);
 		const p = JSON.parse(out) as { number?: number; url?: string };
 		return p.number != null && p.url ? { number: p.number, url: p.url } : null;
 	} catch {

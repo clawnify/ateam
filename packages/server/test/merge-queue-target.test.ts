@@ -20,8 +20,9 @@ import { type MergeJobInput, MergeQueue, ownPullRequest } from "../src/merge-que
 const FAKE_GH = `#!/bin/sh
 DIR=$(dirname "$0")
 if [ "$2" = "merge" ]; then echo "$*" >> "$DIR/merges.log"; exit 0; fi
-SEL="$3"
-[ "$SEL" = "--json" ] && SEL=$(git rev-parse --abbrev-ref HEAD)
+echo "$*" >> "$DIR/views.log"
+SEL="$6"
+[ "$5" = "--" ] || SEL=$(git rev-parse --abbrev-ref HEAD)
 while read -r NUM BRANCH URL; do
 	case "$SEL" in "$NUM"|"$BRANCH"|"$URL")
 		printf '{"number":%s,"url":"%s","state":"OPEN","mergeable":"MERGEABLE"}' "$NUM" "$URL"; exit 0 ;;
@@ -69,6 +70,13 @@ describe("ownPullRequest: what a terminal's `gh pr merge` asked for", () => {
 		expect(await ask("second")).toBeNull();
 		expect(await ask("https://github.com/acme/other/pull/7")).toBeNull();
 		expect(await ask("999")).toBeNull();
+	});
+
+	it("hands gh a name that looks like an option as a name", async () => {
+		expect(await ask("--jq=.")).toBeNull();
+		expect(await readFile(join(bin, "views.log"), "utf8")).toContain(
+			"pr view --json number,url -- --jq=.\n",
+		);
 	});
 
 	it("is not when typed outside the task's worktree", async () => {
