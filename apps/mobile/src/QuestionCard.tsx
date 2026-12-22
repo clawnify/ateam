@@ -7,10 +7,10 @@
 import type { QuestionChoiceDTO, TaskDTO } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import { useContext, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AgentIcon } from "./AgentIcon";
 import { LeadMarkdown } from "./LeadMarkdown";
-import { mayHold, SecretSendContext, useSecretsHeld } from "./secrets";
+import { FaceIdOffError, mayHold, SecretSendContext, useSecretsHeld } from "./secrets";
 import { C } from "./theme";
 
 export interface QuestionAnswer {
@@ -135,6 +135,8 @@ export function QuestionCard({
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// The last send failed because Face ID is off for the app: offer its Settings page.
+	const [faceIdOff, setFaceIdOff] = useState(false);
 	const sendSecret = useContext(SecretSendContext);
 	const held = useSecretsHeld();
 	if (!q) return null;
@@ -148,9 +150,11 @@ export function QuestionCard({
 		if (!secret || !sendSecret) return;
 		setSending(true);
 		setError(null);
+		setFaceIdOff(false);
 		try {
 			await sendSecret(task, q.id, secret);
 		} catch (e) {
+			setFaceIdOff(e instanceof FaceIdOffError);
 			setError(cleanError(e));
 		} finally {
 			setSending(false);
@@ -160,6 +164,7 @@ export function QuestionCard({
 	const answer = async (value: string | string[] | null) => {
 		setSending(true);
 		setError(null);
+		setFaceIdOff(false);
 		try {
 			await onAnswer({ taskId: task.id, questionId: q.id, answer: value });
 			setText("");
@@ -228,6 +233,17 @@ export function QuestionCard({
 								accessibilityHint={`Reads ${secret} with Face ID and sends it to this task's box`}
 							>
 								<Text style={styles.primaryText}>Send with Face ID</Text>
+							</Pressable>
+						) : null}
+						{canSend && faceIdOff ? (
+							<Pressable
+								style={[styles.secondary, sending && styles.off]}
+								disabled={sending}
+								onPress={() => void Linking.openSettings()}
+								accessibilityRole="button"
+								accessibilityHint="Opens Ateam Go's page in Settings, where Face ID can be turned on"
+							>
+								<Text style={styles.secondaryText}>Open Settings</Text>
 							</Pressable>
 						) : null}
 						{q.options.map((o) => (

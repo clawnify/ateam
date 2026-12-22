@@ -135,11 +135,21 @@ async function keep(key: string, value: string) {
 	await SecureStore.setItemAsync(key, value, OPTIONS);
 }
 
+/** Face ID can't run for this app: turned off for it in Settings (a "Don't Allow" on
+ *  the first ask, which iOS keeps), not set up, or locked after failed scans (the
+ *  passcode unlocks it). iOS doesn't say which here. The card offers Settings. */
+export class FaceIdOffError extends Error {}
+
 /** What `key` holds, after Face ID shows `prompt`; null when it can't be read any more. */
 async function unlock(key: string, prompt: string): Promise<string | null> {
 	try {
 		return await SecureStore.getItemAsync(key, { ...OPTIONS, authenticationPrompt: prompt });
 	} catch {
+		// iOS shows nothing once Face ID is off for the app, so say where to turn it on.
+		if (!SecureStore.canUseBiometricAuthentication())
+			throw new FaceIdOffError(
+				"Ateam Go can't use Face ID. Turn on Face ID for Ateam Go in Settings, or if Face ID is locked, unlock your iPhone with its passcode. Then try again.",
+			);
 		throw new Error("Face ID didn't confirm it.");
 	}
 }
