@@ -1520,7 +1520,7 @@ export function App() {
 		[loopTaskById],
 	);
 	// Every place loops are listed (sidebar, rail, Loops tab, Mission Control's
-	// Loops mode): the order from the LOOPS view menu, the latest loop on top.
+	// Loops mode): the order from the LOOPS view menu, paused loops last.
 	const sortedLoops = useMemo(
 		() => sortLoops(activeLoops, loopTaskOf, loopSort),
 		[activeLoops, loopTaskOf, loopSort],
