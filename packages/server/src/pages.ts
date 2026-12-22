@@ -11,6 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, repo, type TaskPage } from "@ateam/db";
+import { plainLine } from "@ateam/protocol";
 import { copyRoots, type PageFiles } from "./page-files";
 
 /** Room for a self-contained page with its data inlined; libraries load from a CDN. */
@@ -159,10 +160,5 @@ export function trimPageFiles(db: AteamDb, pageFiles: PageFiles): void {
 /** The first line of a question as a page title: markdown marks dropped. */
 export function titleFrom(text: string): string {
 	const line = text.split("\n").find((l) => l.trim()) ?? "";
-	return (
-		line
-			.replace(/[#*_`>]/g, "")
-			.trim()
-			.slice(0, MAX_PAGE_TITLE) || "Question"
-	);
+	return plainLine(line).slice(0, MAX_PAGE_TITLE) || "Question";
 }

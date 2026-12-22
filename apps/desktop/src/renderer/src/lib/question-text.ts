@@ -1,13 +1,12 @@
 // How a question's markdown is split for its card: a short first line is the
 // card's title, and the rest is the context under it.
 
+import { plainLine } from "@ateam/protocol";
+
 /** The question's first line as plain text. */
 export function headline(text: string): string {
 	const line = text.split("\n").find((l) => l.trim()) ?? "";
-	return line
-		.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "")
-		.replace(/[*_`]/g, "")
-		.trim();
+	return plainLine(line);
 }
 
 /** Longer than this and the first line is a paragraph, not a title. */
