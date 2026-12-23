@@ -136,6 +136,7 @@ export function startMacLink(
 	// Every box attached since this was turned on, held or not, to drop them all.
 	const attached = new Set<string>();
 	const joining = new Map<string, Promise<void>>();
+	let disposed = false;
 	const problems = new Map<string, string>();
 	// The box (its installation) each alias last linked as. Mac Chrome grants
 	// carry over a reconnect only to that same box.
@@ -220,6 +221,8 @@ export function startMacLink(
 			// serveRpc keeps answering until its connection ends: take the reader away.
 			link.back.onFrame(() => {});
 		};
+		// Released, switched off, or taken out of Linked while the box was answering.
+		const gone = () => disposed || host.boxLink(alias) !== link || !on() || out(alias);
 		let browserSelected: boolean | undefined;
 		const reads = !!secrets?.reads();
 		try {
@@ -233,14 +236,14 @@ export function startMacLink(
 			browserSelected = offered?.browserSelected;
 		} catch (e) {
 			stop();
+			if (gone()) return;
 			// Said once, not on every recheck.
 			if (problems.get(alias) !== message(e))
 				log(`[ateam] linking this Mac with ${alias} failed: ${message(e)}`);
 			problems.set(alias, message(e));
 			return;
 		}
-		// Released, switched off, or taken out of Linked while the box was answering.
-		if (host.boxLink(alias) !== link || !on() || out(alias)) {
+		if (gone()) {
 			stop();
 			return;
 		}
@@ -392,6 +395,7 @@ export function startMacLink(
 			);
 		},
 		dispose() {
+			disposed = true;
 			clearInterval(recheck);
 			offBox();
 			offLocked?.();

@@ -314,6 +314,41 @@ it("links a box that reconnected while its last connection was still being offer
 	expect(offersTo(next)).toBe(1);
 });
 
+it("ignores an offer that fails or is taken once the link is off, the box is let go, or the app quits", async () => {
+	for (const end of ["fails", "taken"] as const)
+		for (const stop of ["off", "replaced", "disposed"] as const) {
+			// Long enough that no recheck tidies up behind it.
+			const { mac, held, attached, change } = fixture(undefined, false, undefined, 60_000);
+			await mac.refresh();
+			const late = box();
+			let settle = () => {};
+			late.link.rpc.call = ((method: string) =>
+				method === CH.linksOffer
+					? new Promise((resolve, reject) => {
+							settle = () =>
+								end === "taken" ? resolve({}) : reject(new Error("the box timed out"));
+						})
+					: Promise.resolve([])) as typeof late.link.rpc.call;
+			held.set("a", late.link);
+			change("a", "held");
+			await Bun.sleep(1);
+			if (stop === "off") await mac.set(false);
+			if (stop === "replaced") held.set("a", box().link);
+			if (stop === "disposed") mac.dispose();
+			attached.delete("a");
+			settle();
+			await Bun.sleep(5);
+			const now = mac.status().boxes.find((x) => x.alias === "a");
+			expect({
+				end,
+				stop,
+				linked: now?.linked,
+				problem: now?.problem,
+				attached: attached.has("a"),
+			}).toEqual({ end, stop, linked: false, problem: undefined, attached: false });
+		}
+});
+
 it("stops offering when the link is turned off, the box is taken out of Linked or let go, or it needs an update", async () => {
 	for (const stop of ["off", "out", "released", "old", "disposed"] as const) {
 		const { mac, held, change } = fixture(undefined, false, undefined, 5);
