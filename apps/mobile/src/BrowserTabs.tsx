@@ -38,6 +38,7 @@ export function BrowserTabs({
 	taskId,
 	terminalId,
 	route,
+	fallback,
 	host,
 	style,
 }: {
@@ -45,6 +46,8 @@ export function BrowserTabs({
 	taskId: string;
 	terminalId: string;
 	route: SessionDTO["browserRoute"];
+	/** On Own because the preferred browser was unavailable, not by choice. */
+	fallback?: boolean;
 	/** The task's browserHost: `mac:<device>` for Chrome on the Mac. */
 	host: string;
 	style?: StyleProp<ViewStyle>;
@@ -57,7 +60,7 @@ export function BrowserTabs({
 	const [noOwnBrowser, setNoOwnBrowser] = useState(false);
 	const own = route === "own" || route === "own-unavailable";
 	const ownDown = route === "own-unavailable";
-	const leadDown = route === "unavailable" || route === "setup";
+	const leadDown = route === "unavailable" || route === "setup" || !!fallback;
 	// A failed switch's reason holds until the session's browser changes.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
 	useEffect(() => setError(""), [route]);
