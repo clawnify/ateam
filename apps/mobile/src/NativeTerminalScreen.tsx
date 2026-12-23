@@ -139,6 +139,7 @@ function TerminalBrowser({
 	terminalId: string;
 }) {
 	const [route, setRoute] = useState<SessionDTO["browserRoute"]>();
+	const [fallback, setFallback] = useState(false);
 	// Only an agent's session picks a browser; a shell has none to pick.
 	const [agent, setAgent] = useState(false);
 	const [expanded, setExpanded] = useState(false);
@@ -146,6 +147,7 @@ function TerminalBrowser({
 	useEffect(() => {
 		if (!browserHost) {
 			setRoute(undefined);
+			setFallback(false);
 			setAgent(false);
 			return;
 		}
@@ -157,6 +159,7 @@ function TerminalBrowser({
 				if (current !== generation) return;
 				const session = sessions.find((s) => s.terminalId === terminalId);
 				setRoute(session?.browserRoute);
+				setFallback(!!session?.browserFallback);
 				setAgent(!!session && session.agentId !== "shell");
 			} catch {
 				// Reconnecting the terminal subscribes again and reads its current route.
@@ -196,6 +199,7 @@ function TerminalBrowser({
 						taskId={taskId}
 						terminalId={terminalId}
 						route={route}
+						fallback={fallback}
 						host={browserHost}
 						style={expanded ? styles.browserOpenTabs : undefined}
 					/>

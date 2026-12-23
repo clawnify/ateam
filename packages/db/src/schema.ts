@@ -325,7 +325,19 @@ export const agentSessions = sqliteTable(
 		exitedAt: integer("exited_at"),
 		/** How this session ended — see `SessionExitReason`. Null while it runs. */
 		exitReason: text("exit_reason").$type<SessionExitReason>(),
-		browserRoute: text("browser_route").$type<"unavailable" | "setup" | "own-unavailable" | "own" | "own-new" | "preferred-new">(),
+		/** Which browser this session drives (session-browsers.ts); null is the task's
+		 *  preferred one. `own` was picked, `fallback` is the box's own while the
+		 *  preferred one is away. `-new`: the agent has yet to see that browser's tabs. */
+		browserRoute: text("browser_route").$type<
+			| "unavailable"
+			| "setup"
+			| "own-unavailable"
+			| "own"
+			| "own-new"
+			| "fallback"
+			| "fallback-new"
+			| "preferred-new"
+		>(),
 	},
 	(t) => [
 		index("agent_sessions_task_idx").on(t.taskId),
