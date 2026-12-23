@@ -37,6 +37,11 @@ import type { BoxLink, Host } from "./host";
 /** How long a box may take to reach back and take the offer. */
 const OFFER_TIMEOUT_MS = 20_000;
 
+/** How often a held box that isn't linked is offered this Mac again. An offer can
+ *  fail on a connection that lives on: the box waits 10 s for this Mac to answer,
+ *  and one awake for a moment with its lid closed can be slower than that. */
+const RECHECK_MS = 5_000;
+
 /** What the Mac's agents are told about a box this Mac isn't holding. */
 const BOX_AWAY = "this Mac isn't connected to it right now";
 
@@ -121,6 +126,7 @@ export function startMacLink(
 		emit: (event: unknown) => void,
 	) => Promise<(() => void) | null>,
 	secrets?: MacSecrets,
+	recheckMs = RECHECK_MS,
 ): MacLink {
 	const { name, id } = typeof self === "string" ? { name: self, id: undefined } : self;
 	// Its own dispatcher: a link's calls never share a window's terminal state.
@@ -130,6 +136,7 @@ export function startMacLink(
 	// Every box attached since this was turned on, held or not, to drop them all.
 	const attached = new Set<string>();
 	const joining = new Map<string, Promise<void>>();
+	let disposed = false;
 	const problems = new Map<string, string>();
 	// The box (its installation) each alias last linked as. Mac Chrome grants
 	// carry over a reconnect only to that same box.
@@ -154,7 +161,7 @@ export function startMacLink(
 
 	const tryJoin = async (alias: string): Promise<void> => {
 		const link = host.boxLink(alias);
-		if (!link || joined.get(alias)?.link === link || out(alias)) return;
+		if (!link || joined.get(alias)?.link === link || !on() || out(alias)) return;
 		leave(alias);
 		if (!boxSupports("macLink", link.version)) {
 			problems.set(alias, OLD_BOX);
@@ -170,7 +177,10 @@ export function startMacLink(
 		};
 		const exit = link.rpc.on("ptyExit", endSession);
 		const quit = link.rpc.on("agentQuit", endSession);
-		const stopServing = serveRpc(engine, dispatcher, link.back, [], {
+		// Without its onClose: `stop` ends this serving, and a box that keeps refusing
+		// would leave one more handler on the connection at every recheck.
+		const back = { send: link.back.send, onFrame: link.back.onFrame };
+		const stopServing = serveRpc(engine, dispatcher, back, [], {
 			peerChat:
 				mainChat &&
 				(async (id, _key, request) => {
@@ -211,6 +221,8 @@ export function startMacLink(
 			// serveRpc keeps answering until its connection ends: take the reader away.
 			link.back.onFrame(() => {});
 		};
+		// Released, switched off, or taken out of Linked while the box was answering.
+		const gone = () => disposed || host.boxLink(alias) !== link || !on() || out(alias);
 		let browserSelected: boolean | undefined;
 		const reads = !!secrets?.reads();
 		try {
@@ -224,12 +236,14 @@ export function startMacLink(
 			browserSelected = offered?.browserSelected;
 		} catch (e) {
 			stop();
+			if (gone()) return;
+			// Said once, not on every recheck.
+			if (problems.get(alias) !== message(e))
+				log(`[ateam] linking this Mac with ${alias} failed: ${message(e)}`);
 			problems.set(alias, message(e));
-			log(`[ateam] linking this Mac with ${alias} failed: ${message(e)}`);
 			return;
 		}
-		// Released, switched off, or taken out of Linked while the box was answering.
-		if (host.boxLink(alias) !== link || !on() || out(alias)) {
+		if (gone()) {
 			stop();
 			return;
 		}
@@ -338,6 +352,8 @@ export function startMacLink(
 		void join(alias);
 	});
 	if (on()) void joinAll();
+	const recheck = setInterval(() => void joinAll(), recheckMs);
+	recheck.unref?.();
 
 	return {
 		status,
@@ -379,6 +395,8 @@ export function startMacLink(
 			);
 		},
 		dispose() {
+			disposed = true;
+			clearInterval(recheck);
 			offBox();
 			offLocked?.();
 			for (const alias of [...joined.keys()]) leave(alias);
