@@ -299,7 +299,13 @@ function fallbackFixture() {
 	const terminalId = randomUUID();
 	repo.createSession(db, { taskId: task.id, terminalId, cwd: "/tmp/example", agentId: "claude" });
 	/** What the Mac does with an action: null answers it, a string is why it can't. */
-	const mac = { down: null as string | null, ready: true, calls: [] as string[] };
+	const mac = {
+		down: null as string | null,
+		ready: true,
+		calls: [] as string[],
+		/** Holds its readiness check, as a Mac that is slow to answer does. */
+		hang: undefined as Promise<void> | undefined,
+	};
 	const own = {
 		up: true,
 		calls: [] as string[],
@@ -335,6 +341,7 @@ function fallbackFixture() {
 				const msg = JSON.parse(body);
 				const name = msg.params?.name ?? msg.method;
 				mac.calls.push(name);
+				if (name === "ping") await mac.hang;
 				if (name === "ping" ? !mac.ready : mac.down)
 					throw new Error(mac.down ?? "The Mac browser is offline.");
 				return {
@@ -360,12 +367,12 @@ function fallbackFixture() {
 		own,
 		select: (target: "own" | "preferred") => browsers.select(task.id, terminalId, target),
 		/** An action's answer, as the text the agent reads. */
-		async act(name: string) {
+		async act(name: string, signal = new AbortController().signal) {
 			const reply = await browsers.call(
 				terminalId,
 				"taskwindow",
 				JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name } }),
-				new AbortController().signal,
+				signal,
 			);
 			const { id, result } = JSON.parse(reply.body);
 			expect(id).toBe(7);
@@ -512,6 +519,52 @@ test("a Mac that answers but can't act leaves the agent in the box's browser aft
 		expect(opened.text).not.toContain("available again");
 		expect(f.mac.calls).toEqual(["ping", "tabs_create"]);
 		expect(f.state()).toBe("own, fallback");
+		// It never left the box's browser, so its tabs there are as they were.
+		expect(opened.text).toContain("stays on the box’s own browser");
+		expect(opened.text).not.toContain("Tabs from before");
+		f.own.refuse = true;
+		await f.act("tabs_create");
+		f.own.refuse = false;
+		expect((await f.act("computer")).text).toBe("own computer");
+	} finally {
+		f.stop();
+	}
+});
+
+test("a call the agent gave up on during a readiness check moves nothing", async () => {
+	const f = fallbackFixture();
+	let answer!: () => void;
+	const slowMac = () => {
+		f.mac.hang = new Promise((resolve) => {
+			answer = resolve;
+		});
+	};
+	const giveUp = async (name: string) => {
+		const agent = new AbortController();
+		const call = f.act(name, agent.signal);
+		while (f.mac.calls.at(-1) !== "ping") await Bun.sleep(1);
+		agent.abort();
+		await expect(call).rejects.toThrow();
+	};
+	try {
+		// On the Mac: its action failed, and the check that would move it is under way.
+		await f.act("tabs_create");
+		f.offline();
+		slowMac();
+		await giveUp("computer");
+		expect(f.state()).toBeUndefined();
+		answer();
+		await f.act("tabs_create");
+		expect(f.state()).toBe("own, fallback");
+		// On the box: the Mac is back, but the agent no longer waits for the new tab.
+		f.online();
+		slowMac();
+		await giveUp("tabs_create");
+		// Nothing holds the session while the Mac still thinks about it.
+		await f.select("own");
+		answer();
+		await Bun.sleep(5);
+		expect(f.state()).toBe("own");
 	} finally {
 		f.stop();
 	}

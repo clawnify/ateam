@@ -147,6 +147,7 @@ function TerminalBrowser({
 	useEffect(() => {
 		if (!browserHost) {
 			setRoute(undefined);
+			setFallback(false);
 			setAgent(false);
 			return;
 		}

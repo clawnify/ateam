@@ -140,8 +140,8 @@ export function BrowserTabs({
 	const [noOwnBrowser, setNoOwnBrowser] = useState(false);
 	const own = route === "own" || route === "own-unavailable";
 	// A failed switch's reason holds until the session's browser changes.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
-	useEffect(() => setError(""), [route]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route and fallback are the trigger
+	useEffect(() => setError(""), [route, fallback]);
 	const select = async (target: BrowserTarget) => {
 		setChecking(target);
 		setError("");

@@ -149,10 +149,20 @@ export class SessionBrowsers {
 			throw new Error("Update Ateam on the Mac so it can confirm Chrome is connected.");
 	}
 
-	private answers(session: AgentSession, host: string, target: "own" | "preferred") {
-		return this.probe(session, host, target).then(
+	/** Whether that browser answers now. Rejects once the agent stops waiting, so a call
+	 *  it gave up on moves nothing. */
+	private answers(
+		session: AgentSession,
+		host: string,
+		target: "own" | "preferred",
+		signal: AbortSignal,
+	) {
+		return whileWaited(this.probe(session, host, target), signal).then(
 			() => true,
-			() => false,
+			() => {
+				signal.throwIfAborted();
+				return false;
+			},
 		);
 	}
 
@@ -168,12 +178,14 @@ export class SessionBrowsers {
 
 	/** Whether a session that fell back can return now: the preferred browser answers,
 	 *  and nothing else this session asked for is still running on the box's own. */
-	private async canReturn(session: AgentSession, host: string) {
+	private async canReturn(session: AgentSession, host: string, signal: AbortSignal) {
 		const { terminalId } = session;
 		if (this.busy.has(terminalId)) return false;
 		this.hold(terminalId);
 		try {
-			return (await this.answers(session, host, "preferred")) && this.busy.get(terminalId) === 1;
+			return (
+				(await this.answers(session, host, "preferred", signal)) && this.busy.get(terminalId) === 1
+			);
 		} finally {
 			this.release(terminalId);
 		}
@@ -242,7 +254,7 @@ export class SessionBrowsers {
 			action &&
 			msg.params?.name === "tabs_create" &&
 			isFallback(session) &&
-			(await this.canReturn(session, host))
+			(await this.canReturn(session, host, signal))
 		) {
 			this.update(session, "preferred-new");
 			return this.call(
@@ -335,15 +347,27 @@ export class SessionBrowsers {
 			const declined = /permission was declined/i.test(reason);
 			// One failed action is not a browser that is away: TaskWindow's extension
 			// reconnects on its own, and the agent's page is still there a moment later.
-			// A second one in a row, or a browser that just had its chance, is.
+			// A second one in a row, or a browser the session just tried to return to, is.
 			const again =
 				!!moved || session.browserRoute === "unavailable" || session.browserRoute === "setup";
 			if (
 				!own &&
 				action &&
-				(await this.answers(session, host, "own")) &&
-				(declined || again || !(await this.answers(session, host, "preferred")))
+				(await this.answers(session, host, "own", signal)) &&
+				(declined || again || !(await this.answers(session, host, "preferred", signal)))
 			) {
+				// Only a session coming back from the box's browser was moved here, and its
+				// tabs are still there: it stays as it was.
+				if (moved) {
+					this.update(session, declined ? "own" : "fallback");
+					return this.call(
+						terminalId,
+						service,
+						body,
+						signal,
+						`The preferred browser is unavailable (${reason}), so this session stays on the box’s own browser.`,
+					);
+				}
 				// A no to the Mac's Chrome is an answer, so it holds like a pick of Own.
 				this.update(session, declined ? "own-new" : "fallback-new");
 				const now = `The preferred browser is unavailable (${reason}), so this session now uses the box’s own browser, which has its own sign-ins. Tabs from before are in the other browser.`;

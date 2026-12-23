@@ -62,8 +62,8 @@ export function BrowserTabs({
 	const ownDown = route === "own-unavailable";
 	const leadDown = route === "unavailable" || route === "setup" || !!fallback;
 	// A failed switch's reason holds until the session's browser changes.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
-	useEffect(() => setError(""), [route]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route and fallback are the trigger
+	useEffect(() => setError(""), [route, fallback]);
 	async function select(target: Target) {
 		setChecking(target);
 		setError("");
