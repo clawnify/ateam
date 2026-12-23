@@ -117,6 +117,7 @@ function browserProblem(route: SessionDTO["browserRoute"], lead: string, mac: bo
  */
 export function BrowserTabs({
 	route,
+	fallback,
 	lead,
 	mac,
 	grant,
@@ -124,6 +125,8 @@ export function BrowserTabs({
 	onStop,
 }: {
 	route: SessionDTO["browserRoute"];
+	/** On Own because the preferred browser was unavailable, not by choice. */
+	fallback?: boolean;
 	/** The preferred browser's tab: "Mac", or the box that shares its Chrome. */
 	lead: string;
 	mac: boolean;
@@ -137,8 +140,8 @@ export function BrowserTabs({
 	const [noOwnBrowser, setNoOwnBrowser] = useState(false);
 	const own = route === "own" || route === "own-unavailable";
 	// A failed switch's reason holds until the session's browser changes.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: route is the trigger
-	useEffect(() => setError(""), [route]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: route and fallback are the trigger
+	useEffect(() => setError(""), [route, fallback]);
 	const select = async (target: BrowserTarget) => {
 		setChecking(target);
 		setError("");
@@ -160,7 +163,7 @@ export function BrowserTabs({
 		}
 	};
 	const ownDown = route === "own-unavailable";
-	const leadDown = route === "unavailable" || route === "setup";
+	const leadDown = route === "unavailable" || route === "setup" || !!fallback;
 	const problem = browserProblem(route, lead, mac);
 	const status = checking
 		? `Checking ${checking === "own" ? "this box’s Chrome" : mac ? "Mac Chrome" : `the browser on ${lead}`}…`
@@ -192,7 +195,11 @@ export function BrowserTabs({
 						aria-label={leadDown ? `${lead}, unavailable` : undefined}
 						disabled={!!checking}
 						title={
-							mac ? "Chrome on the Mac, with its signed-in accounts" : `The Chrome ${lead} shares`
+							fallback
+								? `${mac ? "Mac Chrome" : `The browser on ${lead}`} was unavailable, so this session uses the box’s own. It goes back when the agent next opens a tab and ${lead} answers. Click to switch now.`
+								: mac
+									? "Chrome on the Mac, with its signed-in accounts"
+									: `The Chrome ${lead} shares`
 						}
 						onClick={() => {
 							if (own || leadDown) void select("preferred");

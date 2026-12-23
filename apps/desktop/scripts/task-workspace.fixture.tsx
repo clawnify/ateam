@@ -39,6 +39,7 @@ const macListeners = new Set<() => void>();
 let grantTerminal = "b";
 let grantState: "pending" | "allowed" | null = null;
 let browserRoute: SessionDTO["browserRoute"];
+let browserFallback: SessionDTO["browserFallback"];
 let macOnline = false;
 window.ateamHost = {
 	macBrowserSessions: async () =>
@@ -72,6 +73,7 @@ window.ateam = {
 						terminalId,
 						taskId: id,
 						browserRoute: terminalId === "a" ? browserRoute : undefined,
+						browserFallback: terminalId === "a" ? browserFallback : undefined,
 						agentId: "shell",
 						status: "idle",
 					})) as SessionDTO[])
@@ -251,6 +253,22 @@ Object.assign(window, {
 			mini?.closest(".browser-mini") && mini.closest(".browser-float"),
 			"the box browser shows as a miniature under the tabs",
 		);
+		const miniBox = mini!.closest(".browser-mini")!;
+		check(
+			mini!.clientWidth === miniBox.clientWidth && mini!.clientHeight === miniBox.clientHeight,
+			"the miniature's view fills it, so the box's screen isn't cut off",
+		);
+		browserFallback = true;
+		for (const fn of exits) fn();
+		await pause();
+		check(
+			selected("Own") && browserTab("Mac").querySelector(".browser-tab-warn") && !status(),
+			"a session that fell back shows Own, with the Mac's tab marked",
+		);
+		browserFallback = undefined;
+		for (const fn of exits) fn();
+		await pause();
+		check(!browserTab("Mac").querySelector(".browser-tab-warn"), "a picked Own marks nothing");
 		clickButton("Open the browser");
 		await pause();
 		check(

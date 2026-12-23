@@ -87,6 +87,7 @@ import {
 	toSessionDTO,
 	toTaskDTO,
 } from "./services";
+import { isOwn } from "./session-browsers";
 import { searchSessions } from "./session-search";
 import {
 	createTaskInProject,
@@ -949,7 +950,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 		[CH.browserView]: async (taskId: string, resolveHost?: boolean, terminalId?: string) => {
 			const task = requireTask(services, taskId);
 			const session = terminalId ? repo.getSessionByTerminal(db, terminalId) : undefined;
-			if (session?.taskId === taskId && (session.browserRoute === "own" || session.browserRoute === "own-new" || session.browserRoute === "own-unavailable"))
+			if (session?.taskId === taskId && isOwn(session))
 				return openBrowserView(services.userDataDir);
 			if (task.browserHost?.startsWith("mac:"))
 				throw new Error("This task uses Chrome on its paired Mac. Open Chrome on that Mac to view its tabs.");

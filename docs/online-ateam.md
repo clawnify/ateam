@@ -404,7 +404,18 @@ the box running the task, open a URL reachable from the host. Screenshots saved 
 land on the host. Open the task’s Browser panel from a desktop or phone connected
 to that host to watch or take over.
 
-If the preferred browser is unavailable, the task reports the outage and can
+A session uses the preferred browser while it is available, and the box's own Chrome
+while it is not: when the Mac is asleep, locked or offline, its Chrome is closed, or
+its sharing is turned off. The switch is automatic. One failed action on a browser that
+still answers doesn't cause it; two in a row do. The **Own** tab is then selected
+and the other tab keeps a warning mark. The agent is told, and opens a fresh tab there
+with that Chrome's own signed-in accounts; an action aimed at a tab in the other
+browser is never repeated. The session goes back when the agent next opens a tab and
+the preferred browser answers, so it is not moved off a page it is working on.
+Declining a Mac request, or letting it expire while the agent waits on it, also moves
+the session to **Own**, and it stays there until you choose **Mac**.
+
+If the box has no Chrome of its own that works, the task reports the outage and can
 retry later. Once the box notices that a Mac stopped answering, within about 25
 seconds of its lid shutting for example, new browser actions fail at once instead
 of keeping the agent waiting. In the desktop app or Ateam Go, the affected
@@ -414,7 +425,7 @@ tab asks you to try again while the agent is still waiting on a browser action,
 but not after it gave up on one. If a click or submission lost its reply,
 inspect the page before repeating it.
 
-Choose **Own** to use the task box's installed Chrome for this session. It has
+Choose **Own** to keep this session on the task box's installed Chrome. It has
 its own tabs and signed-in accounts, and its screen shows as a miniature under
 the tabs. A box without Chrome greys **Own** out once you try it. Choosing
 **Mac** switches this session back only after the preferred browser answers.
