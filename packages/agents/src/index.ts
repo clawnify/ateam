@@ -11,6 +11,7 @@ export type {
 export {
 	AGENTS,
 	agentCommand,
+	CLAUDE_NO_BYPASS_SETTINGS,
 	defaultShell,
 	getAgent,
 	installAgentCli,

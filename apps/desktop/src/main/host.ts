@@ -11,6 +11,10 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { getAgent } from "@ateam/agents";
 import {
+	type AccountsSnapshotDTO,
+	type AddAccountInput,
+	type AddAccountResult,
+	type AgentAccountDTO,
 	type Aggregate,
 	asSnapshot,
 	type BoxUpdateStarted,
@@ -48,12 +52,18 @@ import {
 	type ProxyPatch,
 	type ProxyStatus,
 	providerById,
+	type RefreshQuotaInput,
+	type ReloginAccountInput,
+	type ReloginAccountResult,
+	type RemoveAccountInput,
+	type RenameAccountInput,
 	type RepoAccessDTO,
 	type RpcClient,
 	reconnectDelay,
 	relabelActive,
 	reportedWake,
 	type ServerEndTransport,
+	type SetDefaultAccountInput,
 	type SettingsResult,
 	type SystemInfo,
 	serverHandshake,
@@ -194,6 +204,7 @@ const FORWARDED: { event: BackendEvent; channel: string }[] = [
 	{ event: "taskUpdated", channel: CH.evtTaskUpdated },
 	{ event: "taskRemoved", channel: CH.evtTaskRemoved },
 	{ event: "loopsUpdated", channel: CH.evtLoopsUpdated },
+	{ event: "accountsUpdated", channel: CH.evtAccountsUpdated },
 	{ event: "ptyData", channel: CH.evtPtyData },
 	{ event: "ptyExit", channel: CH.evtPtyExit },
 ];
@@ -254,6 +265,20 @@ export interface Host {
 	connectGithub(alias: string, token: string): Promise<GithubAccessDTO>;
 	/** Per repo, whether a connected box can push, only read, or not see it (none = its projects). */
 	checkGithub(alias: string, repos?: string[]): Promise<RepoAccessDTO[]>;
+	/** Machine-scoped coding-agent accounts and live quotas (alias=null for this Mac). */
+	accountsList(alias: string | null): Promise<AccountsSnapshotDTO>;
+	accountsAdd(alias: string | null, input: AddAccountInput): Promise<AddAccountResult>;
+	accountsRelogin(alias: string | null, input: ReloginAccountInput): Promise<ReloginAccountResult>;
+	accountsRename(alias: string | null, input: RenameAccountInput): Promise<AgentAccountDTO>;
+	accountsRemove(alias: string | null, input: RemoveAccountInput): Promise<void>;
+	accountsSetDefault(
+		alias: string | null,
+		input: SetDefaultAccountInput,
+	): Promise<AccountsSnapshotDTO>;
+	accountsRefreshQuota(
+		alias: string | null,
+		input?: RefreshQuotaInput,
+	): Promise<AccountsSnapshotDTO>;
 	/** The GitHub access each box last reported, by alias: on connect, from its panel, or
 	 *  after a token was connected there. What the "needs you" dots read. */
 	githubStatuses(): Record<string, GithubAccessDTO>;
@@ -384,9 +409,19 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 	const backendList: Backend[] = [local];
 	let agg: Aggregate<Backend> = createAggregate(backendList, local);
 
-	function bindEvents(backend: Backend): () => void {
+	function bindEvents(backend: Backend, alias: string | null): () => void {
 		const offs = FORWARDED.map(({ event, channel }) =>
 			backend.on(event, (payload) => {
+				if (event === "accountsUpdated") {
+					// Broadcast machine-tagged updates for every connected host, and keep
+					// unscoped evtAccountsUpdated bound to the local fallback engine.
+					broadcast(HOST_CH.evtAccountsChanged, {
+						alias,
+						snapshot: payload as AccountsSnapshotDTO,
+					});
+					if (alias === null) broadcast(channel, payload);
+					return;
+				}
 				// A task made on a box after the board read its project (from the phone,
 				// a loop, the Lead) reaches the board only through this push. Learned
 				// first, so opening it reaches the box and not this Mac's engine.
@@ -399,7 +434,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		};
 	}
 	// Forward the local engine's events from startup; each connected box adds its own.
-	unbinders.set(null, bindEvents(local));
+	unbinders.set(null, bindEvents(local, null));
 
 	async function statusOf(backend: Backend, alias: string | null): Promise<HostStatus> {
 		// The local engine is in-process — asking it can't hang, and its agent list changes
@@ -751,7 +786,7 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		} else {
 			backendList.push(backend);
 		}
-		const offEvents = bindEvents(backend);
+		const offEvents = bindEvents(backend, alias);
 		const offBoard = BOARD_EVENTS.map((e) => backend.on(e, () => scheduleSnapshot(alias)));
 		unbinders.set(alias, () => {
 			offEvents();
@@ -1703,6 +1738,59 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		return (await heldBox(alias).handle(CH.githubAccessCheck, [repos ?? null])) as RepoAccessDTO[];
 	}
 
+	function machineBackend(alias: string | null): Backend {
+		return alias === null ? local : heldBox(alias);
+	}
+	async function accountsList(alias: string | null): Promise<AccountsSnapshotDTO> {
+		return (await machineBackend(alias).handle(CH.accountsList, [])) as AccountsSnapshotDTO;
+	}
+	async function accountsAdd(
+		alias: string | null,
+		input: AddAccountInput,
+	): Promise<AddAccountResult> {
+		const backend = machineBackend(alias);
+		const res = (await backend.handle(CH.accountsAdd, [input])) as AddAccountResult;
+		// Register the login PTY so TerminalView's ptyWrite/ptyResize/ptySnapshot
+		// route to the owning remote box instead of falling back to this Mac.
+		agg.learn(backend, res);
+		return res;
+	}
+	async function accountsRelogin(
+		alias: string | null,
+		input: ReloginAccountInput,
+	): Promise<ReloginAccountResult> {
+		const backend = machineBackend(alias);
+		const res = (await backend.handle(CH.accountsRelogin, [input])) as ReloginAccountResult;
+		agg.learn(backend, res);
+		return res;
+	}
+	async function accountsRename(
+		alias: string | null,
+		input: RenameAccountInput,
+	): Promise<AgentAccountDTO> {
+		return (await machineBackend(alias).handle(CH.accountsRename, [input])) as AgentAccountDTO;
+	}
+	async function accountsRemove(alias: string | null, input: RemoveAccountInput): Promise<void> {
+		await machineBackend(alias).handle(CH.accountsRemove, [input]);
+	}
+	async function accountsSetDefault(
+		alias: string | null,
+		input: SetDefaultAccountInput,
+	): Promise<AccountsSnapshotDTO> {
+		return (await machineBackend(alias).handle(CH.accountsSetDefault, [
+			input,
+		])) as AccountsSnapshotDTO;
+	}
+	async function accountsRefreshQuota(
+		alias: string | null,
+		input?: RefreshQuotaInput,
+	): Promise<AccountsSnapshotDTO> {
+		return (await machineBackend(alias).handle(
+			CH.accountsRefreshQuota,
+			input ? [input] : [],
+		)) as AccountsSnapshotDTO;
+	}
+
 	async function provision(alias: string, input: { cloneUrl: string }): Promise<ProjectDTO> {
 		// Provisioning targets a SPECIFIC engine — the aggregate routes by learned id,
 		// but there's no id on the box yet, so call that backend's clone directly.
@@ -1874,6 +1962,13 @@ export function createHost({ localEngine, broadcast }: HostDeps): Host {
 		githubAccess,
 		connectGithub,
 		checkGithub,
+		accountsList,
+		accountsAdd,
+		accountsRelogin,
+		accountsRename,
+		accountsRemove,
+		accountsSetDefault,
+		accountsRefreshQuota,
 		secretsStatus,
 		saveSecrets,
 		providerOptions,
@@ -1956,6 +2051,29 @@ export function registerHostIpc(host: Host): void {
 	);
 	ipcMain.handle(HOST_CH.checkGithub, (_e, alias: string, repos?: string[]) =>
 		host.checkGithub(alias, repos),
+	);
+	ipcMain.handle(HOST_CH.accountsList, (_e, alias: string | null) => host.accountsList(alias));
+	ipcMain.handle(HOST_CH.accountsAdd, (_e, alias: string | null, input: AddAccountInput) =>
+		host.accountsAdd(alias, input),
+	);
+	ipcMain.handle(HOST_CH.accountsRelogin, (_e, alias: string | null, input: ReloginAccountInput) =>
+		host.accountsRelogin(alias, input),
+	);
+	ipcMain.handle(HOST_CH.accountsRename, (_e, alias: string | null, input: RenameAccountInput) =>
+		host.accountsRename(alias, input),
+	);
+	ipcMain.handle(HOST_CH.accountsRemove, (_e, alias: string | null, input: RemoveAccountInput) =>
+		host.accountsRemove(alias, input),
+	);
+	ipcMain.handle(
+		HOST_CH.accountsSetDefault,
+		(_e, alias: string | null, input: SetDefaultAccountInput) =>
+			host.accountsSetDefault(alias, input),
+	);
+	ipcMain.handle(
+		HOST_CH.accountsRefreshQuota,
+		(_e, alias: string | null, input?: RefreshQuotaInput) =>
+			host.accountsRefreshQuota(alias, input),
 	);
 	// The user's own browser, where they are signed in to GitHub (an Electron window
 	// is not). github.com pages only: the renderer never gets a general opener.

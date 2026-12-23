@@ -17,6 +17,11 @@ export interface HookEvent {
 	prompt?: string;
 }
 
+export interface QuotaEvent {
+	terminalId: string;
+	body: string;
+}
+
 /** Longest text kept from a hook body; a turn's closing message is well inside it. */
 const MAX_HOOK_TEXT = 20_000;
 
@@ -566,6 +571,26 @@ export class HookServer extends EventEmitter {
 						.setStatus({ taskId, to, reason, callerTerminalId })
 						.then((r) => json(200, r))
 						.catch((e) => json(500, { ok: false, reason: String(e) }));
+					return;
+				}
+				// Claude Code's statusLine tee (statusline.sh) posting live `rate_limits` JSON.
+				if (req.method === "POST" && url.pathname === "/hook/quota") {
+					const terminalId = url.searchParams.get("terminalId") ?? "";
+					const token = (req.headers["x-ateam-terminal-token"] as string | undefined) ?? "";
+					if (!terminalId || !token || !this.inbox?.verify(terminalId, token)) {
+						res.writeHead(401);
+						res.end();
+						return;
+					}
+					let body = "";
+					req.on("data", (c) => {
+						if (body.length < 32_768) body += c;
+					});
+					req.on("end", () => {
+						if (body) this.emit("quota", { terminalId, body } satisfies QuotaEvent);
+						res.writeHead(204);
+						res.end();
+					});
 					return;
 				}
 				// GET from every hook; POST, with the hook's own JSON input as the

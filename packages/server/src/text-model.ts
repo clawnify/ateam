@@ -87,6 +87,8 @@ export interface AskTextInput {
 	/** A ceiling on the reply; the prompts ask for far less. */
 	maxTokens: number;
 	timeoutMs: number;
+	/** Optional account environment override for headless Claude calls. */
+	env?: Record<string, string>;
 }
 
 /**
@@ -96,7 +98,9 @@ export interface AskTextInput {
  */
 export async function askTextModel(target: TextModel, input: AskTextInput): Promise<string> {
 	const prompt = redactSecrets(input.prompt);
-	if (target.kind === "claude") return askAgent("claude", prompt, input.timeoutMs);
+	if (target.kind === "claude") {
+		return askAgent("claude", prompt, input.timeoutMs, input.env ? { env: input.env } : undefined);
+	}
 	const deadline = AbortSignal.timeout(input.timeoutMs);
 	const openAi = target.kind === "openai";
 	const call = (extra: Record<string, unknown>) =>

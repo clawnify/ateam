@@ -4,6 +4,10 @@
 // connection management off AteamApi. Imports only @ateam/protocol (dependency-
 // free), so both the node (main/preload) and web (renderer) tsconfigs resolve it.
 import type {
+	AccountsSnapshotDTO,
+	AddAccountInput,
+	AddAccountResult,
+	AgentAccountDTO,
 	BoxLinkDTO,
 	BoxSecretsSettings,
 	BoxWake,
@@ -20,7 +24,13 @@ import type {
 	ProxyCheck,
 	ProxyPatch,
 	ProxyStatus,
+	RefreshQuotaInput,
+	ReloginAccountInput,
+	ReloginAccountResult,
+	RemoveAccountInput,
+	RenameAccountInput,
 	RepoAccessDTO,
+	SetDefaultAccountInput,
 	SystemInfo,
 } from "@ateam/protocol";
 
@@ -107,6 +117,15 @@ export const HOST_CH = {
 	githubAccess: "host:githubAccess",
 	connectGithub: "host:connectGithub",
 	checkGithub: "host:checkGithub",
+	/** Per-machine coding-agent accounts and live quotas (v51; alias=null for this Mac). */
+	accountsList: "host:accountsList",
+	accountsAdd: "host:accountsAdd",
+	accountsRelogin: "host:accountsRelogin",
+	accountsRename: "host:accountsRename",
+	accountsRemove: "host:accountsRemove",
+	accountsSetDefault: "host:accountsSetDefault",
+	accountsRefreshQuota: "host:accountsRefreshQuota",
+	evtAccountsChanged: "evt:host:accounts",
 	/** Open a github.com page in the user's own browser. */
 	openGithub: "host:openGithub",
 	/** Open Hetzner's or Tailscale's console, where Create a box's token and key come from. */
@@ -455,6 +474,24 @@ export interface AteamHost {
 	/** Per repo (`owner/name`), whether a connected box can push, only read, or not see
 	 *  it. None given = the box's own projects. */
 	checkGithub(alias: string, repos?: string[]): Promise<RepoAccessDTO[]>;
+	/** Multi-account profiles and live quotas on a specific machine (alias=null for this Mac). */
+	accountsList(alias: string | null): Promise<AccountsSnapshotDTO>;
+	accountsAdd(alias: string | null, input: AddAccountInput): Promise<AddAccountResult>;
+	accountsRelogin(alias: string | null, input: ReloginAccountInput): Promise<ReloginAccountResult>;
+	accountsRename(alias: string | null, input: RenameAccountInput): Promise<AgentAccountDTO>;
+	accountsRemove(alias: string | null, input: RemoveAccountInput): Promise<void>;
+	accountsSetDefault(
+		alias: string | null,
+		input: SetDefaultAccountInput,
+	): Promise<AccountsSnapshotDTO>;
+	accountsRefreshQuota(
+		alias: string | null,
+		input?: RefreshQuotaInput,
+	): Promise<AccountsSnapshotDTO>;
+	/** Fires whenever this Mac (alias=null) or any connected box pushes updated accounts/quotas. */
+	onAccountsChanged(
+		cb: (e: { alias: string | null; snapshot: AccountsSnapshotDTO }) => void,
+	): () => void;
 	/** Open a github.com page in the user's own browser, where they're signed in. */
 	openGithub(url: string): Promise<void>;
 	/** Open a page of Hetzner's or Tailscale's console in the user's own browser. */

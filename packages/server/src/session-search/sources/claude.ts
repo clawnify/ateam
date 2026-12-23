@@ -175,42 +175,61 @@ export async function readClaudeTurns(path: string): Promise<TurnEntry[]> {
 	return turns;
 }
 
-/** `root` exists so the tests can point at a fixture store, as for Codex. */
-export function claudeSource(root = ROOT()): TranscriptSource {
+/**
+ * `roots` accepts one directory, an array of directories, or a thunk returning
+ * directories (used when managed CLAUDE_CONFIG_DIR profiles exist so every
+ * account's `projects/` tree is indexed).
+ */
+export function claudeSource(
+	roots: string | string[] | (() => string[]) = () => [ROOT()],
+): TranscriptSource {
 	const digests = fileMemo<SessionDigest | null>();
+	const resolveRoots = (override?: string[]) =>
+		override && override.length > 0
+			? override
+			: typeof roots === "function"
+				? roots()
+				: Array.isArray(roots)
+					? roots
+					: [roots];
 	return {
 		agentId: "claude",
-		async digestsFor(cwds) {
+		async digestsFor(cwds, overrideRoots) {
 			const wanted = new Set(cwds);
 			const out: SessionDigest[] = [];
-			let dirs: string[];
-			try {
-				dirs = await readdir(root);
-			} catch {
-				return [];
-			}
-			for (const name of dirs) {
-				const dir = join(root, name);
-				const cwd = await dirCwd(dir);
-				if (!cwd || !wanted.has(cwd)) continue;
-				let files: string[];
+			const seenPaths = new Set<string>();
+			for (const root of resolveRoots(overrideRoots)) {
+				let dirs: string[];
 				try {
-					files = await readdir(dir);
+					dirs = await readdir(root);
 				} catch {
 					continue;
 				}
-				// One file at a time on purpose: a transcript can be tens of MB, and
-				// reading a directory's worth in parallel would spike memory for no
-				// gain — the awaits already keep the process responsive.
-				for (const f of files) {
-					if (!f.endsWith(".jsonl")) continue;
-					const path = join(dir, f);
-					const mtimeMs = await mtimeOf(path);
-					if (mtimeMs === null) continue;
-					const digest = await digests(path, mtimeMs, () => readClaudeTranscript(path, mtimeMs));
-					// The directory maps to one cwd, but trust the transcript's own.
-					if (digest && wanted.has(digest.cwd || cwd)) {
-						out.push({ ...digest, cwd: digest.cwd || cwd });
+				for (const name of dirs) {
+					const dir = join(root, name);
+					const cwd = await dirCwd(dir);
+					if (!cwd || !wanted.has(cwd)) continue;
+					let files: string[];
+					try {
+						files = await readdir(dir);
+					} catch {
+						continue;
+					}
+					// One file at a time on purpose: a transcript can be tens of MB, and
+					// reading a directory's worth in parallel would spike memory for no
+					// gain — the awaits already keep the process responsive.
+					for (const f of files) {
+						if (!f.endsWith(".jsonl")) continue;
+						const path = join(dir, f);
+						if (seenPaths.has(path)) continue;
+						seenPaths.add(path);
+						const mtimeMs = await mtimeOf(path);
+						if (mtimeMs === null) continue;
+						const digest = await digests(path, mtimeMs, () => readClaudeTranscript(path, mtimeMs));
+						// The directory maps to one cwd, but trust the transcript's own.
+						if (digest && wanted.has(digest.cwd || cwd)) {
+							out.push({ ...digest, cwd: digest.cwd || cwd });
+						}
 					}
 				}
 			}

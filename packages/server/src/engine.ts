@@ -13,6 +13,7 @@ import { listAgents } from "@ateam/agents";
 import { createDb, repo, type SessionExitReason } from "@ateam/db";
 import { branchState, diff, patches } from "@ateam/git-core";
 import {
+	type AccountsSnapshotDTO,
 	type AgentStatus,
 	type KanbanColumn,
 	type LoopDTO,
@@ -22,7 +23,14 @@ import {
 	type RemoteSenderDTO,
 	runsAgent,
 	type TaskDTO,
+	tightestQuotaWindow,
 } from "@ateam/protocol";
+import {
+	AccountManager,
+	accountDirFor,
+	accountEnvFor,
+	resolveLaunchAccountId,
+} from "./accounts";
 import {
 	ensureGhShim,
 	ensureNotifyScript,
@@ -43,7 +51,12 @@ import {
 import { FollowUps } from "./follow-ups";
 import { buildHandoff } from "./handoff";
 import { askAgent } from "./headless";
-import { type HookEvent, HookServer, type MergeRequestEvent } from "./hooks/hook-server";
+import {
+	type HookEvent,
+	HookServer,
+	type MergeRequestEvent,
+	type QuotaEvent,
+} from "./hooks/hook-server";
 import {
 	childShellEnv,
 	ensureLoginEnv,
@@ -67,6 +80,7 @@ import { PtyClient } from "./pty/pty-client";
 import { reapableSessions } from "./pty/reap";
 import { makeStrandReconciler } from "./pty/reconcile";
 import { queueCodexMessage } from "./codex-queue";
+import { codexThreadIsConversation } from "./codex-threads";
 import { boardToolsMissing, type Services, taskSessionAgents, toTaskDTO } from "./services";
 import { SessionBrowsers } from "./session-browsers";
 import { type BrowserRoute, SharedBrowserHost } from "./shared-browser";
@@ -103,7 +117,7 @@ import { createSummarizer, SUMMARY_SWEEP_MS } from "./task-summaries";
 import { LIMIT_EVENT, UsageLimits } from "./usage-limits";
 import { labelFromReply } from "./task-labels";
 import { askConfiguredTextModel, currentTextModel } from "./text-model";
-import { turnsFor, userPromptsFor } from "./session-search";
+import { transcriptRootsForDb, turnsFor, userPromptsFor } from "./session-search";
 import { applySetWaiting, CLEAR_WAIT, isFiredWait, WaitTimers } from "./waits";
 import { WorktreeGuard } from "./worktree-guard";
 import { createWorktreeSweep, type WorktreeSweep } from "./worktree-sweep";
@@ -193,12 +207,15 @@ export interface EngineEventMap {
 	taskUpdated: [TaskDTO];
 	taskRemoved: [string];
 	loopsUpdated: [LoopDTO[]];
+	accountsUpdated: [AccountsSnapshotDTO];
 	ptyData: [PtyDataEvent];
 	ptyExit: [PtyExitEvent];
 }
 
 export interface Engine {
 	readonly services: Services;
+	/** Machine-local coding-agent accounts and native quota snapshots (accounts.ts). */
+	readonly accounts: AccountManager;
 	on<K extends keyof EngineEventMap>(
 		event: K,
 		listener: (...args: EngineEventMap[K]) => void,
@@ -480,7 +497,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			if (!caller || !task) throw new Error("only an agent working in a task can read its handoff");
 			await ptyReady;
 			const [turns, git] = await Promise.all([
-				turnsFor(task.worktreePath, null),
+				turnsFor(task.worktreePath, null, transcriptRootsForDb(db)),
 				branchState(task.worktreePath, task.baseBranch),
 			]);
 			return buildHandoff({
@@ -596,6 +613,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		return session ? takeProposalNote(db, session.taskId) : undefined;
 	});
 
+	const accounts = new AccountManager({
+		db,
+		pty,
+		onUpdated: (snap) => emitter.emit("accountsUpdated", snap),
+	});
+
 	const services: Services = {
 		browserRoute: opts.browserRoute,
 		sharedBrowser: opts.browserRoute ? SharedBrowserHost.onBox(dataDir) : undefined,
@@ -616,13 +639,18 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		waits,
 		peerSecret,
 		boardConnections,
+		accounts,
 	};
 	// A request on the board's /mcp with the terminal's own token: its agent has the tools.
 	hooks.on("boardRequest", (terminalId: string) => boardConnections.seen(terminalId));
+	// Claude Code's native statusLine rate_limits teed via statusline.sh.
+	hooks.on("quota", (e: QuotaEvent) => {
+		accounts.recordClaudeStatusLine(e.terminalId, e.body);
+	});
 
 	// An agent that hits its usage limit: the user is asked whether another
-	// agent should carry on (usage-limits.ts). Both Claude Code (StopFailure)
-	// and Codex (PostModelRequest) arrive as the Limit event below.
+	// account or agent should carry on (usage-limits.ts). Both Claude Code
+	// (StopFailure) and Codex (PostModelRequest) arrive as the Limit event below.
 	const limits = new UsageLimits({
 		db,
 		notify: sendTaskUpdated,
@@ -632,8 +660,34 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				await listAgents({ loginShell: !hasResolvedLoginEnv(), env: childShellEnv() })
 			).filter((a) => a.available);
 		},
-		spawn: (taskId, agentId, prompt) =>
-			spawnAgentInTask(services, sendTaskUpdated, { taskId, agentId, prompt }),
+		accounts: async (agentId) => {
+			if (!accounts.hasCheckedSystemAuth(agentId)) {
+				await accounts.refresh({ agentId }).catch(() => {});
+			}
+			const snap = accounts.snapshot();
+			const quotaById = new Map(
+				snap.quotas.filter((q) => q.agentId === agentId).map((q) => [q.accountId, q]),
+			);
+			return snap.accounts
+				.filter((a) => a.agentId === agentId)
+				.map((a) => {
+					const quota = quotaById.get(a.id);
+					const tightest = quota ? tightestQuotaWindow(quota) : null;
+					return {
+						id: a.id,
+						label: a.label,
+						loggedIn: a.loggedIn,
+						usedPercent: tightest ? tightest.usedPercent : null,
+					};
+				});
+		},
+		spawn: (taskId, agentId, prompt, accountId) =>
+			spawnAgentInTask(services, sendTaskUpdated, {
+				taskId,
+				agentId,
+				prompt,
+				...(accountId !== undefined ? { accountId } : {}),
+			}),
 	});
 
 	// Agent-to-agent messages (peer-messages.ts). Its two engine-side moves are
@@ -692,6 +746,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 				const started = await spawnAgentInTask(services, sendTaskUpdated, {
 					taskId: task.id,
 					agentId,
+					...(resume && last?.accountId ? { accountId: last.accountId } : {}),
 					prompt,
 					...(resume ?? (opts?.fresh ? { standIn: true } : {})),
 				});
@@ -716,7 +771,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		// A live Codex takes a message through its own queue (codex-queue.ts).
 		queue: (session, text) =>
 			session.agentSessionId
-				? queueCodexMessage(session.agentSessionId, text, session.cwd)
+				? queueCodexMessage(
+						session.agentSessionId,
+						text,
+						session.cwd,
+						undefined,
+						accountEnvFor(db, "codex", session.accountId),
+					)
 				: Promise.resolve(false),
 		notify: (taskId) => sendTaskUpdated(taskId),
 		log: opts.log ?? ((line) => console.log(line)),
@@ -914,8 +975,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		db,
 		notifyTaskUpdated: sendTaskUpdated,
 		hasModel: () => currentTextModel() !== null,
-		ask: (prompt) => askConfiguredTextModel(prompt, { maxTokens: 160, timeoutMs: 30_000 }),
-		userPrompts: userPromptsFor,
+		ask: (prompt) =>
+			askConfiguredTextModel(prompt, {
+				maxTokens: 160,
+				timeoutMs: 30_000,
+				env: accountEnvFor(db, "claude", resolveLaunchAccountId(db, "claude")),
+			}),
+		userPrompts: (worktree) => userPromptsFor(worktree, transcriptRootsForDb(db)),
 	});
 
 	// A title held for the agent's first reply (task-labels.ts); the launch's own
@@ -923,7 +989,12 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	const labelDeps = {
 		db,
 		notifyTaskUpdated: sendTaskUpdated,
-		ask: (prompt: string) => askConfiguredTextModel(prompt, { maxTokens: 120, timeoutMs: 30_000 }),
+		ask: (prompt: string) =>
+			askConfiguredTextModel(prompt, {
+				maxTokens: 120,
+				timeoutMs: 30_000,
+				env: accountEnvFor(db, "claude", resolveLaunchAccountId(db, "claude")),
+			}),
 	};
 
 	// Agent status hooks → update session/task, drive the kanban column.
@@ -931,7 +1002,14 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		const session = repo.getSessionByTerminal(db, e.terminalId);
 		if (!session) return;
 		// Codex's side threads report their turns from this terminal too.
-		if (isCodexSideThreadEvent(session, e.sessionId)) return;
+		const codexHome =
+			session.agentId === "codex" ? accountDirFor(db, "codex", session.accountId) : null;
+		if (
+			isCodexSideThreadEvent(session, e.sessionId, (id) =>
+				codexThreadIsConversation(id, { home: codexHome ?? undefined }),
+			)
+		)
+			return;
 		if (
 			session.agentId === "antigravity" &&
 			e.sessionId &&
@@ -985,6 +1063,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		}
 		// The agent hit its usage limit and sits at its prompt (usage-limits.ts).
 		if (e.eventType === LIMIT_EVENT) {
+			accounts.scheduleRefresh(session.agentId, session.accountId);
 			repo.recordEvent(db, {
 				sessionId: session.id,
 				terminalId: session.terminalId,
@@ -1080,6 +1159,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			// A turn ending is when a message held for a busy agent can go in, and
 			// when this turn's edits/commits/PR state are ready to measure.
 			if (e.eventType === "Stop") {
+				accounts.scheduleRefresh(session.agentId, session.accountId);
 				peers.kick(task.id);
 				void worktreeSweep.refresh(task.id, { force: true });
 			}
@@ -1109,9 +1189,13 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 		},
 		patchesOf: (task, files) =>
 			patches({ worktreePath: task.worktreePath, baseBranch: task.baseBranch, files }),
-		turnsOf: (task, since) => turnsFor(task.worktreePath, since),
+		turnsOf: (task, since) => turnsFor(task.worktreePath, since, transcriptRootsForDb(db)),
 		lastMergeAt: (task) => lastMergedPrAt(task.worktreePath, task.branch),
-		ask: (agentId, prompt) => askAgent(agentId, prompt, STEPS_TIMEOUT_MS, { model: STEPS_MODEL }),
+		ask: (agentId, prompt) =>
+			askAgent(agentId, prompt, STEPS_TIMEOUT_MS, {
+				model: STEPS_MODEL,
+				env: accountEnvFor(db, agentId, resolveLaunchAccountId(db, agentId)),
+			}),
 	});
 
 	let reapTimer: ReturnType<typeof setInterval> | null = null;
@@ -1184,6 +1268,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 
 	return {
 		services,
+		accounts,
 		on(event, listener) {
 			emitter.on(event, listener as (...a: unknown[]) => void);
 			return () => emitter.off(event, listener as (...a: unknown[]) => void);
@@ -1273,6 +1358,9 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			worktreeSweep.start();
 			peers.start();
 			summaryTimer ??= setInterval(() => void summaries.sweep(), SUMMARY_SWEEP_MS);
+			// Seed local auth status and Codex/Antigravity quotas once after boot;
+			// subsequent refreshes are event-driven (Stop/Limit hooks and user refresh).
+			void accounts.refresh().catch(() => {});
 		},
 		isWorking() {
 			if (pendingSeeds.size > 0 || mergeQueue.busy() || summaries.busy() || changeSteps.busy())
@@ -1307,6 +1395,7 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 			peers.stop();
 			permissions.stop();
 			boardConnections.stop();
+			accounts.stop();
 		},
 		stopHooks() {
 			hooks.stop();

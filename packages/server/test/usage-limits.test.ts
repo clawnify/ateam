@@ -333,4 +333,65 @@ describe("UsageLimits", () => {
 		await limits.hit(codex, MESSAGE);
 		expect(question()?.kind).toBe("handoff");
 	});
+
+	it("ranks logged-in same-vendor accounts ahead of other agents and forwards accountId on answer", async () => {
+		const spawnedWithAccount: Array<{
+			taskId: string;
+			agentId: string;
+			prompt: string;
+			accountId?: string | null;
+		}> = [];
+		repo.createSession(db, {
+			taskId: task.id,
+			agentId: "claude",
+			accountId: "claude:work",
+			terminalId: "claude-work-t1",
+			cwd: task.worktreePath,
+		});
+		const claudeWork = repo.getSessionByTerminal(db, "claude-work-t1") as AgentSession;
+		limits = new UsageLimits({
+			db,
+			notify: () => {},
+			agents: async () => [
+				{ id: "claude", label: "Claude Code" },
+				{ id: "codex", label: "Codex" },
+				{ id: "opencode", label: "OpenCode" },
+			],
+			accounts: async (agentId) =>
+				agentId === "claude"
+					? [
+							{ id: "default", label: "System default", loggedIn: true, usedPercent: 48 },
+							{ id: "claude:work", label: "Work", loggedIn: true, usedPercent: 100 },
+							{ id: "claude:backup", label: "Backup", loggedIn: true, usedPercent: 12 },
+							{ id: "claude:expired", label: "Expired", loggedIn: false, usedPercent: 0 },
+						]
+					: [],
+			spawn: async (taskId, agentId, prompt, accountId) => {
+				spawnedWithAccount.push({ taskId, agentId, prompt, accountId });
+			},
+		});
+
+		await limits.hit(claudeWork, "You've hit your 5-hour limit");
+		const q = question();
+		expect(q?.kind).toBe("handoff");
+		expect(q?.options).toEqual([
+			"Continue with Claude Code (Backup · 12% used)",
+			"Continue with Claude Code (System default · 48% used)",
+			"Continue with Codex",
+			"Wait for the limit to reset",
+		]);
+
+		await limits.answer({
+			taskId: task.id,
+			questionId: q!.id,
+			answer: "Continue with Claude Code (Backup · 12% used)",
+		});
+		expect(spawnedWithAccount).toHaveLength(1);
+		expect(spawnedWithAccount[0]).toMatchObject({
+			taskId: task.id,
+			agentId: "claude",
+			accountId: "claude:backup",
+		});
+		expect(spawnedWithAccount[0]?.prompt).toContain(HANDOFF_MARK);
+	});
 });

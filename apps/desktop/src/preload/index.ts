@@ -1,5 +1,6 @@
 import "./task-pins";
 import {
+	type AccountsSnapshotDTO,
 	type AteamApi,
 	type AteamLead,
 	CH,
@@ -80,6 +81,20 @@ const api: AteamApi = {
 		list: () => ipcRenderer.invoke(CH.agentsList),
 		effort: (input) => ipcRenderer.invoke(CH.agentsEffort, input),
 		install: (input) => ipcRenderer.invoke(CH.agentsInstall, input),
+	},
+	accounts: {
+		list: () => ipcRenderer.invoke(CH.accountsList),
+		add: (input) => ipcRenderer.invoke(CH.accountsAdd, input),
+		relogin: (input) => ipcRenderer.invoke(CH.accountsRelogin, input),
+		rename: (input) => ipcRenderer.invoke(CH.accountsRename, input),
+		remove: (input) => ipcRenderer.invoke(CH.accountsRemove, input),
+		setDefault: (input) => ipcRenderer.invoke(CH.accountsSetDefault, input),
+		refreshQuota: (input) => ipcRenderer.invoke(CH.accountsRefreshQuota, input),
+		onUpdated: (cb: (snapshot: AccountsSnapshotDTO) => void) => {
+			const handler = (_: unknown, snapshot: AccountsSnapshotDTO) => cb(snapshot);
+			ipcRenderer.on(CH.evtAccountsUpdated, handler);
+			return () => ipcRenderer.off(CH.evtAccountsUpdated, handler);
+		},
 	},
 	settings: {
 		get: () => ipcRenderer.invoke(CH.settingsGet),
@@ -265,6 +280,21 @@ const host: AteamHost = {
 	githubAccess: (alias) => ipcRenderer.invoke(HOST_CH.githubAccess, alias),
 	connectGithub: (alias, token) => ipcRenderer.invoke(HOST_CH.connectGithub, alias, token),
 	checkGithub: (alias, repos) => ipcRenderer.invoke(HOST_CH.checkGithub, alias, repos),
+	accountsList: (alias) => ipcRenderer.invoke(HOST_CH.accountsList, alias),
+	accountsAdd: (alias, input) => ipcRenderer.invoke(HOST_CH.accountsAdd, alias, input),
+	accountsRelogin: (alias, input) => ipcRenderer.invoke(HOST_CH.accountsRelogin, alias, input),
+	accountsRename: (alias, input) => ipcRenderer.invoke(HOST_CH.accountsRename, alias, input),
+	accountsRemove: (alias, input) => ipcRenderer.invoke(HOST_CH.accountsRemove, alias, input),
+	accountsSetDefault: (alias, input) =>
+		ipcRenderer.invoke(HOST_CH.accountsSetDefault, alias, input),
+	accountsRefreshQuota: (alias, input) =>
+		ipcRenderer.invoke(HOST_CH.accountsRefreshQuota, alias, input),
+	onAccountsChanged: (cb) => {
+		const handler = (_: unknown, e: { alias: string | null; snapshot: AccountsSnapshotDTO }) =>
+			cb(e);
+		ipcRenderer.on(HOST_CH.evtAccountsChanged, handler);
+		return () => ipcRenderer.off(HOST_CH.evtAccountsChanged, handler);
+	},
 	openGithub: (url) => ipcRenderer.invoke(HOST_CH.openGithub, url),
 	openConsole: (url) => ipcRenderer.invoke(HOST_CH.openConsole, url),
 	secretsStatus: () => ipcRenderer.invoke(HOST_CH.secretsStatus),

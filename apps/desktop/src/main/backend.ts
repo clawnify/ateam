@@ -7,7 +7,13 @@ import type { RpcClient } from "@ateam/protocol";
 import { type CallContext, createDispatcher, type Engine } from "@ateam/server";
 
 /** The engine push-events forwarded to the renderer. */
-export type BackendEvent = "taskUpdated" | "taskRemoved" | "loopsUpdated" | "ptyData" | "ptyExit";
+export type BackendEvent =
+	| "taskUpdated"
+	| "taskRemoved"
+	| "loopsUpdated"
+	| "accountsUpdated"
+	| "ptyData"
+	| "ptyExit";
 
 export interface Backend {
 	readonly kind: "local" | "remote";

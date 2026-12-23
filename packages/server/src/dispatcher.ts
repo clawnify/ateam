@@ -39,6 +39,7 @@ import {
 	updateFromBase,
 } from "@ateam/git-core";
 import {
+	type AddAccountInput,
 	type BoxUpdateStarted,
 	CH,
 	type CleanupCandidate,
@@ -54,15 +55,22 @@ import {
 	NO_GIT_IDENTITY,
 	PROTOCOL_VERSION,
 	plainLine,
+	type RefreshQuotaInput,
 	type RegisterProjectOptions,
+	type ReloginAccountInput,
+	type RemoveAccountInput,
+	type RenameAccountInput,
+	type SetDefaultAccountInput,
 	type SettingsPatch,
 	type SettingsResult,
+	SYSTEM_DEFAULT_ACCOUNT_ID,
 	type TaskLastReplyDTO,
 	type ChangeStepsDTO,
 	type TaskPageContentDTO,
 	type TaskWait,
 	type UpdateLoopInput,
 } from "@ateam/protocol";
+import { accountEnvFor, resolveLaunchAccountId } from "./accounts";
 import { readAgentEffort } from "./agent-effort";
 import { installBrowser, openBrowserView } from "./browser";
 import { credentialStatuses, credentialsPath, updateCredentials } from "./credentials-file";
@@ -767,6 +775,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			agentId: string;
 			loopId?: string;
 			taskId?: string;
+			accountId?: string | null;
 		}) => {
 			const project = requireProjectFor(services, input.projectId);
 			const loop = input.loopId && repo.getLoop(db, input.loopId);
@@ -776,9 +785,16 @@ export function createDispatcher(engine: Engine): Dispatcher {
 					? (loop.config?.taskId ?? loop.config?.lastTaskId)
 					: undefined);
 			const task = typeof taskId === "string" ? repo.getTask(db, taskId) : undefined;
+			const resolvedAccountId = resolveLaunchAccountId(db, input.agentId, {
+				requested: input.accountId,
+			});
 			return readAgentEffort(
 				input.agentId,
 				task?.projectId === project.id ? task.worktreePath : project.repoPath,
+				{
+					accountKey: resolvedAccountId ?? SYSTEM_DEFAULT_ACCOUNT_ID,
+					accountEnv: accountEnvFor(db, input.agentId, resolvedAccountId),
+				},
 			);
 		},
 		[CH.agentsList]: async () => {
@@ -848,7 +864,13 @@ export function createDispatcher(engine: Engine): Dispatcher {
 			// own hooks last reported from this terminal (Codex, Antigravity).
 			const sessionId =
 				session.agentSessionId ?? repo.latestReportedAgentSessionId(db, terminalId);
-			return listSkills(session.agentId, { cwd: session.cwd || root, root, sessionId });
+			const accountEnv = accountEnvFor(db, session.agentId, session.accountId);
+			return listSkills(session.agentId, {
+				cwd: session.cwd || root,
+				root,
+				sessionId,
+				env: { ...process.env, ...accountEnv },
+			});
 		},
 		// Writes into this machine's agent skill folders. The desktop routes it to
 		// its own engine only: the picked path is a path on the Mac.
@@ -1113,6 +1135,18 @@ export function createDispatcher(engine: Engine): Dispatcher {
 							),
 			),
 
+		// ---- accounts & live quotas (v51) ----
+		[CH.accountsList]: () => engine.accounts.snapshot(),
+		[CH.accountsAdd]: (input: AddAccountInput) => engine.accounts.add(input),
+		[CH.accountsRelogin]: (input: ReloginAccountInput) => engine.accounts.relogin(input),
+		[CH.accountsRename]: (input: RenameAccountInput) =>
+			engine.accounts.rename(input.accountId, input.label),
+		[CH.accountsRemove]: (input: RemoveAccountInput) =>
+			engine.accounts.remove(input.accountId, { force: input.force }),
+		[CH.accountsSetDefault]: (input: SetDefaultAccountInput) =>
+			engine.accounts.setDefault(input.agentId, input.accountId),
+		[CH.accountsRefreshQuota]: (input?: RefreshQuotaInput) => engine.accounts.refresh(input),
+
 		// ---- pty ----
 		[CH.ptySpawnAgent]: async (input: SpawnAgentInput) =>
 			spawnAgentInTask(services, engine.sendTaskUpdated, input),
@@ -1184,6 +1218,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 				{
 					taskId: task.id,
 					agentId: dead.agentId,
+					accountId: dead.accountId,
 					...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
 				},
 				dead.id,
