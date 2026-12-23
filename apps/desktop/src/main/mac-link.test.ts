@@ -36,7 +36,7 @@ function box(browserSelected = false, identity?: string, sessions: unknown[] = [
 	return { link, calls, offers };
 }
 
-function fixture(browser?: MacBrowser, selected = false, secrets?: MacSecrets) {
+function fixture(browser?: MacBrowser, selected = false, secrets?: MacSecrets, recheckMs?: number) {
 	const dir = mkdtempSync(join(tmpdir(), "mac-link-"));
 	const previous = process.env.ATEAM_CONFIG;
 	process.env.ATEAM_CONFIG = join(dir, "settings.json");
@@ -94,6 +94,7 @@ function fixture(browser?: MacBrowser, selected = false, secrets?: MacSecrets) {
 		undefined,
 		undefined,
 		secrets,
+		recheckMs,
 	);
 	dispose.push(() => mac.dispose());
 	const linked = () =>
@@ -248,4 +249,90 @@ it("tells a box the secrets command changed while it was answering the offer", a
 	const { a, mac } = fixture(undefined, false, secrets);
 	await mac.refresh();
 	expect(a.offers).toEqual([expect.objectContaining({ secrets: false }), true]);
+});
+
+// The Mac answered the box too late: that offer fails, its connection lives on.
+function failOffers(link: BoxLink, times: number) {
+	const answer = link.rpc.call;
+	let left = times;
+	link.rpc.call = (async (method: string, args?: unknown[]) => {
+		const reply = await answer(method, args as never);
+		if (method === CH.linksOffer && left-- > 0) throw new Error("the box timed out");
+		return reply;
+	}) as typeof link.rpc.call;
+}
+const until = async (done: () => boolean) => {
+	for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5);
+};
+const offersTo = (x: { calls: string[] }) => x.calls.filter((c) => c === CH.linksOffer).length;
+
+it("offers itself again on the same connection when a box never took the offer", async () => {
+	const { a, mac, held, linked, change } = fixture(undefined, false, undefined, 50);
+	await mac.refresh();
+	const again = box();
+	failOffers(again.link, 2);
+	held.delete("a");
+	change("a", "released");
+	held.set("a", again.link);
+	change("a", "held");
+	const problem = () => mac.status().boxes.find((x) => x.alias === "a")?.problem;
+	await until(() => !!problem());
+	expect(problem()).toBe("the box timed out");
+	expect(linked()).toEqual(["b"]);
+
+	await until(() => linked().length === 2);
+	expect(linked().sort()).toEqual(["a", "b"]);
+	expect(problem()).toBeUndefined();
+	// Once it is linked nothing is offered again.
+	await Bun.sleep(120);
+	expect(offersTo(again)).toBe(3);
+	expect(offersTo(a)).toBe(1);
+});
+
+it("links a box that reconnected while its last connection was still being offered this Mac", async () => {
+	const { mac, held, linked, change } = fixture(undefined, false, undefined, 5);
+	await mac.refresh();
+	const stuck = box();
+	let giveUp: (e: Error) => void = () => {};
+	stuck.link.rpc.call = (() =>
+		new Promise((_, reject) => {
+			giveUp = reject;
+		})) as typeof stuck.link.rpc.call;
+	held.set("a", stuck.link);
+	change("a", "held");
+	const next = box();
+	change("a", "released");
+	held.set("a", next.link);
+	change("a", "held");
+	giveUp(new Error("RPC connection closed"));
+	await until(() => linked().length === 2);
+	expect(linked()).toEqual(["a", "b"]);
+	expect(offersTo(next)).toBe(1);
+});
+
+it("stops offering when the link is turned off, the box is taken out of Linked or let go, or it needs an update", async () => {
+	for (const stop of ["off", "out", "released", "old", "disposed"] as const) {
+		const { mac, held, change } = fixture(undefined, false, undefined, 5);
+		await mac.refresh();
+		const again = box();
+		failOffers(again.link, 99);
+		if (stop === "old") (again.link as { version: number }).version = 30;
+		held.set("a", again.link);
+		change("a", "held");
+		await until(() => offersTo(again) > 0 || stop === "old");
+		if (stop === "off") await mac.set(false);
+		if (stop === "out") {
+			updateSettings({ client: { unlinked: ["a"] } });
+			await mac.refresh();
+		}
+		if (stop === "released") {
+			held.delete("a");
+			change("a", "released");
+		}
+		if (stop === "disposed") mac.dispose();
+		const before = offersTo(again);
+		if (stop === "old") expect(before).toBe(0);
+		await Bun.sleep(30);
+		expect(offersTo(again)).toBe(before);
+	}
 });
