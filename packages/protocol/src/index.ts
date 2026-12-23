@@ -3,6 +3,19 @@
 // renderer, the Electron main process, and the (future) headless @ateam/server
 // over SSH — shares one definition without pulling in node/electron/db internals.
 
+import type {
+	AccountQuotaDTO,
+	AccountsSnapshotDTO,
+	AddAccountInput,
+	AddAccountResult,
+	AgentAccountDTO,
+	RefreshQuotaInput,
+	ReloginAccountInput,
+	ReloginAccountResult,
+	RemoveAccountInput,
+	RenameAccountInput,
+	SetDefaultAccountInput,
+} from "./accounts";
 import type { AgentEffort, Effort } from "./effort";
 import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 
@@ -252,7 +265,13 @@ import type { GithubAccessDTO, RepoAccessDTO } from "./github-access";
 // second argument and still asks only for the names it was told. Such a name may
 // not exist: the phone then answers { missing: true }, which a v49 box refuses
 // (FEATURE_MIN_VERSION.phoneSecretsAny), so the phone doesn't send it there.
-export const PROTOCOL_VERSION = 50;
+// v51: multi-account profiles and live quota bars (accounts.ts). Machines keep
+// isolated CLAUDE_CONFIG_DIR / CODEX_HOME homes and report live quotas from
+// native CLI feeds (Claude statusLine tee, Codex app-server, Antigravity usage).
+// New methods accounts:* and optional accountId on SessionDTO, spawnAgent,
+// agents:effort and loops. Older engines ignore accountId and reject accounts:*,
+// so clients gate account and quota UI on FEATURE_MIN_VERSION.agentAccounts.
+export const PROTOCOL_VERSION = 51;
 
 /** A secret's name, as `ateam secret NAME` takes it and a device keeps it (v49):
  *  a shell variable's name, plus `.` and `-`. */
@@ -576,6 +595,10 @@ export const FEATURE_MIN_VERSION = {
 	/** v50 added `any` to secrets:hold and `missing` to secrets:answer. An older box
 	 *  asks only for names it was told, and refuses `missing`. */
 	phoneSecretsAny: 50,
+	/** v51 added multi-account profiles and live quota bars (`accounts:*` and
+	 *  optional `accountId` on sessions/spawns/loops). Older engines ignore
+	 *  `accountId` and answer "Unknown method" on `accounts:*`. */
+	agentAccounts: 51,
 } as const;
 
 export type GatedFeature = keyof typeof FEATURE_MIN_VERSION;
@@ -863,6 +886,8 @@ export interface SessionDTO {
 	id: string;
 	taskId: string;
 	agentId: string;
+	/** Managed account profile id used by this session (null = host default). Added in v51. */
+	accountId?: string | null;
 	terminalId: string;
 	/** Optional custom label for a shell tab (e.g. "Dev server"). Absent on older
 	 *  engines or unnamed shells, which fall back to "Shell". */
@@ -1233,6 +1258,8 @@ export interface LoopDTO {
 	prompt: string | null;
 	/** Which coding agent each run launches (agent-session loops). */
 	agentId: string | null;
+	/** Optional pinned account profile id on the loop's host (v51). */
+	accountId?: string | null;
 	/** The requested model id, validated against the agent's live list on each run. */
 	model?: string | null;
 	/** The requested effort, resolved against the current model on each run. */
@@ -1877,6 +1904,7 @@ export interface AteamApi {
 		effort(input: {
 			projectId: string;
 			agentId: string;
+			accountId?: string | null;
 			loopId?: string;
 			taskId?: string;
 		}): Promise<AgentEffort | null>;
@@ -1888,6 +1916,17 @@ export interface AteamApi {
 		 * can offer it immediately; rejects with the installer's own last words.
 		 */
 		install(input: { projectId: string; agentId: string }): Promise<InstallAgentDTO>;
+	};
+	/** Multi-account profiles and live quota readouts on the engine's machine (v51). */
+	accounts?: {
+		list(): Promise<AccountsSnapshotDTO>;
+		add(input: AddAccountInput): Promise<AddAccountResult>;
+		relogin(input: ReloginAccountInput): Promise<ReloginAccountResult>;
+		rename(input: RenameAccountInput): Promise<AgentAccountDTO>;
+		remove(input: RemoveAccountInput): Promise<void>;
+		setDefault(input: SetDefaultAccountInput): Promise<AccountsSnapshotDTO>;
+		refreshQuota(input?: RefreshQuotaInput): Promise<AccountsSnapshotDTO>;
+		onUpdated(cb: (snapshot: AccountsSnapshotDTO) => void): () => void;
 	};
 	search: {
 		/**
@@ -1973,6 +2012,8 @@ export interface AteamApi {
 		spawnAgent(input: {
 			taskId: string;
 			agentId: string;
+			/** Optional managed account profile id on the task's host (v51). */
+			accountId?: string | null;
 			model?: string;
 			effort?: Effort;
 			yolo?: boolean;
@@ -2131,6 +2172,8 @@ export interface AteamApi {
 	};
 }
 
+// Multi-account profiles and live quota DTOs (v51).
+export * from "./accounts";
 // Routing one board across several engines (the desktop's Mac + boxes, the phone's boxes).
 export {
 	type Aggregate,

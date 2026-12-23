@@ -9,6 +9,10 @@
 // serve. Local-desktop supplies these from Electron; a remote client supplies
 // them from its own OS (or, later, from server-fs RPC helpers).
 import type {
+	AccountsSnapshotDTO,
+	AddAccountResult,
+	AgentAccountDTO,
+	ReloginAccountResult,
 	AgentDTO,
 	AteamApi,
 	AttachDelivery,
@@ -264,6 +268,16 @@ export function buildAteamApi(rpc: RpcClient, native: NativeClientApi): AteamApi
 			list: () => call<AgentDTO[]>(CH.agentsList),
 			effort: (input) => call(CH.agentsEffort, [input]),
 			install: (input) => call<InstallAgentDTO>(CH.agentsInstall, [input]),
+		},
+		accounts: {
+			list: () => call<AccountsSnapshotDTO>(CH.accountsList),
+			add: (input) => call<AddAccountResult>(CH.accountsAdd, [input]),
+			relogin: (input) => call<ReloginAccountResult>(CH.accountsRelogin, [input]),
+			rename: (input) => call<AgentAccountDTO>(CH.accountsRename, [input]),
+			remove: (input) => call<void>(CH.accountsRemove, [input]),
+			setDefault: (input) => call<AccountsSnapshotDTO>(CH.accountsSetDefault, [input]),
+			refreshQuota: (input) => call<AccountsSnapshotDTO>(CH.accountsRefreshQuota, input ? [input] : []),
+			onUpdated: (cb) => rpc.on("accountsUpdated", (p) => cb(p as AccountsSnapshotDTO)),
 		},
 		settings: {
 			get: () => call<SettingsResult>(CH.settingsGet, []),

@@ -12,8 +12,10 @@
  * ranking first and asking the model second is faster, ~20x cheaper, and MORE
  * accurate than one big prompt. See rank.ts and rerank.ts.
  */
-import { repo, type Task } from "@ateam/db";
+import { join } from "node:path";
+import { type AteamDb, repo, type Task } from "@ateam/db";
 import type { SessionHitDTO } from "@ateam/protocol";
+import { accountEnvFor, allAccountDirs, resolveLaunchAccountId } from "../accounts";
 import { askAgent } from "../headless";
 import type { Services } from "../services";
 import { readSettings } from "../settings-file";
@@ -39,19 +41,43 @@ const RESULTS = 8;
  */
 const TTL_MS = 60_000;
 
+export interface TranscriptRoots {
+	claude?: string[];
+	codex?: string[];
+}
+
+/**
+ * Resolve all host plus managed account transcript directories from `db`,
+ * scoped per engine database (no process-wide global mutation).
+ */
+export function transcriptRootsForDb(db: AteamDb): TranscriptRoots {
+	return {
+		claude: allAccountDirs(db, "claude").map((d) => join(d, "projects")),
+		codex: allAccountDirs(db, "codex").map((d) => join(d, "sessions")),
+	};
+}
+
 const SOURCES = [claudeSource(), codexSource(), opencodeSource()];
 
 interface CacheEntry {
 	at: number;
+	rootsKey: string;
 	digests: SessionDigest[];
 }
 const cache = new Map<string, CacheEntry>();
 
-async function buildIndex(worktrees: string[]): Promise<SessionDigest[]> {
+function rootsForSource(agentId: string, roots?: TranscriptRoots): string[] | undefined {
+	if (!roots) return undefined;
+	if (agentId === "claude") return roots.claude;
+	if (agentId === "codex") return roots.codex;
+	return undefined;
+}
+
+async function buildIndex(worktrees: string[], roots?: TranscriptRoots): Promise<SessionDigest[]> {
 	const lists = await Promise.all(
 		SOURCES.map(async (source) => {
 			try {
-				return await source.digestsFor(worktrees);
+				return await source.digestsFor(worktrees, rootsForSource(source.agentId, roots));
 			} catch {
 				// One harness's store being unreadable must not hide the others.
 				return [];
@@ -66,8 +92,11 @@ async function buildIndex(worktrees: string[]): Promise<SessionDigest[]> {
  * first: the same cleaned prompts search reads, for a task's summary
  * (task-summaries.ts). Whichever agent the sessions belong to.
  */
-export async function userPromptsFor(worktree: string): Promise<string[]> {
-	const digests = await buildIndex([worktree]);
+export async function userPromptsFor(
+	worktree: string,
+	roots?: TranscriptRoots,
+): Promise<string[]> {
+	const digests = await buildIndex([worktree], roots);
 	return digests.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)).flatMap((d) => d.prompts);
 }
 
@@ -98,8 +127,12 @@ export function readsTurns(agentId: string): boolean {
  * stands (handoff.ts). Read fresh on every call: only the index of WHICH
  * sessions ran there is cached.
  */
-export async function turnsFor(worktree: string, since: number | null): Promise<TaskTurn[]> {
-	const digests = (await buildIndex([worktree])).sort(
+export async function turnsFor(
+	worktree: string,
+	since: number | null,
+	roots?: TranscriptRoots,
+): Promise<TaskTurn[]> {
+	const digests = (await buildIndex([worktree], roots)).sort(
 		(a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0),
 	);
 	const out: TaskTurn[] = [];
@@ -139,12 +172,14 @@ export async function searchSessions(
 	if (tasks.length === 0) return [];
 	const byWorktree = new Map(tasks.map((t) => [t.worktreePath, t]));
 
+	const roots = transcriptRootsForDb(db);
+	const rootsKey = JSON.stringify(roots);
 	const cached = cache.get(input.projectId);
 	const digests =
-		cached && Date.now() - cached.at < TTL_MS
+		cached && cached.rootsKey === rootsKey && Date.now() - cached.at < TTL_MS
 			? cached.digests
-			: await buildIndex([...byWorktree.keys()]);
-	cache.set(input.projectId, { at: Date.now(), digests });
+			: await buildIndex([...byWorktree.keys()], roots);
+	cache.set(input.projectId, { at: Date.now(), rootsKey, digests });
 
 	// Resolve against the CURRENT tasks, not the cached ones: a task removed
 	// since the index was built drops out of the results immediately rather
@@ -168,11 +203,14 @@ export async function searchSessions(
 	// are the queries where expansion changes nothing, and each model call costs
 	// several seconds of a click the user is waiting on.
 	const agentId = input.agentId ?? readSettings().settings.engine.defaultAgentId;
+	const accountEnv = accountEnvFor(db, agentId, resolveLaunchAccountId(db, agentId));
 	const typedOnly = rank(inputs, query, SHORTLIST);
 	const ranked =
 		typedOnly.length >= SHORTLIST
 			? typedOnly
-			: rank(inputs, query, SHORTLIST, { expansions: await expandQuery(agentId, query) });
+			: rank(inputs, query, SHORTLIST, {
+					expansions: await expandQuery(agentId, query, accountEnv),
+				});
 	if (ranked.length === 0) return [];
 
 	const why = new Map<string, string>();
@@ -181,7 +219,9 @@ export async function searchSessions(
 		const labels = new Map(
 			ranked.map((r) => [r.digest.sessionId, byWorktree.get(r.digest.cwd)?.name ?? ""]),
 		);
-		const reply = await askAgent(agentId, buildPrompt(query, ranked, labels));
+		const reply = await askAgent(agentId, buildPrompt(query, ranked, labels), undefined, {
+			env: accountEnv,
+		});
 		const verdicts = parseVerdicts(reply, new Set(ranked.map((r) => r.digest.sessionId)));
 		if (verdicts.length > 0) {
 			const rankOf = new Map(verdicts.map((v, i) => [v.sessionId, i]));

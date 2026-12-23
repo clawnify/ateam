@@ -66,7 +66,14 @@ export interface TaskQuestion {
 	/** secret: the name a terminal of the task asked for (secret-requests.ts). */
 	secret?: { name: string };
 	/** handoff: the tab whose agent hit its usage limit, and what it said. */
-	handoff?: { terminalId: string; agentId: string; message: string };
+	handoff?: {
+		terminalId: string;
+		agentId: string;
+		accountId?: string | null;
+		message: string;
+		/** Option label -> target agent/account for same-vendor and cross-agent failover (v51). */
+		targets?: Record<string, { agentId: string; accountId?: string | null }>;
+	};
 	pageId?: string;
 }
 
@@ -302,6 +309,8 @@ export const agentSessions = sqliteTable(
 			.notNull()
 			.references(() => tasks.id, { onDelete: "cascade" }),
 		agentId: text("agent_id").notNull(),
+		/** Managed account profile id for this session (null = host system default). */
+		accountId: text("account_id"),
 		terminalId: text("terminal_id").notNull().unique(),
 		/** Optional custom label for a shell tab (e.g. "Dev server"). */
 		label: text("label"),
@@ -626,6 +635,49 @@ export const hosts = sqliteTable(
 	(t) => [index("hosts_last_seen_idx").on(t.lastSeen)],
 );
 
+/**
+ * Isolated coding-agent account profiles owned by this machine (v51).
+ * Never synced across machines: OAuth credentials live on the host that runs
+ * the CLI (macOS Keychain or Linux files under `dir`).
+ */
+export const agentAccounts = sqliteTable(
+	"agent_accounts",
+	{
+		id: text("id").primaryKey(),
+		agentId: text("agent_id").notNull(),
+		label: text("label").notNull(),
+		/** Absolute path to the isolated CLAUDE_CONFIG_DIR or CODEX_HOME directory. */
+		dir: text("dir").notNull(),
+		email: text("email"),
+		plan: text("plan"),
+		orgName: text("org_name"),
+		loggedIn: integer("logged_in", { mode: "boolean" }).notNull().default(false),
+		isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
+		createdAt: epochMs("created_at"),
+		lastUsedAt: integer("last_used_at"),
+	},
+	(t) => [index("agent_accounts_agent_idx").on(t.agentId)],
+);
+
+/**
+ * Last observed quota snapshot per (agentId, accountId) on this machine (v51).
+ * Keyed by `${agentId}:${accountId || "default"}`.
+ */
+export const accountQuotas = sqliteTable(
+	"account_quotas",
+	{
+		accountKey: text("account_key").primaryKey(),
+		agentId: text("agent_id").notNull(),
+		accountId: text("account_id").notNull(),
+		source: text("source").$type<"statusline" | "app_server" | "cli">().notNull(),
+		windowsJson: text("windows_json").notNull(),
+		creditsJson: text("credits_json"),
+		updatedAt: integer("updated_at").notNull(),
+		error: text("error"),
+	},
+	(t) => [index("account_quotas_agent_idx").on(t.agentId)],
+);
+
 export { sql };
 
 export type Project = typeof projects.$inferSelect;
@@ -644,3 +696,7 @@ export type PeerMessage = typeof peerMessages.$inferSelect;
 export type NewPeerMessage = typeof peerMessages.$inferInsert;
 export type Host = typeof hosts.$inferSelect;
 export type NewHost = typeof hosts.$inferInsert;
+export type AgentAccount = typeof agentAccounts.$inferSelect;
+export type NewAgentAccount = typeof agentAccounts.$inferInsert;
+export type AccountQuotaRow = typeof accountQuotas.$inferSelect;
+export type NewAccountQuotaRow = typeof accountQuotas.$inferInsert;

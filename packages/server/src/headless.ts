@@ -29,6 +29,8 @@ export interface AskOptions {
 	 *  that needs more than the default's quick ranking (the change steps read a
 	 *  whole diff). Ignored by an agent whose entry names no `modelFlag`. */
 	model?: string;
+	/** Optional account environment override (e.g., CLAUDE_CONFIG_DIR or CODEX_HOME). */
+	env?: Record<string, string>;
 }
 
 /**
@@ -88,7 +90,7 @@ export function askAgent(
 		};
 		const child = spawn(defaultShell(), [hasResolvedLoginEnv() ? "-c" : "-lc", cmdline], {
 			cwd: tmpdir(),
-			env: childShellEnv(process.env, { ATEAM_ORIGIN: "headless" }),
+			env: childShellEnv(process.env, { ATEAM_ORIGIN: "headless", ...(opts.env ?? {}) }),
 			stdio: ["pipe", "pipe", "ignore"],
 		});
 		const timer = setTimeout(() => {

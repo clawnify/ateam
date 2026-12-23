@@ -17,6 +17,11 @@ export interface HookEvent {
 	prompt?: string;
 }
 
+export interface QuotaEvent {
+	terminalId: string;
+	body: string;
+}
+
 /** Longest text kept from a hook body; a turn's closing message is well inside it. */
 const MAX_HOOK_TEXT = 20_000;
 
@@ -566,6 +571,47 @@ export class HookServer extends EventEmitter {
 						.setStatus({ taskId, to, reason, callerTerminalId })
 						.then((r) => json(200, r))
 						.catch((e) => json(500, { ok: false, reason: String(e) }));
+					return;
+				}
+				// Claude Code's statusLine tee (statusline.sh) posting live `rate_limits` JSON.
+				if (req.method === "POST" && url.pathname === "/hook/quota") {
+					if (req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) {
+						res.writeHead(403);
+						res.end();
+						return;
+					}
+					const terminalId = url.searchParams.get("terminalId") ?? "";
+					const token = (req.headers["x-ateam-terminal-token"] as string | undefined) ?? "";
+					if (!terminalId || !token || !this.inbox?.verify(terminalId, token)) {
+						res.writeHead(401);
+						res.end();
+						return;
+					}
+					const chunks: Buffer[] = [];
+					let size = 0;
+					let tooBig = false;
+					req.on("data", (c: Buffer | string) => {
+						if (tooBig) return;
+						const buf = typeof c === "string" ? Buffer.from(c) : c;
+						size += buf.length;
+						if (size > 32_768) {
+							tooBig = true;
+							chunks.length = 0;
+							return;
+						}
+						chunks.push(buf);
+					});
+					req.on("end", () => {
+						if (tooBig) {
+							res.writeHead(413);
+							res.end();
+							return;
+						}
+						const body = Buffer.concat(chunks).toString("utf8");
+						if (body) this.emit("quota", { terminalId, body } satisfies QuotaEvent);
+						res.writeHead(204);
+						res.end();
+					});
 					return;
 				}
 				// GET from every hook; POST, with the hook's own JSON input as the

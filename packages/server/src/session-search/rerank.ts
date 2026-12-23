@@ -105,7 +105,11 @@ export function buildPrompt(
  * runs. Expanding the query first is the cheap, embedding-free fix: one small
  * call, and the terms it returns are searched alongside the user's own.
  */
-export async function expandQuery(agentId: string, query: string): Promise<string[]> {
+export async function expandQuery(
+	agentId: string,
+	query: string,
+	env?: Record<string, string>,
+): Promise<string[]> {
 	const prompt = [
 		"Someone is searching their own past coding sessions by describing the work.",
 		"List other words and short phrases they plausibly typed AT THE TIME, including",
@@ -115,7 +119,9 @@ export async function expandQuery(agentId: string, query: string): Promise<strin
 		"",
 		'Reply with JSON only: {"terms":["...", "..."]} — at most 12, each 1-3 words.',
 	].join("\n");
-	const parsed = extractJson(await askAgent(agentId, prompt, EXPAND_TIMEOUT_MS)) as {
+	const parsed = extractJson(
+		await askAgent(agentId, prompt, EXPAND_TIMEOUT_MS, env ? { env } : undefined),
+	) as {
 		terms?: unknown;
 	} | null;
 	if (!parsed || !Array.isArray(parsed.terms)) return [];

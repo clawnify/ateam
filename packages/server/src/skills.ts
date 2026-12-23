@@ -248,8 +248,8 @@ async function candidate(
 async function claudeSkills(
 	ctx: Required<Omit<SkillContext, "now" | "sessionId">>,
 ): Promise<Found[]> {
-	const { home, cwd, root } = ctx;
-	const claude = join(home, ".claude");
+	const { home, cwd, root, env } = ctx;
+	const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
 	const dirs = upToRoot(cwd, root);
 	const out: Found[] = [];
 	const add = (f: Found | null) => f && out.push(f);
@@ -696,7 +696,7 @@ export async function typedCommands(
 		// agy's history has Claude's shape: { display, timestamp (ms), ... }.
 		const file =
 			agentId === "claude"
-				? join(home, ".claude", "history.jsonl")
+				? join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "history.jsonl")
 				: join(home, ".gemini", "antigravity-cli", "history.jsonl");
 		await each(file, (e) => {
 			if (typeof e.timestamp !== "number" || e.timestamp < cutoff) return;
@@ -731,7 +731,7 @@ async function findTranscripts(
 	env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
 	if (agentId === "claude") {
-		const root = join(home, ".claude", "projects");
+		const root = join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "projects");
 		const key = join(root, sessionId);
 		const known = claudeTranscriptPaths.get(key);
 		if (known && existsSync(known)) return [known];

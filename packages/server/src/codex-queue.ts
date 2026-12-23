@@ -19,14 +19,18 @@ import { childShellEnv, defaultShell, hasResolvedLoginEnv } from "./login-env";
 const QUEUE_TIMEOUT_MS = 30_000;
 
 /** Runs a login-shell command line in `cwd`, as the agent's own launch does. */
-export type RunShell = (command: string, cwd: string) => Promise<{ ok: boolean; stdout: string }>;
+export type RunShell = (
+	command: string,
+	cwd: string,
+	env?: Record<string, string>,
+) => Promise<{ ok: boolean; stdout: string }>;
 
-const runShell: RunShell = (command, cwd) =>
+const runShell: RunShell = (command, cwd, env) =>
 	new Promise((resolve) => {
 		execFile(
 			defaultShell(),
 			[hasResolvedLoginEnv() ? "-c" : "-lc", command],
-			{ cwd, env: childShellEnv(), timeout: QUEUE_TIMEOUT_MS },
+			{ cwd, env: childShellEnv(process.env, env), timeout: QUEUE_TIMEOUT_MS },
 			(err, stdout) => resolve({ ok: !err, stdout: String(stdout) }),
 		);
 	});
@@ -43,12 +47,14 @@ export async function queueCodexMessage(
 	text: string,
 	cwd: string,
 	run: RunShell = runShell,
+	env?: Record<string, string>,
 ): Promise<boolean> {
 	// argv cannot carry a NUL.
 	const message = text.replaceAll("\0", "");
 	const { ok, stdout } = await run(
 		`codex queue --thread ${sq(threadId)} --message ${sq(message)}`,
 		cwd,
+		env,
 	);
 	return ok && stdout.includes("Queued message");
 }
