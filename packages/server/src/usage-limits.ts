@@ -141,17 +141,20 @@ export class UsageLimits {
 		}
 		this.asked.add(session.terminalId);
 		let installed: { id: string; label: string }[];
+		let sameVendorAll: LimitAccountOption[];
 		try {
-			installed = await this.deps.agents();
+			[installed, sameVendorAll] = await Promise.all([
+				this.deps.agents(),
+				this.deps.accounts ? this.deps.accounts(session.agentId) : Promise.resolve([]),
+			]);
 		} catch (err) {
 			this.asked.delete(session.terminalId);
 			throw err;
 		}
-		// The user may have typed in the tab (or closed it) while agents() ran.
+		// The user may have typed in the tab (or closed it) while probes ran.
 		if (!this.asked.has(session.terminalId) || pendingFor(db, session)) return;
 		const from = label(session.agentId);
 		const currentAccountId = session.accountId || SYSTEM_DEFAULT_ACCOUNT_ID;
-		const sameVendorAll = this.deps.accounts ? await this.deps.accounts(session.agentId) : [];
 		const currentAcct = sameVendorAll.find((a) => a.id === currentAccountId);
 		const fromDisplay =
 			sameVendorAll.length > 1 && currentAcct ? `${from} (${currentAcct.label})` : from;
@@ -169,10 +172,14 @@ export class UsageLimits {
 
 		for (const acct of sameVendorOthers) {
 			const pct = acct.usedPercent != null ? ` · ${Math.round(acct.usedPercent)}% used` : "";
-			const optLabel = `${CONTINUE}${from} (${acct.label}${pct})`;
+			let optLabel = `${CONTINUE}${from} (${acct.label}${pct})`;
+			if (optLabel in targets) {
+				const slug = acct.id.includes(":") ? acct.id.slice(acct.id.indexOf(":") + 1) : acct.id;
+				optLabel = `${CONTINUE}${from} (${acct.label} [${slug}]${pct})`;
+			}
 			targets[optLabel] = {
 				agentId: session.agentId,
-				accountId: acct.id === SYSTEM_DEFAULT_ACCOUNT_ID ? null : acct.id,
+				accountId: acct.id,
 			};
 			choiceItems.push({
 				label: optLabel,

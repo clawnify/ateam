@@ -575,6 +575,11 @@ export class HookServer extends EventEmitter {
 				}
 				// Claude Code's statusLine tee (statusline.sh) posting live `rate_limits` JSON.
 				if (req.method === "POST" && url.pathname === "/hook/quota") {
+					if (req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) {
+						res.writeHead(403);
+						res.end();
+						return;
+					}
 					const terminalId = url.searchParams.get("terminalId") ?? "";
 					const token = (req.headers["x-ateam-terminal-token"] as string | undefined) ?? "";
 					if (!terminalId || !token || !this.inbox?.verify(terminalId, token)) {
@@ -582,11 +587,27 @@ export class HookServer extends EventEmitter {
 						res.end();
 						return;
 					}
-					let body = "";
-					req.on("data", (c) => {
-						if (body.length < 32_768) body += c;
+					const chunks: Buffer[] = [];
+					let size = 0;
+					let tooBig = false;
+					req.on("data", (c: Buffer | string) => {
+						if (tooBig) return;
+						const buf = typeof c === "string" ? Buffer.from(c) : c;
+						size += buf.length;
+						if (size > 32_768) {
+							tooBig = true;
+							chunks.length = 0;
+							return;
+						}
+						chunks.push(buf);
 					});
 					req.on("end", () => {
+						if (tooBig) {
+							res.writeHead(413);
+							res.end();
+							return;
+						}
+						const body = Buffer.concat(chunks).toString("utf8");
 						if (body) this.emit("quota", { terminalId, body } satisfies QuotaEvent);
 						res.writeHead(204);
 						res.end();

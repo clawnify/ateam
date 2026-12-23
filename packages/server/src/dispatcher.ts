@@ -1219,7 +1219,7 @@ export function createDispatcher(engine: Engine): Dispatcher {
 				{
 					taskId: task.id,
 					agentId: dead.agentId,
-					accountId: dead.accountId,
+					accountId: dead.accountId ?? SYSTEM_DEFAULT_ACCOUNT_ID,
 					...(dead.agentSessionId ? { resumeSessionId: dead.agentSessionId } : { resume: true }),
 				},
 				dead.id,

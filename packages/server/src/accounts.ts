@@ -26,7 +26,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { defaultShell } from "@ateam/agents";
 import { type AccountQuotaRow, type AgentAccount, type AteamDb, repo } from "@ateam/db";
@@ -172,19 +172,22 @@ export function resolveLaunchAccountId(
 	opts: { requested?: string | null; prior?: string | null; isResume?: boolean } = {},
 ): string | null {
 	if (!isManagedAccountAgent(agentId)) return null;
-	const normalize = (id: string | null | undefined): string | null | undefined => {
-		if (id === undefined) return undefined;
-		if (id === null || id === "" || id === SYSTEM_DEFAULT_ACCOUNT_ID) return null;
+	const normalizeRequested = (id: string | null | undefined): string | null | undefined => {
+		if (id == null || id === "") return undefined;
+		if (id === SYSTEM_DEFAULT_ACCOUNT_ID) return null;
 		const row = repo.getAgentAccount(db, id);
 		return row && row.agentId === agentId ? row.id : undefined;
 	};
-	const explicit = normalize(opts.requested);
+	const normalizePrior = (id: string | null | undefined): string | null => {
+		if (!id || id === SYSTEM_DEFAULT_ACCOUNT_ID) return null;
+		const row = repo.getAgentAccount(db, id);
+		return row && row.agentId === agentId ? row.id : null;
+	};
+	const explicit = normalizeRequested(opts.requested);
 	if (explicit !== undefined) return explicit;
 	if (opts.isResume) {
-		const inherited = normalize(opts.prior);
-		if (inherited !== undefined) return inherited;
 		// Prior row had null -> system default; never shift a resumed session onto another account.
-		return null;
+		return normalizePrior(opts.prior);
 	}
 	return repo.getDefaultAgentAccount(db, agentId)?.id ?? null;
 }
@@ -674,6 +677,8 @@ export class AccountManager {
 	private readonly lastEmitByKey = new Map<string, number>();
 	private readonly lastHookRefreshByKey = new Map<string, number>();
 	private readonly pendingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly loginExitCleanups = new Set<() => void>();
+	private stopped = false;
 
 	constructor(private readonly deps: AccountManagerDeps) {
 		this.probes = {
@@ -688,10 +693,13 @@ export class AccountManager {
 		return isManagedAccountAgent(agentId) ? this.systemAuth.has(agentId) : true;
 	}
 
-	/** Cancel any pending debounced refresh timers (called on engine stop). */
+	/** Cancel any pending debounced refresh timers and detach login PTY listeners. */
 	stop(): void {
+		this.stopped = true;
 		for (const timer of this.pendingRefreshTimers.values()) clearTimeout(timer);
 		this.pendingRefreshTimers.clear();
+		for (const cleanup of this.loginExitCleanups) cleanup();
+		this.loginExitCleanups.clear();
 	}
 
 	/**
@@ -788,11 +796,17 @@ export class AccountManager {
 				cwd: this.deps.hostHome ?? homedir(),
 				env,
 			});
+			const cleanup = () => {
+				this.deps.pty?.off("exit", onExit);
+				this.loginExitCleanups.delete(cleanup);
+			};
 			const onExit = (e: { terminalId: string }) => {
 				if (e.terminalId !== terminalId) return;
-				this.deps.pty?.off("exit", onExit);
-				void this.refresh({ agentId, accountId });
+				cleanup();
+				if (this.stopped) return;
+				void this.refresh({ agentId, accountId }).catch(() => {});
 			};
+			this.loginExitCleanups.add(cleanup);
 			this.deps.pty.on("exit", onExit);
 		}
 		return { terminalId, loginCommand };
@@ -905,7 +919,11 @@ export class AccountManager {
 		}
 		repo.deleteAgentAccount(this.deps.db, accountId);
 		repo.deleteAccountQuota(this.deps.db, accountKey(row.agentId, row.id));
-		await rm(row.dir, { recursive: true, force: true }).catch(() => {});
+		const resolvedRoot = resolve(this.rootDir());
+		const resolvedDir = resolve(row.dir);
+		if (resolvedDir.startsWith(`${resolvedRoot}${sep}`)) {
+			await rm(resolvedDir, { recursive: true, force: true }).catch(() => {});
+		}
 		this.deps.onUpdated(this.snapshot());
 	}
 
@@ -932,6 +950,10 @@ export class AccountManager {
 	recordClaudeStatusLine(terminalId: string, body: string, now = Date.now()): boolean {
 		const session = repo.getSessionByTerminal(this.deps.db, terminalId);
 		if (!session || session.agentId !== "claude") return false;
+		if (session.accountId && !repo.getAgentAccount(this.deps.db, session.accountId)) {
+			// Account was force-removed while this session remained open; do not recreate orphan quota rows.
+			return false;
+		}
 		const windows = parseClaudeStatusLineQuota(body);
 		if (!windows) return false;
 
@@ -1024,20 +1046,23 @@ export class AccountManager {
 	private async refreshCodexAccount(row: AgentAccount | null): Promise<void> {
 		const res = await this.probes.codex(row?.dir ?? null);
 		const acctId = row ? row.id : SYSTEM_DEFAULT_ACCOUNT_ID;
-		if (!row) {
-			this.systemAuth.set("codex", {
-				loggedIn: res.loggedIn,
-				email: res.email,
-				plan: res.plan,
-				orgName: res.orgName,
-			});
-		} else {
-			repo.updateAgentAccount(this.deps.db, row.id, {
-				loggedIn: res.loggedIn,
-				email: res.email,
-				plan: res.plan,
-				orgName: res.orgName,
-			});
+		// Preserve stored auth/identity on transient probe timeouts or app-server errors.
+		if (!res.error) {
+			if (!row) {
+				this.systemAuth.set("codex", {
+					loggedIn: res.loggedIn,
+					email: res.email,
+					plan: res.plan,
+					orgName: res.orgName,
+				});
+			} else {
+				repo.updateAgentAccount(this.deps.db, row.id, {
+					loggedIn: res.loggedIn,
+					email: res.email,
+					plan: res.plan,
+					orgName: res.orgName,
+				});
+			}
 		}
 		if (res.quota && res.quota.windows.length > 0) {
 			repo.upsertAccountQuota(this.deps.db, {

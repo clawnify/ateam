@@ -394,4 +394,56 @@ describe("UsageLimits", () => {
 		});
 		expect(spawnedWithAccount[0]?.prompt).toContain(HANDOFF_MARK);
 	});
+
+	it("disambiguates colliding backup labels, pins default, and releases guard if accounts() throws", async () => {
+		const spawnedWithAccount: Array<{ accountId?: string | null }> = [];
+		let failAccounts = true;
+		limits = new UsageLimits({
+			db,
+			notify: () => {},
+			agents: async () => [
+				{ id: "claude", label: "Claude Code" },
+				{ id: "codex", label: "Codex" },
+			],
+			accounts: async () => {
+				if (failAccounts) {
+					failAccounts = false;
+					throw new Error("accounts probe failed");
+				}
+				return [
+					{ id: "default", label: "Work", loggedIn: true, usedPercent: 10 },
+					{ id: "codex:work-2", label: "Work", loggedIn: true, usedPercent: 10 },
+					{ id: "codex:active", label: "Active", loggedIn: true, usedPercent: 100 },
+				];
+			},
+			spawn: async (_taskId, _agentId, _prompt, accountId) => {
+				spawnedWithAccount.push({ accountId });
+			},
+		});
+		repo.createSession(db, {
+			taskId: task.id,
+			agentId: "codex",
+			accountId: "codex:active",
+			terminalId: "codex-active-t2",
+			cwd: task.worktreePath,
+		});
+		const active = repo.getSessionByTerminal(db, "codex-active-t2") as AgentSession;
+		await expect(limits.hit(active, MESSAGE)).rejects.toThrow("accounts probe failed");
+		expect(question()).toBeNull();
+
+		await limits.hit(active, MESSAGE);
+		const q = question();
+		expect(q?.options).toEqual([
+			"Continue with Codex (Work · 10% used)",
+			"Continue with Codex (Work [work-2] · 10% used)",
+			"Continue with Claude Code",
+			"Wait for the limit to reset",
+		]);
+		await limits.answer({
+			taskId: task.id,
+			questionId: q!.id,
+			answer: "Continue with Codex (Work · 10% used)",
+		});
+		expect(spawnedWithAccount).toEqual([{ accountId: "default" }]);
+	});
 });

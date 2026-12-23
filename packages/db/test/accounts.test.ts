@@ -23,6 +23,7 @@ describe("agent_accounts and account_quotas repo", () => {
 			dir: "/tmp/accounts/claude/work",
 			loggedIn: true,
 			plan: "Max 20x",
+			createdAt: 1000,
 		});
 		const backup = repo.createAgentAccount(db, {
 			id: "claude:backup",
@@ -30,6 +31,7 @@ describe("agent_accounts and account_quotas repo", () => {
 			label: "Backup",
 			dir: "/tmp/accounts/claude/backup",
 			loggedIn: false,
+			createdAt: 2000,
 		});
 		repo.createAgentAccount(db, {
 			id: "codex:team",
@@ -37,6 +39,7 @@ describe("agent_accounts and account_quotas repo", () => {
 			label: "Team",
 			dir: "/tmp/accounts/codex/team",
 			loggedIn: true,
+			createdAt: 3000,
 		});
 
 		expect(work.id).toBe("claude:work");

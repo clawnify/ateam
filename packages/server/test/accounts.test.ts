@@ -137,6 +137,9 @@ describe("accounts helpers & config seeding", () => {
 
 		// Fresh launch without explicit accountId picks default managed account.
 		expect(resolveLaunchAccountId(db, "claude")).toBe("claude:work");
+		// null or empty requested means unspecified (still picks default managed account).
+		expect(resolveLaunchAccountId(db, "claude", { requested: null })).toBe("claude:work");
+		expect(resolveLaunchAccountId(db, "claude", { requested: "" })).toBe("claude:work");
 		// Explicit overrides default.
 		expect(resolveLaunchAccountId(db, "claude", { requested: "claude:backup" })).toBe(
 			"claude:backup",
@@ -420,6 +423,73 @@ describe("AccountManager lifecycle & guards", () => {
 		// Crosses 80%: emitted immediately despite throttle window.
 		expect(mgr.recordClaudeStatusLine("claude-t1", body(82), 12_000)).toBe(true);
 		expect(emits).toBe(2);
+
+		// Force-removed managed account: subsequent statusLine POSTs do not recreate orphan quota rows.
+		repo.createSession(db, {
+			taskId: task.id,
+			agentId: "claude",
+			accountId: "claude:deleted",
+			terminalId: "claude-deleted-t2",
+			cwd: task.worktreePath,
+		});
+		expect(mgr.recordClaudeStatusLine("claude-deleted-t2", body(40), 20_000)).toBe(false);
+		expect(repo.getAccountQuota(db, "claude:claude:deleted")).toBeUndefined();
+		mgr.stop();
+	});
+
+	it("preserves stored Codex account auth and identity on transient probe errors", async () => {
+		const db = makeDb();
+		repo.createAgentAccount(db, {
+			id: "codex:team",
+			agentId: "codex",
+			label: "Team",
+			dir: "/tmp/codex-team",
+			loggedIn: true,
+			email: "team@example.com",
+			plan: "pro",
+		});
+		let failNext = false;
+		const mgr = new AccountManager({
+			db,
+			onUpdated: () => {},
+			probes: {
+				claudeAuth: async () => null,
+				antigravity: async () => ({ windows: null }),
+				codex: async () =>
+					failNext
+						? {
+								loggedIn: false,
+								email: null,
+								plan: null,
+								orgName: null,
+								quota: null,
+								error: "app-server timed out",
+							}
+						: {
+								loggedIn: true,
+								email: "team@example.com",
+								plan: "pro",
+								orgName: "Acme",
+								quota: {
+									planType: "pro",
+									credits: null,
+									windows: [
+										{ id: "primary", label: "session", window: "5h", usedPercent: 20, resetsAt: null },
+									],
+								},
+							},
+			},
+		});
+		await mgr.refresh({ agentId: "codex" });
+		expect(repo.getAgentAccount(db, "codex:team")?.loggedIn).toBe(true);
+		expect(repo.getAgentAccount(db, "codex:team")?.email).toBe("team@example.com");
+
+		failNext = true;
+		await mgr.refresh({ agentId: "codex" });
+		// Auth, identity, and cached quota all survive the transient probe error.
+		expect(repo.getAgentAccount(db, "codex:team")?.loggedIn).toBe(true);
+		expect(repo.getAgentAccount(db, "codex:team")?.email).toBe("team@example.com");
+		expect(repo.getAccountQuota(db, "codex:codex:team")?.error).toBeNull();
 		mgr.stop();
 	});
 });
