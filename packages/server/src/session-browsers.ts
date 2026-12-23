@@ -151,12 +151,13 @@ export class SessionBrowsers {
 
 	/** Whether that browser answers now. Rejects once the agent stops waiting, so a call
 	 *  it gave up on moves nothing. */
-	private answers(
+	private async answers(
 		session: AgentSession,
 		host: string,
 		target: "own" | "preferred",
 		signal: AbortSignal,
 	) {
+		signal.throwIfAborted();
 		return whileWaited(this.probe(session, host, target), signal).then(
 			() => true,
 			() => {
@@ -211,14 +212,15 @@ export class SessionBrowsers {
 		}
 	}
 
-	/** `moved`: this call just changed browser, and this is what to tell the agent.
-	 *  It is not moved back, so a browser that answers but can't act ends in one try. */
+	/** `moved`: this call just changed browser. `note` tells the agent; `from` is the route
+	 *  a return to the preferred browser left, to put back if it fails. The call is not
+	 *  moved again, so a browser that answers but can't act ends in one try. */
 	async call(
 		terminalId: string,
 		service: BrowserService,
 		body: string,
 		signal: AbortSignal,
-		moved?: string,
+		moved?: { note: string; from?: "fallback" | "fallback-new" },
 	): Promise<BrowserReply> {
 		const { session, host } = this.current(terminalId);
 		signal.throwIfAborted();
@@ -257,13 +259,10 @@ export class SessionBrowsers {
 			(await this.canReturn(session, host, signal))
 		) {
 			this.update(session, "preferred-new");
-			return this.call(
-				terminalId,
-				service,
-				body,
-				signal,
-				"The preferred browser is available again, so this session is back on it. Tabs opened in the box’s own browser stay in that one and can’t be used from here.",
-			);
+			return this.call(terminalId, service, body, signal, {
+				note: "The preferred browser is available again, so this session is back on it. Tabs opened in the box’s own browser stay in that one and can’t be used from here.",
+				from: session.browserRoute === "fallback" ? "fallback" : "fallback-new",
+			});
 		}
 		const send = (payload: string, requestSignal?: AbortSignal) =>
 			own
@@ -337,7 +336,7 @@ export class SessionBrowsers {
 				if (result && !result.isError)
 					this.update(session, isFallback(session) ? "fallback" : own ? "own" : null);
 				// On a tool's own error too (a bad argument): it is the only time the agent hears of it.
-				if (result && moved) return withNote(reply, moved);
+				if (result && moved) return withNote(reply, moved.note);
 			}
 			return reply;
 		} catch (error) {
@@ -356,22 +355,19 @@ export class SessionBrowsers {
 				(await this.answers(session, host, "own", signal)) &&
 				(declined || again || !(await this.answers(session, host, "preferred", signal)))
 			) {
-				// Only a session coming back from the box's browser was moved here, and its
-				// tabs are still there: it stays as it was.
-				if (moved) {
-					this.update(session, declined ? "own" : "fallback");
-					return this.call(
-						terminalId,
-						service,
-						body,
-						signal,
-						`The preferred browser is unavailable (${reason}), so this session stays on the box’s own browser.`,
-					);
+				// It was on the box's browser until this call: it stays as it was, tabs and all.
+				if (moved?.from) {
+					const picked = moved.from === "fallback" ? "own" : "own-new";
+					this.update(session, declined ? picked : moved.from);
+					return this.call(terminalId, service, body, signal, {
+						note: `The preferred browser is unavailable (${reason}), so this session stays on the box’s own browser.`,
+					});
 				}
 				// A no to the Mac's Chrome is an answer, so it holds like a pick of Own.
 				this.update(session, declined ? "own-new" : "fallback-new");
 				const now = `The preferred browser is unavailable (${reason}), so this session now uses the box’s own browser, which has its own sign-ins. Tabs from before are in the other browser.`;
-				if (tabless.has(msg.params?.name)) return this.call(terminalId, service, body, signal, now);
+				if (tabless.has(msg.params?.name))
+					return this.call(terminalId, service, body, signal, { note: now });
 				return toolError(
 					msg.id,
 					`${now} This action was not repeated, and it may have happened there. List the tabs here with tabs_list or open a fresh one with tabs_create before continuing.`,

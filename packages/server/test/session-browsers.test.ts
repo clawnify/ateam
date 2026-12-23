@@ -531,6 +531,29 @@ test("a Mac that answers but can't act leaves the agent in the box's browser aft
 	}
 });
 
+test("a failed return gives a session no tabs it never had on the box", async () => {
+	for (const reason of [
+		"The TaskWindow extension disconnected.",
+		"Mac browser permission was declined or ended.",
+	]) {
+		const f = fallbackFixture();
+		try {
+			f.offline();
+			await f.act("computer");
+			f.mac.ready = true;
+			f.mac.down = reason;
+			f.own.refuse = true;
+			expect((await f.act("tabs_create")).isError).toBe(true);
+			f.own.refuse = false;
+			// Its click still names the Mac's tab.
+			expect((await f.act("computer")).text).toContain("tabs_create");
+			expect(f.own.calls).not.toContain("computer");
+		} finally {
+			f.stop();
+		}
+	}
+});
+
 test("a call the agent gave up on during a readiness check moves nothing", async () => {
 	const f = fallbackFixture();
 	let answer!: () => void;
