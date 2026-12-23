@@ -183,6 +183,16 @@ export function toTaskDTO(
 	};
 }
 
+function browserRouteDTO(
+	route: AgentSession["browserRoute"],
+): Pick<SessionDTO, "browserRoute" | "browserFallback"> {
+	if (route === "fallback" || route === "fallback-new")
+		return { browserRoute: "own", browserFallback: true };
+	if (route === "own-new") return { browserRoute: "own" };
+	if (route === "preferred-new") return { browserRoute: "preferred" };
+	return { browserRoute: route ?? undefined };
+}
+
 export function toSessionDTO(s: AgentSession): SessionDTO {
 	return {
 		id: s.id,
@@ -192,7 +202,7 @@ export function toSessionDTO(s: AgentSession): SessionDTO {
 		...(s.label ? { label: s.label } : {}),
 		...(s.accountId ? { accountId: s.accountId } : {}),
 		agentSessionId: s.agentSessionId ?? null,
-		browserRoute: s.browserRoute === "own-new" ? "own" : s.browserRoute === "preferred-new" ? "preferred" : s.browserRoute ?? undefined,
+		...browserRouteDTO(s.browserRoute),
 		status: s.status,
 		cwd: s.cwd,
 		lastEventAt: s.lastEventAt ?? null,

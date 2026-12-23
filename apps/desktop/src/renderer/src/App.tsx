@@ -4499,7 +4499,8 @@ export function TaskPanel({
 	// "this task has no sessions".
 	const [loaded, setLoaded] = useState<{ taskId: string; sessions: SessionDTO[] } | null>(null);
 	const sessions = loaded?.taskId === task.id ? loaded.sessions : null;
-	const browserRoute = sessions?.find((session) => session.terminalId === terminalId)?.browserRoute;
+	const browserSession = sessions?.find((session) => session.terminalId === terminalId);
+	const browserRoute = browserSession?.browserRoute;
 	const ownBrowserTerminal = browserRoute === "own" || browserRoute === "own-unavailable" ? terminalId ?? undefined : undefined;
 	const macSessions = browser.sessions.filter((s) => s.taskId === task.id && s.box === alias);
 	const activeGrant = macSessions.find((s) => s.state === "allowed" && s.terminalId === terminalId);
@@ -5584,6 +5585,7 @@ export function TaskPanel({
 							<BrowserTabs
 								key={terminalId}
 								route={browserRoute}
+								fallback={browserSession?.browserFallback}
 								lead={browserLead}
 								mac={!!task.browserHost?.startsWith("mac:")}
 								grant={activeGrant}

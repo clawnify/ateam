@@ -880,6 +880,9 @@ export interface AgentDTO {
 export interface SessionDTO {
 	/** Present when this session needs a browser choice or is using the box browser. */
 	browserRoute?: "unavailable" | "setup" | "own-unavailable" | "own" | "preferred";
+	/** With browserRoute "own": nobody picked it. The task's preferred browser was
+	 *  unavailable, and the session goes back to it once it answers. */
+	browserFallback?: true;
 	id: string;
 	taskId: string;
 	agentId: string;

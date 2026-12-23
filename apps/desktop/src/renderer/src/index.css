@@ -1255,10 +1255,12 @@ input {
 .browser-mini .editor-frame {
 	pointer-events: none;
 }
-.browser-mini-open {
+.browser-mini-open,
+.browser-mini-open:hover {
 	position: absolute;
 	inset: 0;
 	border: 0;
+	/* on hover too: button:hover would paint over the browser */
 	background: transparent;
 	cursor: pointer;
 }
@@ -1840,6 +1842,8 @@ input {
 }
 .editor-frame {
 	flex: 1;
+	/* an iframe won't shrink below its default 300px without this */
+	min-width: 0;
 	border: 0;
 	background: #1e1e1e;
 }
