@@ -176,7 +176,10 @@ export function startMacLink(
 		};
 		const exit = link.rpc.on("ptyExit", endSession);
 		const quit = link.rpc.on("agentQuit", endSession);
-		const stopServing = serveRpc(engine, dispatcher, link.back, [], {
+		// Without its onClose: `stop` ends this serving, and a box that keeps refusing
+		// would leave one more handler on the connection at every recheck.
+		const back = { send: link.back.send, onFrame: link.back.onFrame };
+		const stopServing = serveRpc(engine, dispatcher, back, [], {
 			peerChat:
 				mainChat &&
 				(async (id, _key, request) => {

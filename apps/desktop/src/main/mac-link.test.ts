@@ -270,6 +270,8 @@ it("offers itself again on the same connection when a box never took the offer",
 	const { a, mac, held, linked, change } = fixture(undefined, false, undefined, 50);
 	await mac.refresh();
 	const again = box();
+	let closeHandlers = 0;
+	again.link.back.onClose = () => closeHandlers++;
 	failOffers(again.link, 2);
 	held.delete("a");
 	change("a", "released");
@@ -286,6 +288,8 @@ it("offers itself again on the same connection when a box never took the offer",
 	// Once it is linked nothing is offered again.
 	await Bun.sleep(120);
 	expect(offersTo(again)).toBe(3);
+	// Nor does each try leave a handler behind on the connection.
+	expect(closeHandlers).toBe(0);
 	expect(offersTo(a)).toBe(1);
 });
 
