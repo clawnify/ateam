@@ -12,6 +12,7 @@ import {
 	quotaForAccount,
 	SYSTEM_DEFAULT_ACCOUNT_ID,
 } from "@ateam/protocol";
+import { Gauge } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useQuotaPrefs } from "../lib/quota-prefs";
 import { type MachineAccountsState, machineKey, useQuotaClock } from "../lib/use-accounts";
@@ -51,99 +52,128 @@ export function SideQuotaRings({
 	const snapshot = accountsState.snapshotFor(effectiveAlias);
 	const available = envAgents[key] ?? [];
 
-	const items = useMemo(() => {
+	const availableQuotaAgents = useMemo(() => {
 		return QUOTA_AGENTS.filter((agentId) => {
-			if (prefs.hiddenAgents.includes(agentId)) return false;
-			const hasAgent =
+			return (
 				available.includes(agentId) ||
 				accountsForAgent(snapshot, agentId).length > 0 ||
-				Boolean(snapshot?.quotas.some((q) => q.agentId === agentId));
-			return hasAgent;
-		}).map((agentId) => {
-			const acct = isManagedAccountAgent(agentId)
-				? defaultAccountForAgent(snapshot, agentId)
-				: undefined;
-			const quota = quotaForAccount(snapshot, agentId, acct?.id ?? SYSTEM_DEFAULT_ACCOUNT_ID);
-			const headline = headlineQuotaWindow(quota, now);
-			const windows = activeQuotaWindows(quota, now);
-			return { agentId, acct, quota, headline, windows };
+				Boolean(snapshot?.quotas.some((q) => q.agentId === agentId))
+			);
 		});
-	}, [prefs.hiddenAgents, available, snapshot, now]);
+	}, [available, snapshot]);
 
-	if (items.length === 0) return null;
+	const items = useMemo(() => {
+		return availableQuotaAgents
+			.filter((agentId) => !prefs.hiddenAgents.includes(agentId))
+			.map((agentId) => {
+				const acct = isManagedAccountAgent(agentId)
+					? defaultAccountForAgent(snapshot, agentId)
+					: undefined;
+				const quota = quotaForAccount(snapshot, agentId, acct?.id ?? SYSTEM_DEFAULT_ACCOUNT_ID);
+				const headline = headlineQuotaWindow(quota, now);
+				const windows = activeQuotaWindows(quota, now);
+				return { agentId, acct, quota, headline, windows };
+			});
+	}, [availableQuotaAgents, prefs.hiddenAgents, snapshot, now]);
+
+	if (availableQuotaAgents.length === 0) return null;
 
 	return (
 		<Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
 			<PopoverAnchor asChild>
 				<div ref={stripRef} className="side-quota-rings">
 					<TooltipProvider delayDuration={250}>
-						{items.map(({ agentId, acct, quota, headline, windows }) => {
-							const pctText = headline
-								? `${formatQuotaPercent(headline.usedPercent, prefs.percentMode)} ${prefs.percentMode === "used" ? "used" : "left"}`
-								: "No quota data";
-							return (
-								<Tooltip key={agentId}>
-									<TooltipTrigger asChild>
-										<button
-											type="button"
-											className={`quota-ring-btn${popoverOpen && focusedAgent === agentId ? " active" : ""}`}
-											aria-label={`${agentDisplayName(agentId)} quota: ${pctText}`}
-											aria-expanded={popoverOpen && focusedAgent === agentId}
-											onClick={() => {
-												if (popoverOpen && focusedAgent === agentId) {
-													setPopoverOpen(false);
-												} else {
-													setFocusedAgent(agentId);
-													setPopoverOpen(true);
-												}
-											}}
-										>
-											<QuotaRing
-												usedPercent={headline?.usedPercent ?? null}
-												size={22}
-												strokeWidth={2.2}
+						{items.length === 0 ? (
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<button
+										type="button"
+										className={`quota-ring-btn${popoverOpen ? " active" : ""}`}
+										aria-label="Agent Quota"
+										aria-expanded={popoverOpen}
+										onClick={() => {
+											setFocusedAgent(null);
+											setPopoverOpen((o) => !o);
+										}}
+									>
+										<Gauge size={14} strokeWidth={1.85} />
+									</button>
+								</TooltipTrigger>
+								<TooltipContent side="bottom" align="start" className="quota-tooltip">
+									<div className="quota-tip-empty">
+										Agent Quota (sidebar rings hidden; click to configure)
+									</div>
+								</TooltipContent>
+							</Tooltip>
+						) : (
+							items.map(({ agentId, acct, quota, headline, windows }) => {
+								const pctText = headline
+									? `${formatQuotaPercent(headline.usedPercent, prefs.percentMode)} ${prefs.percentMode === "used" ? "used" : "left"}`
+									: "No quota data";
+								return (
+									<Tooltip key={agentId}>
+										<TooltipTrigger asChild>
+											<button
+												type="button"
+												className={`quota-ring-btn${popoverOpen && focusedAgent === agentId ? " active" : ""}`}
+												aria-label={`${agentDisplayName(agentId)} quota: ${pctText}`}
+												aria-expanded={popoverOpen && focusedAgent === agentId}
+												onClick={() => {
+													if (popoverOpen && focusedAgent === agentId) {
+														setPopoverOpen(false);
+													} else {
+														setFocusedAgent(agentId);
+														setPopoverOpen(true);
+													}
+												}}
 											>
-												<AgentIcon agentId={agentId} size={11} />
-											</QuotaRing>
-										</button>
-									</TooltipTrigger>
-									<TooltipContent side="bottom" align="start" className="quota-tooltip">
-										<div className="quota-tip-head">
-											<span className="quota-tip-name">{agentDisplayName(agentId)}</span>
-											{acct?.label && !acct.isSystemDefault ? (
-												<span className="quota-tip-tag">{acct.label}</span>
-											) : acct?.plan ? (
-												<span className="quota-tip-tag">{acct.plan}</span>
-											) : null}
-										</div>
-										{windows.length > 0 ? (
-											<div className="quota-tip-rows">
-												{windows.map((w) => {
-													const reset = formatResetCountdown(w.resetsAt, now);
-													return (
-														<div key={w.id} className="quota-tip-row">
-															<span className="quota-tip-win">{w.label}</span>
-															<span className="quota-tip-val">
-																{formatQuotaPercent(w.usedPercent, prefs.percentMode)}
-																{reset ? ` · ${reset}` : ""}
-															</span>
-														</div>
-													);
-												})}
+												<QuotaRing
+													usedPercent={headline?.usedPercent ?? null}
+													size={22}
+													strokeWidth={2.2}
+												>
+													<AgentIcon agentId={agentId} size={11} />
+												</QuotaRing>
+											</button>
+										</TooltipTrigger>
+										<TooltipContent side="bottom" align="start" className="quota-tooltip">
+											<div className="quota-tip-head">
+												<span className="quota-tip-name">{agentDisplayName(agentId)}</span>
+												{acct?.label && !acct.isSystemDefault ? (
+													<span className="quota-tip-tag">{acct.label}</span>
+												) : acct?.plan ? (
+													<span className="quota-tip-tag">{acct.plan}</span>
+												) : null}
 											</div>
-										) : quota?.error ? (
-											<div className="quota-tip-empty">{quota.error}</div>
-										) : (
-											<div className="quota-tip-empty">
-												{agentId === "claude"
-													? "Waiting for a Claude turn"
-													: "Click to inspect or refresh"}
-											</div>
-										)}
-									</TooltipContent>
-								</Tooltip>
-							);
-						})}
+											{windows.length > 0 ? (
+												<div className="quota-tip-rows">
+													{windows.map((w) => {
+														const reset = formatResetCountdown(w.resetsAt, now);
+														return (
+															<div key={w.id} className="quota-tip-row">
+																<span className="quota-tip-win">{w.label}</span>
+																<span className="quota-tip-val">
+																	{formatQuotaPercent(w.usedPercent, prefs.percentMode)}
+																	{reset ? ` · ${reset}` : ""}
+																</span>
+															</div>
+														);
+													})}
+												</div>
+											) : quota?.error ? (
+												<div className="quota-tip-empty">{quota.error}</div>
+											) : (
+												<div className="quota-tip-empty">
+													{agentId === "claude"
+														? "Waiting for a Claude turn"
+														: "Click to inspect or refresh"}
+												</div>
+											)}
+										</TooltipContent>
+									</Tooltip>
+								);
+							})
+						)}
 					</TooltipProvider>
 				</div>
 			</PopoverAnchor>

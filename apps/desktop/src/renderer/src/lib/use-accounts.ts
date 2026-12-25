@@ -42,6 +42,14 @@ export function useMachineAccounts({
 	const [refreshing, setRefreshing] = useState<Record<string, boolean>>({});
 	const [errors, setErrors] = useState<Record<string, string | null>>({});
 	const loadedKeysRef = useRef<Set<string>>(new Set());
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	const supportedAliases = useMemo<Alias[]>(() => {
 		const out: Alias[] = [null];
@@ -57,11 +65,14 @@ export function useMachineAccounts({
 		() => new Set(supportedAliases.map(machineKey)),
 		[supportedAliases],
 	);
+	const supportedKeySetRef = useRef(supportedKeySet);
+	supportedKeySetRef.current = supportedKeySet;
 
 	// Load each newly connected supported machine once, and drop snapshots when a
-	// remote box disconnects.
+	// remote box disconnects. Uses mountedRef + supportedKeySetRef (rather than a
+	// per-effect `live` flag) so an in-flight initial fetch for "local" or a box
+	// is never discarded when heldAliases / envProtocol updates mid-request.
 	useEffect(() => {
-		let live = true;
 		for (const key of [...loadedKeysRef.current]) {
 			if (!supportedKeySet.has(key)) {
 				loadedKeysRef.current.delete(key);
@@ -80,13 +91,17 @@ export function useMachineAccounts({
 			loadedKeysRef.current.add(key);
 			void window.ateamHost.accountsList(alias).then(
 				(snap) => {
-					if (!live || !snap) return;
+					if (!mountedRef.current || !supportedKeySetRef.current.has(key)) return;
+					if (!snap) {
+						loadedKeysRef.current.delete(key);
+						return;
+					}
 					setSnapshots((prev) => ({ ...prev, [key]: snap }));
 					setErrors((prev) => ({ ...prev, [key]: null }));
 				},
 				(err) => {
-					if (!live) return;
 					loadedKeysRef.current.delete(key);
+					if (!mountedRef.current || !supportedKeySetRef.current.has(key)) return;
 					setErrors((prev) => ({
 						...prev,
 						[key]: err instanceof Error ? err.message : String(err),
@@ -94,9 +109,6 @@ export function useMachineAccounts({
 				},
 			);
 		}
-		return () => {
-			live = false;
-		};
 	}, [supportedAliases, supportedKeySet]);
 
 	// Subscribe to push updates from local and connected boxes (Claude statusLine

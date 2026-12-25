@@ -6692,12 +6692,14 @@ input {
 	border: none;
 	border-radius: 7px;
 	background: transparent;
+	color: var(--text-dim);
 	cursor: pointer;
 	-webkit-app-region: no-drag;
 }
 .quota-ring-btn:hover,
 .quota-ring-btn.active {
 	background: var(--bg-elev-2);
+	color: var(--text);
 }
 
 .quota-tooltip {

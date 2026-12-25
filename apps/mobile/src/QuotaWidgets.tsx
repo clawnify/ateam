@@ -19,7 +19,7 @@ import {
 	windowElapsedFraction,
 } from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	Modal,
@@ -107,16 +107,20 @@ export function MobileQuotaWindowBar({
 	showGroup?: boolean;
 	now: number;
 }) {
-	const pct = w.disabled ? 0 : clampQuotaPercent(w.usedPercent);
+	const expired = w.resetsAt != null && w.resetsAt <= now;
+	const muted = Boolean(w.disabled || expired);
+	const pct = muted ? 0 : clampQuotaPercent(w.usedPercent);
 	const color = severityColor(w.usedPercent);
-	const elapsed = w.disabled ? null : windowElapsedFraction(w, now);
+	const elapsed = muted ? null : windowElapsedFraction(w, now);
 	const countdown = formatResetCountdown(w.resetsAt, now);
 	const valueText = w.disabled
 		? "Disabled"
-		: `${formatQuotaPercent(w.usedPercent, percentMode)} ${percentMode === "used" ? "used" : "left"}`;
+		: expired
+			? "Reset"
+			: `${formatQuotaPercent(w.usedPercent, percentMode)} ${percentMode === "used" ? "used" : "left"}`;
 
 	return (
-		<View style={[styles.win, w.disabled && styles.winDisabled]}>
+		<View style={[styles.win, muted && styles.winDisabled]}>
 			<View style={styles.winHead}>
 				<View style={styles.winLabelWrap}>
 					<Text style={styles.winLabel} numberOfLines={1}>
@@ -128,9 +132,7 @@ export function MobileQuotaWindowBar({
 						</Text>
 					) : null}
 				</View>
-				<Text
-					style={[styles.winVal, !w.disabled && quotaSeverity(w.usedPercent) !== "ok" && { color }]}
-				>
+				<Text style={[styles.winVal, !muted && quotaSeverity(w.usedPercent) !== "ok" && { color }]}>
 					{valueText}
 				</Text>
 			</View>
@@ -142,13 +144,13 @@ export function MobileQuotaWindowBar({
 			</View>
 			<View style={styles.winMeta}>
 				<Text style={styles.winMetaText}>
-					{countdown
-						? countdown === "now"
-							? "Resets now"
-							: `Resets in ${countdown}`
-						: w.disabled
-							? "Temporarily unavailable"
-							: ""}
+					{expired
+						? "Window reset (refresh for latest)"
+						: countdown
+							? `Resets in ${countdown}`
+							: w.disabled
+								? "Temporarily unavailable"
+								: ""}
 				</Text>
 				{w.spendUsedUsd != null ? (
 					<Text style={styles.winMetaText}>
@@ -174,7 +176,11 @@ export function HeaderQuotaRings({
 	availableAgents?: string[];
 	onPress: () => void;
 }) {
-	const now = Date.now();
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		const id = setInterval(() => setNow(Date.now()), 60_000);
+		return () => clearInterval(id);
+	}, []);
 	const items = useMemo(() => {
 		const avail = availableAgents ?? [];
 		return QUOTA_AGENTS.filter((agentId) => {
@@ -251,16 +257,27 @@ export function AgentQuotaSheet({
 	const [percentMode, setPercentMode] = useState<QuotaPercentMode>("used");
 	const [pickedAccountByAgent, setPickedAccountByAgent] = useState<Record<string, string>>({});
 	const [now, setNow] = useState(Date.now);
+	const wasVisibleRef = useRef(false);
 
+	// Initialize selectedKey only when opening so parent re-renders (e.g. refresh
+	// spinner or live quota updates) do not snap the user back to initialBoxKey.
 	useEffect(() => {
+		const justOpened = visible && !wasVisibleRef.current;
+		wasVisibleRef.current = visible;
 		if (!visible) return;
-		setNow(Date.now());
-		const fallback =
-			initialBoxKey && boxes.some((b) => b.key === initialBoxKey)
-				? initialBoxKey
-				: (boxes[0]?.key ?? null);
-		setSelectedKey(fallback);
-	}, [visible, initialBoxKey, boxes]);
+		if (justOpened) {
+			setNow(Date.now());
+			const fallback =
+				initialBoxKey && boxes.some((b) => b.key === initialBoxKey)
+					? initialBoxKey
+					: (boxes[0]?.key ?? null);
+			setSelectedKey(fallback);
+			return;
+		}
+		if (!selectedKey || !boxes.some((b) => b.key === selectedKey)) {
+			setSelectedKey(boxes[0]?.key ?? null);
+		}
+	}, [visible, initialBoxKey, boxes, selectedKey]);
 
 	const activeBox = boxes.find((b) => b.key === selectedKey) ?? boxes[0] ?? null;
 	const snapshot = activeBox?.snapshot;

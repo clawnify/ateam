@@ -3573,7 +3573,7 @@ export default function App() {
 				const started = await board.pty.spawnAgent({
 					taskId: task.id,
 					agentId,
-					...(input.accountId ? { accountId: input.accountId } : {}),
+					...(input.accountId && agentId === input.agentId ? { accountId: input.accountId } : {}),
 					model: input.model,
 					effort: input.effort,
 					yolo: input.yolo,

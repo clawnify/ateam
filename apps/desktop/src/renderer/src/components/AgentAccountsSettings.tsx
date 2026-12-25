@@ -49,6 +49,8 @@ interface AddFormState {
 }
 
 interface RemoveConfirmState {
+	/** Machine the confirmation was opened against, so a disconnect never deletes locally. */
+	alias: Alias;
 	account: AgentAccountDTO;
 	/** Non-null after the engine warns about active sessions and offers force removal. */
 	forceReason: string | null;
@@ -77,6 +79,18 @@ export function AgentAccountsSettings() {
 	const [prefs] = useQuotaPrefs();
 	const now = useQuotaClock(30_000, true);
 	const seqRef = useRef(0);
+	const machineRef = useRef<Alias>(machine);
+	machineRef.current = machine;
+
+	// Clear machine-scoped dialogs, forms, and transient errors whenever the active machine changes.
+	useEffect(() => {
+		setAddForm(null);
+		setRenaming(null);
+		setRemoveConfirm(null);
+		setError(null);
+		setRefreshing(false);
+		setBusyId(null);
+	}, [machine]);
 
 	// Track connected machines (local Mac + held boxes).
 	useEffect(() => {
@@ -151,19 +165,20 @@ export function AgentAccountsSettings() {
 	// Watch exit of the login terminal so we can immediately refresh account auth & quotas.
 	useEffect(() => {
 		if (!loginSheet) return;
+		const target = loginSheet.alias;
+		const tid = loginSheet.terminalId;
 		return window.ateam.pty.onExit((ev) => {
-			if (ev.terminalId !== loginSheet.terminalId) return;
-			setLoginSheet((cur) =>
-				cur && cur.terminalId === ev.terminalId ? { ...cur, exited: true } : cur,
-			);
-			void window.ateamHost.accountsRefreshQuota(loginSheet.alias).then(
+			if (ev.terminalId !== tid) return;
+			setLoginSheet((cur) => (cur && cur.terminalId === tid ? { ...cur, exited: true } : cur));
+			const seq = ++seqRef.current;
+			void window.ateamHost.accountsRefreshQuota(target).then(
 				(snap) => {
-					if (loginSheet.alias === machine) setSnapshot(snap);
+					if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
 				},
 				() => {},
 			);
 		});
-	}, [loginSheet, machine]);
+	}, [loginSheet]);
 
 	const closeLoginSheet = async () => {
 		const sheet = loginSheet;
@@ -176,28 +191,32 @@ export function AgentAccountsSettings() {
 				// Best-effort cleanup of login PTY.
 			}
 		}
-		setRefreshing(true);
+		const target = sheet.alias;
+		const seq = ++seqRef.current;
+		if (machineRef.current === target) setRefreshing(true);
 		try {
-			const snap = await window.ateamHost.accountsRefreshQuota(sheet.alias);
-			if (sheet.alias === machine) setSnapshot(snap);
+			const snap = await window.ateamHost.accountsRefreshQuota(target);
+			if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			setRefreshing(false);
+			if (machineRef.current === target && seq === seqRef.current) setRefreshing(false);
 		}
 	};
 
 	const refreshAll = async () => {
 		if (!supported || refreshing) return;
+		const target = machine;
+		const seq = ++seqRef.current;
 		setRefreshing(true);
 		setError(null);
 		try {
-			const snap = await window.ateamHost.accountsRefreshQuota(machine);
-			setSnapshot(snap);
+			const snap = await window.ateamHost.accountsRefreshQuota(target);
+			if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			setRefreshing(false);
+			if (machineRef.current === target && seq === seqRef.current) setRefreshing(false);
 		}
 	};
 
@@ -205,41 +224,44 @@ export function AgentAccountsSettings() {
 		if (!addForm || adding) return;
 		const label = addForm.label.trim();
 		if (!label) return;
+		const target = machine;
+		const form = addForm;
 		setAdding(true);
 		setError(null);
 		try {
-			const res = await window.ateamHost.accountsAdd(machine, {
-				agentId: addForm.agentId,
+			const res = await window.ateamHost.accountsAdd(target, {
+				agentId: form.agentId,
 				label,
-				...(addForm.agentId === "codex" && addForm.deviceAuth ? { deviceAuth: true } : {}),
+				...(form.agentId === "codex" && form.deviceAuth ? { deviceAuth: true } : {}),
 			});
-			setAddForm(null);
+			if (machineRef.current === target) setAddForm(null);
 			setLoginSheet({
-				alias: machine,
-				agentId: addForm.agentId,
+				alias: target,
+				agentId: form.agentId,
 				accountLabel: res.account.label,
 				terminalId: res.terminalId,
 				loginCommand: res.loginCommand,
 				exited: false,
 			});
-			void load();
+			if (machineRef.current === target) void load();
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target) setError(errorText(e));
 		} finally {
 			setAdding(false);
 		}
 	};
 
 	const handleRelogin = async (acct: AgentAccountDTO) => {
+		const target = machine;
 		setBusyId(acct.id);
 		setError(null);
 		try {
-			const res = await window.ateamHost.accountsRelogin(machine, {
+			const res = await window.ateamHost.accountsRelogin(target, {
 				accountId: acct.id,
-				...(acct.agentId === "codex" && machine !== null ? { deviceAuth: true } : {}),
+				...(acct.agentId === "codex" && target !== null ? { deviceAuth: true } : {}),
 			});
 			setLoginSheet({
-				alias: machine,
+				alias: target,
 				agentId: acct.agentId,
 				accountLabel: res.account.label,
 				terminalId: res.terminalId,
@@ -247,25 +269,27 @@ export function AgentAccountsSettings() {
 				exited: false,
 			});
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target) setError(errorText(e));
 		} finally {
-			setBusyId(null);
+			if (machineRef.current === target) setBusyId(null);
 		}
 	};
 
 	const handleSetDefault = async (acct: AgentAccountDTO) => {
+		const target = machine;
+		const seq = ++seqRef.current;
 		setBusyId(acct.id);
 		setError(null);
 		try {
-			const snap = await window.ateamHost.accountsSetDefault(machine, {
+			const snap = await window.ateamHost.accountsSetDefault(target, {
 				agentId: acct.agentId,
 				accountId: acct.id,
 			});
-			setSnapshot(snap);
+			if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			setBusyId(null);
+			if (machineRef.current === target) setBusyId(null);
 		}
 	};
 
@@ -273,36 +297,43 @@ export function AgentAccountsSettings() {
 		if (!renaming) return;
 		const next = renaming.value.trim();
 		if (!next) return;
-		setBusyId(renaming.id);
+		const target = machine;
+		const id = renaming.id;
+		setBusyId(id);
 		setError(null);
 		try {
-			await window.ateamHost.accountsRename(machine, { accountId: renaming.id, label: next });
-			setRenaming(null);
-			await load();
+			await window.ateamHost.accountsRename(target, { accountId: id, label: next });
+			if (machineRef.current === target) {
+				setRenaming(null);
+				await load();
+			}
 		} catch (e) {
-			setError(errorText(e));
+			if (machineRef.current === target) setError(errorText(e));
 		} finally {
-			setBusyId(null);
+			if (machineRef.current === target) setBusyId(null);
 		}
 	};
 
-	const executeRemove = async (acct: AgentAccountDTO, force: boolean) => {
+	const executeRemove = async (target: Alias, acct: AgentAccountDTO, force: boolean) => {
 		setBusyId(acct.id);
 		setError(null);
 		try {
-			await window.ateamHost.accountsRemove(machine, { accountId: acct.id, force });
-			setRemoveConfirm(null);
-			await load();
+			await window.ateamHost.accountsRemove(target, { accountId: acct.id, force });
+			if (machineRef.current === target) {
+				setRemoveConfirm(null);
+				await load();
+			}
 		} catch (e) {
 			const msg = errorText(e);
+			if (machineRef.current !== target) return;
 			if (!force && /active session|running|force/i.test(msg)) {
-				setRemoveConfirm({ account: acct, forceReason: msg });
+				setRemoveConfirm({ alias: target, account: acct, forceReason: msg });
 			} else {
 				setRemoveConfirm(null);
 				setError(msg);
 			}
 		} finally {
-			setBusyId(null);
+			if (machineRef.current === target) setBusyId(null);
 		}
 	};
 
@@ -572,7 +603,11 @@ export function AgentAccountsSettings() {
 																	title="Remove account"
 																	aria-label={`Remove ${acct.label}`}
 																	onClick={() =>
-																		setRemoveConfirm({ account: acct, forceReason: null })
+																		setRemoveConfirm({
+																			alias: machine,
+																			account: acct,
+																			forceReason: null,
+																		})
 																	}
 																>
 																	<Trash2 size={13} strokeWidth={1.75} />
@@ -664,7 +699,7 @@ export function AgentAccountsSettings() {
 						<DialogDescription>
 							{removeConfirm.forceReason
 								? `${removeConfirm.forceReason} Remove this profile directory anyway?`
-								: `This deletes the isolated ${agentDisplayName(removeConfirm.account.agentId)} credential folder for "${removeConfirm.account.label}" on ${machine ?? "this Mac"}. Your system default CLI login is not touched.`}
+								: `This deletes the isolated ${agentDisplayName(removeConfirm.account.agentId)} credential folder for "${removeConfirm.account.label}" on ${removeConfirm.alias ?? "this Mac"}. Your system default CLI login is not touched.`}
 						</DialogDescription>
 						<div className="flex justify-end gap-2 pt-2">
 							<Button
@@ -680,7 +715,11 @@ export function AgentAccountsSettings() {
 								size="sm"
 								disabled={busyId === removeConfirm.account.id}
 								onClick={() =>
-									void executeRemove(removeConfirm.account, Boolean(removeConfirm.forceReason))
+									void executeRemove(
+										removeConfirm.alias,
+										removeConfirm.account,
+										Boolean(removeConfirm.forceReason),
+									)
 								}
 							>
 								{removeConfirm.forceReason ? "Remove anyway" : "Remove account"}

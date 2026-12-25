@@ -18,7 +18,7 @@ import {
 	windowElapsedFraction,
 } from "@ateam/protocol";
 import { RefreshCw, Settings2 } from "lucide-react";
-import { type ComponentProps, useEffect, useMemo, useState } from "react";
+import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { type QuotaToolbarStyle, toggleHiddenAgent, useQuotaPrefs } from "../lib/quota-prefs";
 import { type MachineAccountsState, machineKey, useQuotaClock } from "../lib/use-accounts";
 import { AgentIcon } from "./AgentIcon";
@@ -41,22 +41,26 @@ export function QuotaWindowBar({
 	showGroup?: boolean;
 	now: number;
 }) {
+	const expired = w.resetsAt != null && w.resetsAt <= now;
+	const muted = Boolean(w.disabled || expired);
 	const severity = quotaSeverity(w.usedPercent);
-	const fillWidth = w.disabled ? 0 : clampQuotaPercent(w.usedPercent);
-	const elapsed = w.disabled ? null : windowElapsedFraction(w, now);
+	const fillWidth = muted ? 0 : clampQuotaPercent(w.usedPercent);
+	const elapsed = muted ? null : windowElapsedFraction(w, now);
 	const countdown = formatResetCountdown(w.resetsAt, now);
 	const valueText = w.disabled
 		? "Disabled"
-		: `${formatQuotaPercent(w.usedPercent, percentMode)} ${percentMode === "used" ? "used" : "left"}`;
+		: expired
+			? "Reset"
+			: `${formatQuotaPercent(w.usedPercent, percentMode)} ${percentMode === "used" ? "used" : "left"}`;
 
 	return (
-		<div className={`quota-win${w.disabled ? " disabled" : ""}`}>
+		<div className={`quota-win${muted ? " disabled" : ""}`}>
 			<div className="quota-win-head">
 				<span className="quota-win-label">
 					{w.label}
 					{showGroup && w.group ? <span className="quota-win-group">{w.group}</span> : null}
 				</span>
-				<span className={`quota-win-val ${w.disabled ? "" : severity}`}>{valueText}</span>
+				<span className={`quota-win-val ${muted ? "" : severity}`}>{valueText}</span>
 			</div>
 			<div className="quota-bar-track">
 				<div className={`quota-bar-fill ${severity}`} style={{ width: `${fillWidth}%` }} />
@@ -70,13 +74,13 @@ export function QuotaWindowBar({
 			</div>
 			<div className="quota-win-meta">
 				<span>
-					{countdown
-						? countdown === "now"
-							? "Resets now"
-							: `Resets in ${countdown}`
-						: w.disabled
-							? "Temporarily unavailable"
-							: ""}
+					{expired
+						? "Window reset (refresh for latest)"
+						: countdown
+							? `Resets in ${countdown}`
+							: w.disabled
+								? "Temporarily unavailable"
+								: ""}
 				</span>
 				{w.spendUsedUsd != null && (
 					<span>
@@ -138,17 +142,28 @@ export function AgentQuotaPopoverContent({
 	const [pickedAccountByAgent, setPickedAccountByAgent] = useState<Record<string, string>>({});
 	const [prefs, setPrefs] = useQuotaPrefs();
 	const now = useQuotaClock(30_000, open);
+	const wasOpenRef = useRef(false);
 
+	// Initialize the selected machine only on the closed->open transition so parent
+	// re-renders or ring switches do not snap the user away from a chosen machine.
 	useEffect(() => {
+		const justOpened = open && !wasOpenRef.current;
+		wasOpenRef.current = open;
 		if (!open) return;
-		const fallbackAlias = machines.some((m) => m.alias === initialAlias)
-			? initialAlias
-			: (machines[0]?.alias ?? null);
-		setSelectedAlias(fallbackAlias);
-		if (initialAgentId && initialAccountId) {
-			setPickedAccountByAgent((prev) => ({ ...prev, [initialAgentId]: initialAccountId }));
+		if (justOpened) {
+			const fallbackAlias = machines.some((m) => m.alias === initialAlias)
+				? initialAlias
+				: (machines[0]?.alias ?? null);
+			setSelectedAlias(fallbackAlias);
+			if (initialAgentId && initialAccountId) {
+				setPickedAccountByAgent((prev) => ({ ...prev, [initialAgentId]: initialAccountId }));
+			}
+			return;
 		}
-	}, [open, initialAlias, initialAgentId, initialAccountId, machines]);
+		if (!machines.some((m) => m.alias === selectedAlias)) {
+			setSelectedAlias(machines[0]?.alias ?? null);
+		}
+	}, [open, initialAlias, initialAgentId, initialAccountId, machines, selectedAlias]);
 
 	const activeKey = machineKey(selectedAlias);
 	const snapshot = accountsState.snapshotFor(selectedAlias);
