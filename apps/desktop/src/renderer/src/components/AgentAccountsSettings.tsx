@@ -82,8 +82,9 @@ export function AgentAccountsSettings() {
 	const machineRef = useRef<Alias>(machine);
 	machineRef.current = machine;
 
-	// Clear machine-scoped dialogs, forms, and transient errors whenever the active machine changes.
+	// Clear machine-scoped dialogs, forms, stale snapshots, and transient errors on machine change.
 	useEffect(() => {
+		setSnapshot(null);
 		setAddForm(null);
 		setRenaming(null);
 		setRemoveConfirm(null);
@@ -170,12 +171,22 @@ export function AgentAccountsSettings() {
 		return window.ateam.pty.onExit((ev) => {
 			if (ev.terminalId !== tid) return;
 			setLoginSheet((cur) => (cur && cur.terminalId === tid ? { ...cur, exited: true } : cur));
-			const seq = ++seqRef.current;
+			const sameMachine = machineRef.current === target;
+			const seq = sameMachine ? ++seqRef.current : -1;
 			void window.ateamHost.accountsRefreshQuota(target).then(
 				(snap) => {
-					if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
+					if (sameMachine && machineRef.current === target && seq === seqRef.current) {
+						setSnapshot(snap);
+						setLoading(false);
+						setRefreshing(false);
+					}
 				},
-				() => {},
+				() => {
+					if (sameMachine && machineRef.current === target && seq === seqRef.current) {
+						setLoading(false);
+						setRefreshing(false);
+					}
+				},
 			);
 		});
 	}, [loginSheet]);
@@ -192,15 +203,23 @@ export function AgentAccountsSettings() {
 			}
 		}
 		const target = sheet.alias;
-		const seq = ++seqRef.current;
-		if (machineRef.current === target) setRefreshing(true);
+		const sameMachine = machineRef.current === target;
+		const seq = sameMachine ? ++seqRef.current : -1;
+		if (sameMachine) setRefreshing(true);
 		try {
 			const snap = await window.ateamHost.accountsRefreshQuota(target);
-			if (machineRef.current === target && seq === seqRef.current) setSnapshot(snap);
+			if (sameMachine && machineRef.current === target && seq === seqRef.current) {
+				setSnapshot(snap);
+			}
 		} catch (e) {
-			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
+			if (sameMachine && machineRef.current === target && seq === seqRef.current) {
+				setError(errorText(e));
+			}
 		} finally {
-			if (machineRef.current === target && seq === seqRef.current) setRefreshing(false);
+			if (sameMachine && machineRef.current === target && seq === seqRef.current) {
+				setRefreshing(false);
+				setLoading(false);
+			}
 		}
 	};
 
@@ -216,7 +235,10 @@ export function AgentAccountsSettings() {
 		} catch (e) {
 			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			if (machineRef.current === target && seq === seqRef.current) setRefreshing(false);
+			if (machineRef.current === target && seq === seqRef.current) {
+				setRefreshing(false);
+				setLoading(false);
+			}
 		}
 	};
 
@@ -289,7 +311,13 @@ export function AgentAccountsSettings() {
 		} catch (e) {
 			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			if (machineRef.current === target) setBusyId(null);
+			if (machineRef.current === target) {
+				setBusyId(null);
+				if (seq === seqRef.current) {
+					setLoading(false);
+					setRefreshing(false);
+				}
+			}
 		}
 	};
 

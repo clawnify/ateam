@@ -107,7 +107,7 @@ export function MobileQuotaWindowBar({
 	showGroup?: boolean;
 	now: number;
 }) {
-	const expired = w.resetsAt != null && w.resetsAt <= now;
+	const expired = !w.disabled && w.resetsAt != null && w.resetsAt <= now;
 	const muted = Boolean(w.disabled || expired);
 	const pct = muted ? 0 : clampQuotaPercent(w.usedPercent);
 	const color = severityColor(w.usedPercent);
@@ -259,6 +259,14 @@ export function AgentQuotaSheet({
 	const [now, setNow] = useState(Date.now);
 	const wasVisibleRef = useRef(false);
 
+	// Keep countdowns, "Updated Xm ago", and expired states fresh while the sheet is open.
+	useEffect(() => {
+		if (!visible) return;
+		setNow(Date.now());
+		const id = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(id);
+	}, [visible]);
+
 	// Initialize selectedKey only when opening so parent re-renders (e.g. refresh
 	// spinner or live quota updates) do not snap the user back to initialBoxKey.
 	useEffect(() => {
@@ -266,7 +274,6 @@ export function AgentQuotaSheet({
 		wasVisibleRef.current = visible;
 		if (!visible) return;
 		if (justOpened) {
-			setNow(Date.now());
 			const fallback =
 				initialBoxKey && boxes.some((b) => b.key === initialBoxKey)
 					? initialBoxKey

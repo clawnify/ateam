@@ -42,6 +42,8 @@ export function useMachineAccounts({
 	const [refreshing, setRefreshing] = useState<Record<string, boolean>>({});
 	const [errors, setErrors] = useState<Record<string, string | null>>({});
 	const loadedKeysRef = useRef<Set<string>>(new Set());
+	const reqSeqRef = useRef<Record<string, number>>({});
+	const refreshSeqRef = useRef<Record<string, number>>({});
 	const mountedRef = useRef(true);
 
 	useEffect(() => {
@@ -69,13 +71,15 @@ export function useMachineAccounts({
 	supportedKeySetRef.current = supportedKeySet;
 
 	// Load each newly connected supported machine once, and drop snapshots when a
-	// remote box disconnects. Uses mountedRef + supportedKeySetRef (rather than a
-	// per-effect `live` flag) so an in-flight initial fetch for "local" or a box
-	// is never discarded when heldAliases / envProtocol updates mid-request.
+	// remote box disconnects. Per-key request tokens prevent stale fetches from a
+	// dropped connection from clobbering state after a quick reconnect.
 	useEffect(() => {
 		for (const key of [...loadedKeysRef.current]) {
 			if (!supportedKeySet.has(key)) {
 				loadedKeysRef.current.delete(key);
+				reqSeqRef.current[key] = (reqSeqRef.current[key] ?? 0) + 1;
+				refreshSeqRef.current[key] = (refreshSeqRef.current[key] ?? 0) + 1;
+				setRefreshing((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
 				setSnapshots((prev) => {
 					if (!(key in prev)) return prev;
 					const next = { ...prev };
@@ -89,9 +93,17 @@ export function useMachineAccounts({
 			const key = machineKey(alias);
 			if (loadedKeysRef.current.has(key)) continue;
 			loadedKeysRef.current.add(key);
+			const seq = (reqSeqRef.current[key] ?? 0) + 1;
+			reqSeqRef.current[key] = seq;
 			void window.ateamHost.accountsList(alias).then(
 				(snap) => {
-					if (!mountedRef.current || !supportedKeySetRef.current.has(key)) return;
+					if (
+						!mountedRef.current ||
+						reqSeqRef.current[key] !== seq ||
+						!supportedKeySetRef.current.has(key)
+					) {
+						return;
+					}
 					if (!snap) {
 						loadedKeysRef.current.delete(key);
 						return;
@@ -100,8 +112,9 @@ export function useMachineAccounts({
 					setErrors((prev) => ({ ...prev, [key]: null }));
 				},
 				(err) => {
+					if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
 					loadedKeysRef.current.delete(key);
-					if (!mountedRef.current || !supportedKeySetRef.current.has(key)) return;
+					if (!supportedKeySetRef.current.has(key)) return;
 					setErrors((prev) => ({
 						...prev,
 						[key]: err instanceof Error ? err.message : String(err),
@@ -116,6 +129,7 @@ export function useMachineAccounts({
 	useEffect(() => {
 		return window.ateamHost.onAccountsChanged(({ alias, snapshot }) => {
 			const key = machineKey(alias);
+			reqSeqRef.current[key] = (reqSeqRef.current[key] ?? 0) + 1;
 			loadedKeysRef.current.add(key);
 			setSnapshots((prev) => ({ ...prev, [key]: snapshot }));
 			setErrors((prev) => ({ ...prev, [key]: null }));
@@ -124,31 +138,43 @@ export function useMachineAccounts({
 
 	const refresh = useCallback(async (alias: Alias, input?: RefreshQuotaInput) => {
 		const key = machineKey(alias);
+		const seq = (reqSeqRef.current[key] ?? 0) + 1;
+		reqSeqRef.current[key] = seq;
+		const rseq = (refreshSeqRef.current[key] ?? 0) + 1;
+		refreshSeqRef.current[key] = rseq;
 		setRefreshing((prev) => ({ ...prev, [key]: true }));
 		setErrors((prev) => ({ ...prev, [key]: null }));
 		try {
 			const snap = await window.ateamHost.accountsRefreshQuota(alias, input);
+			if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
 			loadedKeysRef.current.add(key);
 			setSnapshots((prev) => ({ ...prev, [key]: snap }));
 		} catch (err) {
+			if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
 			setErrors((prev) => ({
 				...prev,
 				[key]: err instanceof Error ? err.message : String(err),
 			}));
 		} finally {
-			setRefreshing((prev) => ({ ...prev, [key]: false }));
+			if (mountedRef.current && refreshSeqRef.current[key] === rseq) {
+				setRefreshing((prev) => ({ ...prev, [key]: false }));
+			}
 		}
 	}, []);
 
 	const setDefault = useCallback(
 		async (alias: Alias, agentId: ManagedAccountAgentId, accountId: string) => {
 			const key = machineKey(alias);
+			const seq = (reqSeqRef.current[key] ?? 0) + 1;
+			reqSeqRef.current[key] = seq;
 			setErrors((prev) => ({ ...prev, [key]: null }));
 			try {
 				const snap = await window.ateamHost.accountsSetDefault(alias, { agentId, accountId });
+				if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
 				loadedKeysRef.current.add(key);
 				setSnapshots((prev) => ({ ...prev, [key]: snap }));
 			} catch (err) {
+				if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
 				setErrors((prev) => ({
 					...prev,
 					[key]: err instanceof Error ? err.message : String(err),

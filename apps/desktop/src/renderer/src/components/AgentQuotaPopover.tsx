@@ -41,7 +41,7 @@ export function QuotaWindowBar({
 	showGroup?: boolean;
 	now: number;
 }) {
-	const expired = w.resetsAt != null && w.resetsAt <= now;
+	const expired = !w.disabled && w.resetsAt != null && w.resetsAt <= now;
 	const muted = Boolean(w.disabled || expired);
 	const severity = quotaSeverity(w.usedPercent);
 	const fillWidth = muted ? 0 : clampQuotaPercent(w.usedPercent);
