@@ -44,6 +44,7 @@ export function useMachineAccounts({
 	const loadedKeysRef = useRef<Set<string>>(new Set());
 	const reqSeqRef = useRef<Record<string, number>>({});
 	const refreshSeqRef = useRef<Record<string, number>>({});
+	const setDefaultSeqRef = useRef<Record<string, number>>({});
 	const connEpochRef = useRef<Record<string, number>>({});
 	const mountedRef = useRef(true);
 
@@ -79,6 +80,7 @@ export function useMachineAccounts({
 			...loadedKeysRef.current,
 			...Object.keys(reqSeqRef.current),
 			...Object.keys(refreshSeqRef.current),
+			...Object.keys(setDefaultSeqRef.current),
 			...Object.keys(connEpochRef.current),
 		]);
 		for (const key of tracked) {
@@ -87,6 +89,7 @@ export function useMachineAccounts({
 				connEpochRef.current[key] = (connEpochRef.current[key] ?? 0) + 1;
 				reqSeqRef.current[key] = (reqSeqRef.current[key] ?? 0) + 1;
 				refreshSeqRef.current[key] = (refreshSeqRef.current[key] ?? 0) + 1;
+				setDefaultSeqRef.current[key] = (setDefaultSeqRef.current[key] ?? 0) + 1;
 				setRefreshing((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
 				setErrors((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
 				setSnapshots((prev) => {
@@ -200,6 +203,8 @@ export function useMachineAccounts({
 			const epoch = connEpochRef.current[key] ?? 0;
 			const seq = (reqSeqRef.current[key] ?? 0) + 1;
 			reqSeqRef.current[key] = seq;
+			const dseq = (setDefaultSeqRef.current[key] ?? 0) + 1;
+			setDefaultSeqRef.current[key] = dseq;
 			setErrors((prev) => ({ ...prev, [key]: null }));
 			try {
 				const snap = await window.ateamHost.accountsSetDefault(alias, { agentId, accountId });
@@ -217,7 +222,8 @@ export function useMachineAccounts({
 				if (
 					!mountedRef.current ||
 					(connEpochRef.current[key] ?? 0) !== epoch ||
-					!supportedKeySetRef.current.has(key)
+					!supportedKeySetRef.current.has(key) ||
+					setDefaultSeqRef.current[key] !== dseq
 				) {
 					return;
 				}
