@@ -44,6 +44,7 @@ export function useMachineAccounts({
 	const loadedKeysRef = useRef<Set<string>>(new Set());
 	const reqSeqRef = useRef<Record<string, number>>({});
 	const refreshSeqRef = useRef<Record<string, number>>({});
+	const connEpochRef = useRef<Record<string, number>>({});
 	const mountedRef = useRef(true);
 
 	useEffect(() => {
@@ -71,15 +72,23 @@ export function useMachineAccounts({
 	supportedKeySetRef.current = supportedKeySet;
 
 	// Load each newly connected supported machine once, and drop snapshots when a
-	// remote box disconnects. Per-key request tokens prevent stale fetches from a
-	// dropped connection from clobbering state after a quick reconnect.
+	// remote box disconnects. Per-key epochs + request tokens prevent stale fetches
+	// from a dropped connection from clobbering state after a quick reconnect.
 	useEffect(() => {
-		for (const key of [...loadedKeysRef.current]) {
+		const tracked = new Set<string>([
+			...loadedKeysRef.current,
+			...Object.keys(reqSeqRef.current),
+			...Object.keys(refreshSeqRef.current),
+			...Object.keys(connEpochRef.current),
+		]);
+		for (const key of tracked) {
 			if (!supportedKeySet.has(key)) {
 				loadedKeysRef.current.delete(key);
+				connEpochRef.current[key] = (connEpochRef.current[key] ?? 0) + 1;
 				reqSeqRef.current[key] = (reqSeqRef.current[key] ?? 0) + 1;
 				refreshSeqRef.current[key] = (refreshSeqRef.current[key] ?? 0) + 1;
 				setRefreshing((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+				setErrors((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
 				setSnapshots((prev) => {
 					if (!(key in prev)) return prev;
 					const next = { ...prev };
@@ -93,12 +102,14 @@ export function useMachineAccounts({
 			const key = machineKey(alias);
 			if (loadedKeysRef.current.has(key)) continue;
 			loadedKeysRef.current.add(key);
+			const epoch = connEpochRef.current[key] ?? 0;
 			const seq = (reqSeqRef.current[key] ?? 0) + 1;
 			reqSeqRef.current[key] = seq;
 			void window.ateamHost.accountsList(alias).then(
 				(snap) => {
 					if (
 						!mountedRef.current ||
+						(connEpochRef.current[key] ?? 0) !== epoch ||
 						reqSeqRef.current[key] !== seq ||
 						!supportedKeySetRef.current.has(key)
 					) {
@@ -112,7 +123,8 @@ export function useMachineAccounts({
 					setErrors((prev) => ({ ...prev, [key]: null }));
 				},
 				(err) => {
-					if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
+					if (!mountedRef.current || (connEpochRef.current[key] ?? 0) !== epoch) return;
+					if (reqSeqRef.current[key] !== seq) return;
 					loadedKeysRef.current.delete(key);
 					if (!supportedKeySetRef.current.has(key)) return;
 					setErrors((prev) => ({
@@ -129,6 +141,7 @@ export function useMachineAccounts({
 	useEffect(() => {
 		return window.ateamHost.onAccountsChanged(({ alias, snapshot }) => {
 			const key = machineKey(alias);
+			if (!supportedKeySetRef.current.has(key)) return;
 			reqSeqRef.current[key] = (reqSeqRef.current[key] ?? 0) + 1;
 			loadedKeysRef.current.add(key);
 			setSnapshots((prev) => ({ ...prev, [key]: snapshot }));
@@ -138,6 +151,7 @@ export function useMachineAccounts({
 
 	const refresh = useCallback(async (alias: Alias, input?: RefreshQuotaInput) => {
 		const key = machineKey(alias);
+		const epoch = connEpochRef.current[key] ?? 0;
 		const seq = (reqSeqRef.current[key] ?? 0) + 1;
 		reqSeqRef.current[key] = seq;
 		const rseq = (refreshSeqRef.current[key] ?? 0) + 1;
@@ -146,17 +160,35 @@ export function useMachineAccounts({
 		setErrors((prev) => ({ ...prev, [key]: null }));
 		try {
 			const snap = await window.ateamHost.accountsRefreshQuota(alias, input);
-			if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
+			if (
+				!mountedRef.current ||
+				(connEpochRef.current[key] ?? 0) !== epoch ||
+				!supportedKeySetRef.current.has(key) ||
+				reqSeqRef.current[key] !== seq
+			) {
+				return;
+			}
 			loadedKeysRef.current.add(key);
 			setSnapshots((prev) => ({ ...prev, [key]: snap }));
 		} catch (err) {
-			if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
+			if (
+				!mountedRef.current ||
+				(connEpochRef.current[key] ?? 0) !== epoch ||
+				!supportedKeySetRef.current.has(key) ||
+				refreshSeqRef.current[key] !== rseq
+			) {
+				return;
+			}
 			setErrors((prev) => ({
 				...prev,
 				[key]: err instanceof Error ? err.message : String(err),
 			}));
 		} finally {
-			if (mountedRef.current && refreshSeqRef.current[key] === rseq) {
+			if (
+				mountedRef.current &&
+				(connEpochRef.current[key] ?? 0) === epoch &&
+				refreshSeqRef.current[key] === rseq
+			) {
 				setRefreshing((prev) => ({ ...prev, [key]: false }));
 			}
 		}
@@ -165,16 +197,30 @@ export function useMachineAccounts({
 	const setDefault = useCallback(
 		async (alias: Alias, agentId: ManagedAccountAgentId, accountId: string) => {
 			const key = machineKey(alias);
+			const epoch = connEpochRef.current[key] ?? 0;
 			const seq = (reqSeqRef.current[key] ?? 0) + 1;
 			reqSeqRef.current[key] = seq;
 			setErrors((prev) => ({ ...prev, [key]: null }));
 			try {
 				const snap = await window.ateamHost.accountsSetDefault(alias, { agentId, accountId });
-				if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
+				if (
+					!mountedRef.current ||
+					(connEpochRef.current[key] ?? 0) !== epoch ||
+					!supportedKeySetRef.current.has(key) ||
+					reqSeqRef.current[key] !== seq
+				) {
+					return;
+				}
 				loadedKeysRef.current.add(key);
 				setSnapshots((prev) => ({ ...prev, [key]: snap }));
 			} catch (err) {
-				if (!mountedRef.current || reqSeqRef.current[key] !== seq) return;
+				if (
+					!mountedRef.current ||
+					(connEpochRef.current[key] ?? 0) !== epoch ||
+					!supportedKeySetRef.current.has(key)
+				) {
+					return;
+				}
 				setErrors((prev) => ({
 					...prev,
 					[key]: err instanceof Error ? err.message : String(err),

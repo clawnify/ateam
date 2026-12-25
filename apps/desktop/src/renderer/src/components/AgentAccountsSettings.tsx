@@ -79,11 +79,13 @@ export function AgentAccountsSettings() {
 	const [prefs] = useQuotaPrefs();
 	const now = useQuotaClock(30_000, true);
 	const seqRef = useRef(0);
+	const refreshSeqRef = useRef(0);
 	const machineRef = useRef<Alias>(machine);
 	machineRef.current = machine;
 
 	// Clear machine-scoped dialogs, forms, stale snapshots, and transient errors on machine change.
 	useEffect(() => {
+		++refreshSeqRef.current;
 		setSnapshot(null);
 		setAddForm(null);
 		setRenaming(null);
@@ -126,8 +128,10 @@ export function AgentAccountsSettings() {
 
 	const load = useCallback(async () => {
 		if (!supported) {
+			++refreshSeqRef.current;
 			setSnapshot(null);
 			setLoading(false);
+			setRefreshing(false);
 			setError(null);
 			return;
 		}
@@ -178,13 +182,11 @@ export function AgentAccountsSettings() {
 					if (sameMachine && machineRef.current === target && seq === seqRef.current) {
 						setSnapshot(snap);
 						setLoading(false);
-						setRefreshing(false);
 					}
 				},
 				() => {
 					if (sameMachine && machineRef.current === target && seq === seqRef.current) {
 						setLoading(false);
-						setRefreshing(false);
 					}
 				},
 			);
@@ -205,6 +207,7 @@ export function AgentAccountsSettings() {
 		const target = sheet.alias;
 		const sameMachine = machineRef.current === target;
 		const seq = sameMachine ? ++seqRef.current : -1;
+		const rseq = sameMachine ? ++refreshSeqRef.current : -1;
 		if (sameMachine) setRefreshing(true);
 		try {
 			const snap = await window.ateamHost.accountsRefreshQuota(target);
@@ -216,9 +219,9 @@ export function AgentAccountsSettings() {
 				setError(errorText(e));
 			}
 		} finally {
-			if (sameMachine && machineRef.current === target && seq === seqRef.current) {
-				setRefreshing(false);
-				setLoading(false);
+			if (sameMachine && machineRef.current === target) {
+				if (rseq === refreshSeqRef.current) setRefreshing(false);
+				if (seq === seqRef.current) setLoading(false);
 			}
 		}
 	};
@@ -227,6 +230,7 @@ export function AgentAccountsSettings() {
 		if (!supported || refreshing) return;
 		const target = machine;
 		const seq = ++seqRef.current;
+		const rseq = ++refreshSeqRef.current;
 		setRefreshing(true);
 		setError(null);
 		try {
@@ -235,9 +239,9 @@ export function AgentAccountsSettings() {
 		} catch (e) {
 			if (machineRef.current === target && seq === seqRef.current) setError(errorText(e));
 		} finally {
-			if (machineRef.current === target && seq === seqRef.current) {
-				setRefreshing(false);
-				setLoading(false);
+			if (machineRef.current === target) {
+				if (rseq === refreshSeqRef.current) setRefreshing(false);
+				if (seq === seqRef.current) setLoading(false);
 			}
 		}
 	};
@@ -313,10 +317,7 @@ export function AgentAccountsSettings() {
 		} finally {
 			if (machineRef.current === target) {
 				setBusyId(null);
-				if (seq === seqRef.current) {
-					setLoading(false);
-					setRefreshing(false);
-				}
+				if (seq === seqRef.current) setLoading(false);
 			}
 		}
 	};
