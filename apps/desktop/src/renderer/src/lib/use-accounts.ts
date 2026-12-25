@@ -1,0 +1,172 @@
+import {
+	type AccountsSnapshotDTO,
+	type Alias,
+	boxSupports,
+	type ManagedAccountAgentId,
+	type RefreshQuotaInput,
+} from "@ateam/protocol";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+export const LOCAL_MACHINE_KEY = "local";
+
+export function machineKey(alias: Alias): string {
+	return alias ?? LOCAL_MACHINE_KEY;
+}
+
+export interface MachineAccountsState {
+	/** Keyed by machineKey(alias): "local" for this Mac, or the box's alias. */
+	snapshots: Record<string, AccountsSnapshotDTO>;
+	/** Keyed by machineKey(alias): whether a quota refresh is in flight. */
+	refreshing: Record<string, boolean>;
+	/** Keyed by machineKey(alias): last load/refresh error, if any. */
+	errors: Record<string, string | null>;
+	/** Connected machines that support accounts/quotas (this Mac first, then v51+ boxes). */
+	supportedAliases: Alias[];
+	snapshotFor: (alias: Alias) => AccountsSnapshotDTO | undefined;
+	refresh: (alias: Alias, input?: RefreshQuotaInput) => Promise<void>;
+	setDefault: (alias: Alias, agentId: ManagedAccountAgentId, accountId: string) => Promise<void>;
+}
+
+/**
+ * Tracks multi-account profiles and live quota snapshots across this Mac and
+ * every currently connected v51+ box. Never wakes sleeping or offline boxes.
+ */
+export function useMachineAccounts({
+	heldAliases,
+	envProtocol,
+}: {
+	heldAliases: Set<string> | null;
+	envProtocol: Record<string, number>;
+}): MachineAccountsState {
+	const [snapshots, setSnapshots] = useState<Record<string, AccountsSnapshotDTO>>({});
+	const [refreshing, setRefreshing] = useState<Record<string, boolean>>({});
+	const [errors, setErrors] = useState<Record<string, string | null>>({});
+	const loadedKeysRef = useRef<Set<string>>(new Set());
+
+	const supportedAliases = useMemo<Alias[]>(() => {
+		const out: Alias[] = [null];
+		if (!heldAliases) return out;
+		const remote = [...heldAliases]
+			.filter((alias) => boxSupports("agentAccounts", envProtocol[alias] ?? 0))
+			.sort((a, b) => a.localeCompare(b));
+		for (const alias of remote) out.push(alias);
+		return out;
+	}, [heldAliases, envProtocol]);
+
+	const supportedKeySet = useMemo(
+		() => new Set(supportedAliases.map(machineKey)),
+		[supportedAliases],
+	);
+
+	// Load each newly connected supported machine once, and drop snapshots when a
+	// remote box disconnects.
+	useEffect(() => {
+		let live = true;
+		for (const key of [...loadedKeysRef.current]) {
+			if (!supportedKeySet.has(key)) {
+				loadedKeysRef.current.delete(key);
+				setSnapshots((prev) => {
+					if (!(key in prev)) return prev;
+					const next = { ...prev };
+					delete next[key];
+					return next;
+				});
+			}
+		}
+
+		for (const alias of supportedAliases) {
+			const key = machineKey(alias);
+			if (loadedKeysRef.current.has(key)) continue;
+			loadedKeysRef.current.add(key);
+			void window.ateamHost.accountsList(alias).then(
+				(snap) => {
+					if (!live || !snap) return;
+					setSnapshots((prev) => ({ ...prev, [key]: snap }));
+					setErrors((prev) => ({ ...prev, [key]: null }));
+				},
+				(err) => {
+					if (!live) return;
+					loadedKeysRef.current.delete(key);
+					setErrors((prev) => ({
+						...prev,
+						[key]: err instanceof Error ? err.message : String(err),
+					}));
+				},
+			);
+		}
+		return () => {
+			live = false;
+		};
+	}, [supportedAliases, supportedKeySet]);
+
+	// Subscribe to push updates from local and connected boxes (Claude statusLine
+	// hook deliveries, periodic Codex/Antigravity polls, account edits).
+	useEffect(() => {
+		return window.ateamHost.onAccountsChanged(({ alias, snapshot }) => {
+			const key = machineKey(alias);
+			loadedKeysRef.current.add(key);
+			setSnapshots((prev) => ({ ...prev, [key]: snapshot }));
+			setErrors((prev) => ({ ...prev, [key]: null }));
+		});
+	}, []);
+
+	const refresh = useCallback(async (alias: Alias, input?: RefreshQuotaInput) => {
+		const key = machineKey(alias);
+		setRefreshing((prev) => ({ ...prev, [key]: true }));
+		setErrors((prev) => ({ ...prev, [key]: null }));
+		try {
+			const snap = await window.ateamHost.accountsRefreshQuota(alias, input);
+			loadedKeysRef.current.add(key);
+			setSnapshots((prev) => ({ ...prev, [key]: snap }));
+		} catch (err) {
+			setErrors((prev) => ({
+				...prev,
+				[key]: err instanceof Error ? err.message : String(err),
+			}));
+		} finally {
+			setRefreshing((prev) => ({ ...prev, [key]: false }));
+		}
+	}, []);
+
+	const setDefault = useCallback(
+		async (alias: Alias, agentId: ManagedAccountAgentId, accountId: string) => {
+			const key = machineKey(alias);
+			setErrors((prev) => ({ ...prev, [key]: null }));
+			try {
+				const snap = await window.ateamHost.accountsSetDefault(alias, { agentId, accountId });
+				loadedKeysRef.current.add(key);
+				setSnapshots((prev) => ({ ...prev, [key]: snap }));
+			} catch (err) {
+				setErrors((prev) => ({
+					...prev,
+					[key]: err instanceof Error ? err.message : String(err),
+				}));
+			}
+		},
+		[],
+	);
+
+	const snapshotFor = useCallback((alias: Alias) => snapshots[machineKey(alias)], [snapshots]);
+
+	return {
+		snapshots,
+		refreshing,
+		errors,
+		supportedAliases,
+		snapshotFor,
+		refresh,
+		setDefault,
+	};
+}
+
+/** Light clock tick so reset countdowns and "Updated Xm ago" labels stay fresh. */
+export function useQuotaClock(intervalMs = 30_000, active = true): number {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (!active) return;
+		setNow(Date.now());
+		const id = window.setInterval(() => setNow(Date.now()), intervalMs);
+		return () => window.clearInterval(id);
+	}, [intervalMs, active]);
+	return now;
+}

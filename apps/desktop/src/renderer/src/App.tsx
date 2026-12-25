@@ -1,10 +1,14 @@
 import type { MacPermissionNotice } from "../../shared/host";
 import type { PinEdit } from "../../shared/task-pins";
+import type { QuotaMachineOption } from "./components/AgentQuotaPopover";
 import {
 	BrowserTabs,
 	MacBrowserRequests,
 	useMacBrowserSessions,
 } from "./components/MacBrowserRequests";
+import { SideQuotaRings } from "./components/SideQuotaRings";
+import { TerminalQuotaBar } from "./components/TerminalQuotaBar";
+import { type MachineAccountsState, useMachineAccounts } from "./lib/use-accounts";
 import type {
 	AgentDTO,
 	ConnectionDTO,
@@ -357,6 +361,7 @@ interface ComposeInput {
 	nameAuto: boolean;
 	prompt: string;
 	agentId: string;
+	accountId?: string;
 	model?: string;
 	effort?: Effort;
 	yolo: boolean;
@@ -401,6 +406,7 @@ export function App() {
 	// the board but isn't in here is served from its last-seen board
 	// (main/offline.ts): its cards show, its engine can't be reached.
 	const [heldAliases, setHeldAliases] = useState<Set<string> | null>(null);
+	const accountsState = useMachineAccounts({ heldAliases, envProtocol });
 	// The active repo's `origin` remote URL (null = local-only). A task can go remote
 	// only if there's a remote to clone the project from onto the box.
 	const [activeRepoRemote, setActiveRepoRemote] = useState<string | null>(null);
@@ -2008,6 +2014,7 @@ export function App() {
 		goToView("settings");
 	};
 	const openLeadSettings = () => openSettingsAt("boxes");
+	const openAgentAccountsSettings = () => openSettingsAt("agents", "agents.accounts");
 	const openCallKey = () => openSettingsAt("ai", "credentials.openAi");
 	const goToView = (v: View) => {
 		changeView({ view: v, ...(panelMode === "full" && { taskId: null }) });
@@ -2365,6 +2372,7 @@ export function App() {
 			const { terminalId, effort, model } = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				...(input.accountId ? { accountId: input.accountId } : {}),
 				model: input.model,
 				effort: input.effort,
 				yolo: input.yolo,
@@ -2416,6 +2424,24 @@ export function App() {
 		if (activeProjectId && !allProjects && cleanupBlockedBy === null) setCleanupOpen(true);
 	};
 
+	const quotaMachines = useMemo<QuotaMachineOption[]>(
+		() =>
+			accountsState.supportedAliases.map((a) => ({
+				alias: a,
+				label: a === null ? "This Mac" : boxNameOf(a),
+			})),
+		[accountsState.supportedAliases, boxNameOf],
+	);
+
+	const activeQuotaAlias = useMemo<Alias>(() => {
+		const candidate = selectedTask
+			? originOf(selectedTask.projectId)
+			: activeProjectId
+				? originOf(activeProjectId)
+				: null;
+		return candidate && accountsState.supportedAliases.includes(candidate) ? candidate : null;
+	}, [selectedTask, activeProjectId, originOf, accountsState.supportedAliases]);
+
 	const page = (
 		<div
 			className={`app ${rail ? "rail" : ""} ${leadShown ? "lead-open" : ""}`}
@@ -2426,6 +2452,15 @@ export function App() {
 					{/* In rail mode the traffic lights own this strip; the toggle moves
 					    below them as the first tile. */}
 					<div className="side-top">
+						{!rail && (
+							<SideQuotaRings
+								alias={activeQuotaAlias}
+								machines={quotaMachines}
+								accountsState={accountsState}
+								envAgents={envAgents}
+								onOpenAgentSettings={openAgentAccountsSettings}
+							/>
+						)}
 						{!rail && (
 							<IconButton
 								icon={Settings}
@@ -3065,6 +3100,9 @@ export function App() {
 								const a = originOf(selectedTask.projectId);
 								return a ? envProtocol[a] : undefined;
 							})()}
+							accountsState={accountsState}
+							quotaMachines={quotaMachines}
+							onOpenAgentSettings={openAgentAccountsSettings}
 							onInstallAgent={installAgentOn}
 							onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 							waitActions={waitActions(selectedTask)}
@@ -3199,6 +3237,9 @@ export function App() {
 										const a = originOf(selectedTask.projectId);
 										return a ? envProtocol[a] : undefined;
 									})()}
+									accountsState={accountsState}
+									quotaMachines={quotaMachines}
+									onOpenAgentSettings={openAgentAccountsSettings}
 									onInstallAgent={installAgentOn}
 									onOpenProposal={(id) => setProposalOpen({ taskId: selectedTask.id, id })}
 									waitActions={waitActions(selectedTask)}
@@ -3357,6 +3398,7 @@ export function App() {
 					}
 					initialFiles={composerSeed?.files ?? composerFiles}
 					defaultAgentId={composerSeed?.agentId}
+					initialAccountId={composerSeed?.accountId}
 					initialYolo={composerSeed?.yolo}
 					initialModel={composerSeed?.model}
 					initialEffort={composerSeed?.effort}
@@ -3365,6 +3407,7 @@ export function App() {
 					project={projectPill}
 					environments={composerEnvs}
 					envAgents={envAgents}
+					accountsByMachine={accountsState.snapshots}
 					onAdd={addTailscaleBox}
 					onInstall={installBox}
 					onForget={forgetBox}
@@ -3501,6 +3544,7 @@ export function App() {
 							header={note}
 							environments={composerEnvs}
 							envAgents={envAgents}
+							accountsByMachine={accountsState.snapshots}
 							onAdd={addTailscaleBox}
 							onInstall={installBox}
 							onForget={forgetBox}
@@ -3572,6 +3616,7 @@ export function App() {
 							header={note}
 							environments={composerEnvs}
 							envAgents={envAgents}
+							accountsByMachine={accountsState.snapshots}
 							onAdd={addTailscaleBox}
 							onInstall={installBox}
 							onForget={forgetBox}
@@ -4390,6 +4435,9 @@ export function TaskPanel({
 	envAgents,
 	alias,
 	engineProtocol,
+	accountsState,
+	quotaMachines,
+	onOpenAgentSettings,
 	onInstallAgent,
 	onOpenProposal,
 	waitActions,
@@ -4415,6 +4463,10 @@ export function TaskPanel({
 	alias: Alias;
 	/** Protocol version of the box this task runs on; undefined for this Mac. */
 	engineProtocol?: number;
+	/** Live accounts and quotas across connected machines, for the toolbar and composer. */
+	accountsState?: MachineAccountsState;
+	quotaMachines?: QuotaMachineOption[];
+	onOpenAgentSettings?: () => void;
 	/** Install a coding agent's CLI on this task's environment (the picker's flow). */
 	onInstallAgent: (alias: Alias, agentId: string) => Promise<{ loginCommand?: string }>;
 	/** Open a task or loop this task's agent proposed, in its filled-in dialog. */
@@ -4861,6 +4913,7 @@ export function TaskPanel({
 	const composeSession = (input: {
 		prompt: string;
 		agentId: string;
+		accountId?: string;
 		model?: string;
 		effort?: Effort;
 		yolo: boolean;
@@ -4876,6 +4929,7 @@ export function TaskPanel({
 			} = await window.ateam.pty.spawnAgent({
 				taskId: task.id,
 				agentId: input.agentId,
+				...(input.accountId ? { accountId: input.accountId } : {}),
 				model: input.model,
 				effort: input.effort,
 				yolo: input.yolo,
@@ -4969,10 +5023,10 @@ export function TaskPanel({
 	};
 
 	const tabs = sessionTabs(sessions ?? [], agents, restorable);
+	const activeSession =
+		tabs.find(({ session }) => session.terminalId === terminalId)?.session ?? null;
 	// The shown terminal runs an agent (not a shell): it gets the grammar check and skills.
-	const agentTerminal = tabs.some(
-		({ session }) => session.terminalId === terminalId && session.agentId !== "shell",
-	);
+	const agentTerminal = Boolean(activeSession && activeSession.agentId !== "shell");
 
 	// A box task's browser beside its terminal: tabs to pick between the box's own
 	// Chrome and the task's preferred one (Chrome on the Mac, or one a box shares),
@@ -5517,6 +5571,19 @@ export function TaskPanel({
 							grammar={agentTerminal}
 							skills={agentTerminal}
 							onAddSkill={alias === null ? addSkill : undefined}
+							quotaSlot={
+								agentTerminal && activeSession && accountsState && quotaMachines ? (
+									<TerminalQuotaBar
+										alias={alias}
+										agentId={activeSession.agentId}
+										accountId={activeSession.accountId}
+										machines={quotaMachines}
+										accountsState={accountsState}
+										envAgents={envAgents}
+										onOpenAgentSettings={onOpenAgentSettings}
+									/>
+								) : undefined
+							}
 							showDone={task.column === "review"}
 							onDone={() =>
 								run(async () => {
@@ -5548,6 +5615,7 @@ export function TaskPanel({
 						defaultAgentId={handoff?.agentId ?? fallbackAgentId}
 						initialPrompt={handoff?.prompt}
 						envAgents={envAgents}
+						accountsByMachine={accountsState?.snapshots}
 						onInstallAgent={onInstallAgent}
 						onClose={() => {
 							setSessionComposerOpen(false);
@@ -5679,6 +5747,19 @@ export function TaskPanel({
 							grammar={companionSession.session.agentId !== "shell"}
 							skills={companionSession.session.agentId !== "shell"}
 							onAddSkill={alias === null ? addSkill : undefined}
+							quotaSlot={
+								companionSession.session.agentId !== "shell" && accountsState && quotaMachines ? (
+									<TerminalQuotaBar
+										alias={alias}
+										agentId={companionSession.session.agentId}
+										accountId={companionSession.session.accountId}
+										machines={quotaMachines}
+										accountsState={accountsState}
+										envAgents={envAgents}
+										onOpenAgentSettings={onOpenAgentSettings}
+									/>
+								) : undefined
+							}
 						/>
 					</div>
 				)}

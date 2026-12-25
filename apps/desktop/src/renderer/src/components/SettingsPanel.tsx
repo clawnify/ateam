@@ -16,6 +16,7 @@ import { AlertTriangle, Search } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { THEMES } from "../../../shared/theme";
 import { useTheme } from "../lib/theme";
+import { AgentAccountsSettings } from "./AgentAccountsSettings";
 import { BoxesSettings } from "./BoxesSettings";
 import { ChatSettings } from "./ChatSettings";
 
@@ -248,6 +249,14 @@ const ROWS: Row[] = [
 				onChange={(v) => patch({ engine: { loopsPaused: v } })}
 			/>
 		),
+	},
+	{
+		id: "agents.accounts",
+		section: "agents",
+		title: "Accounts and live quotas",
+		description:
+			"Multi-account profiles, sign-in, and live quota windows for Claude Code, Codex, and Antigravity per machine.",
+		control: () => null,
 	},
 	{
 		id: "engine.defaultMergeStrategy",
@@ -777,22 +786,27 @@ export function SettingsPanel({
 								</section>
 							);
 						}
+						const regularRows = rows.filter((r) => r.id !== "agents.accounts");
+						const showAccounts = rows.some((r) => r.id === "agents.accounts");
 						return (
 							<section key={section.id} className="settings-section">
 								<h3>{section.label}</h3>
-								<div className="settings-group">
-									{rows.map((row) => (
-										<div key={row.id} className="settings-row" data-setting={row.id}>
-											<div className="settings-row-text">
-												<div className="settings-row-title">{row.title}</div>
-												<div className="settings-row-desc">{row.description}</div>
+								{regularRows.length > 0 && (
+									<div className="settings-group">
+										{regularRows.map((row) => (
+											<div key={row.id} className="settings-row" data-setting={row.id}>
+												<div className="settings-row-text">
+													<div className="settings-row-title">{row.title}</div>
+													<div className="settings-row-desc">{row.description}</div>
+												</div>
+												<div className="settings-row-control">
+													{row.control(result.settings, { agents, patch, credentials, saveKey })}
+												</div>
 											</div>
-											<div className="settings-row-control">
-												{row.control(result.settings, { agents, patch, credentials, saveKey })}
-											</div>
-										</div>
-									))}
-								</div>
+										))}
+									</div>
+								)}
+								{showAccounts && <AgentAccountsSettings />}
 							</section>
 						);
 					})
