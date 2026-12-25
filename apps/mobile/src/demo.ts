@@ -9,6 +9,7 @@
 // Connection. Every screen — board, composer, terminal, image attach — then renders
 // against canned responses exactly as it would against a live daemon.
 import {
+	type AccountsSnapshotDTO,
 	type AgentDTO,
 	buildAteamApi,
 	CH,
@@ -39,6 +40,89 @@ const AGENTS: AgentDTO[] = [
 const INFO: SystemInfo = {
 	protocolVersion: PROTOCOL_VERSION,
 	agents: AGENTS.map((agent) => agent.id),
+};
+
+const DEMO_ACCOUNTS: AccountsSnapshotDTO = {
+	accounts: [
+		{
+			id: "default",
+			agentId: "claude",
+			label: "Default",
+			isSystemDefault: true,
+			isDefault: true,
+			loggedIn: true,
+			authChecked: true,
+			plan: "max",
+		},
+		{
+			id: "default",
+			agentId: "codex",
+			label: "Default",
+			isSystemDefault: true,
+			isDefault: true,
+			loggedIn: true,
+			authChecked: true,
+			plan: "pro",
+		},
+	],
+	quotas: [
+		{
+			accountKey: "claude:default",
+			agentId: "claude",
+			accountId: "default",
+			source: "statusline",
+			updatedAt: Date.now() - 120_000,
+			windows: [
+				{
+					id: "5h",
+					label: "5-hour",
+					window: "5h",
+					usedPercent: 34,
+					resetsAt: Date.now() + 2.5 * 3_600_000,
+				},
+				{
+					id: "weekly",
+					label: "Weekly",
+					window: "weekly",
+					usedPercent: 48,
+					resetsAt: Date.now() + 3.2 * 86_400_000,
+				},
+			],
+		},
+		{
+			accountKey: "codex:default",
+			agentId: "codex",
+			accountId: "default",
+			source: "app_server",
+			updatedAt: Date.now() - 180_000,
+			windows: [
+				{
+					id: "primary",
+					label: "5-hour",
+					window: "5h",
+					usedPercent: 18,
+					resetsAt: Date.now() + 3.8 * 3_600_000,
+				},
+			],
+		},
+		{
+			accountKey: "antigravity:default",
+			agentId: "antigravity",
+			accountId: "default",
+			source: "cli",
+			updatedAt: Date.now() - 180_000,
+			windows: [
+				{
+					id: "gemini-weekly",
+					label: "Gemini Weekly",
+					window: "weekly",
+					usedPercent: 26,
+					resetsAt: Date.now() + 4.1 * 86_400_000,
+					group: "Gemini Models",
+				},
+			],
+		},
+	],
 };
 
 const PROJECT: ProjectDTO = {
@@ -242,6 +326,9 @@ function handle(method: string, args: unknown[]): unknown {
 			return INFO;
 		case CH.agentsList:
 			return AGENTS;
+		case CH.accountsList:
+		case CH.accountsRefreshQuota:
+			return DEMO_ACCOUNTS;
 		case CH.projectsList:
 			return [PROJECT];
 		case CH.tasksList:

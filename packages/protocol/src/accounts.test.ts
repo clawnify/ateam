@@ -1,10 +1,22 @@
 import { describe, expect, it } from "bun:test";
 import {
 	type AccountQuotaDTO,
+	type AccountsSnapshotDTO,
 	accountKey,
+	accountsForAgent,
 	activeQuotaWindows,
+	agentDisplayName,
+	clampQuotaPercent,
+	defaultAccountForAgent,
 	defaultWindowDurationMs,
+	formatQuotaPercent,
+	formatResetCountdown,
+	formatUpdatedAge,
 	headlineQuotaWindow,
+	primaryQuotaWindows,
+	quotaForAccount,
+	quotaSeverity,
+	shortQuotaWindowLabel,
 	tightestQuotaWindow,
 	windowElapsedFraction,
 } from "./accounts";
@@ -111,5 +123,96 @@ describe("accounts protocol helpers", () => {
 		expect(tightestQuotaWindow(agyQuota, now)?.id).toBe("3p-weekly");
 		expect(headlineQuotaWindow(agyQuota, now)?.id).toBe("gemini-weekly");
 		expect(headlineQuotaWindow(agyQuota, now)?.usedPercent).toBe(29);
+		expect(primaryQuotaWindows(agyQuota, now).map((w) => w.id)).toEqual([
+			"gemini-5h",
+			"gemini-weekly",
+		]);
+	});
+
+	it("formats severity, percentages, countdowns, and snapshot lookups", () => {
+		expect(quotaSeverity(0)).toBe("ok");
+		expect(quotaSeverity(59.9)).toBe("ok");
+		expect(quotaSeverity(60)).toBe("warn");
+		expect(quotaSeverity(84.9)).toBe("warn");
+		expect(quotaSeverity(85)).toBe("danger");
+
+		expect(clampQuotaPercent(-5)).toBe(0);
+		expect(clampQuotaPercent(140)).toBe(100);
+		expect(clampQuotaPercent(Number.NaN)).toBe(0);
+
+		expect(formatQuotaPercent(34.4, "used")).toBe("34%");
+		expect(formatQuotaPercent(34.4, "remaining")).toBe("66%");
+		expect(formatQuotaPercent(115, "remaining")).toBe("0%");
+
+		const now = 1_700_000_000_000;
+		expect(formatResetCountdown(null, now)).toBeNull();
+		expect(formatResetCountdown(now - 5000, now)).toBe("now");
+		expect(formatResetCountdown(now + 20_000, now)).toBe("<1m");
+		expect(formatResetCountdown(now + 14 * 60_000, now)).toBe("14m");
+		expect(formatResetCountdown(now + (2 * 60 + 14) * 60_000, now)).toBe("2h 14m");
+		expect(formatResetCountdown(now + 3 * 60 * 60_000, now)).toBe("3h");
+		expect(formatResetCountdown(now + (3 * 24 + 4) * 60 * 60_000, now)).toBe("3d 4h");
+
+		expect(formatUpdatedAge(now - 10_000, now)).toBe("just now");
+		expect(formatUpdatedAge(now - 4 * 60_000, now)).toBe("4m ago");
+		expect(formatUpdatedAge(now - 2 * 3_600_000, now)).toBe("2h ago");
+		expect(formatUpdatedAge(now - 3 * 86_400_000, now)).toBe("3d ago");
+
+		expect(
+			shortQuotaWindowLabel({
+				id: "a",
+				label: "5-hour",
+				window: "5h",
+				usedPercent: 10,
+				resetsAt: null,
+			}),
+		).toBe("5h");
+		expect(
+			shortQuotaWindowLabel({
+				id: "b",
+				label: "Weekly",
+				window: "weekly",
+				usedPercent: 10,
+				resetsAt: null,
+			}),
+		).toBe("7d");
+		expect(agentDisplayName("claude")).toBe("Claude Code");
+		expect(agentDisplayName("antigravity")).toBe("Antigravity");
+
+		const snapshot: AccountsSnapshotDTO = {
+			accounts: [
+				{
+					id: "default",
+					agentId: "claude",
+					label: "Personal",
+					isSystemDefault: true,
+					isDefault: false,
+					loggedIn: true,
+				},
+				{
+					id: "claude:work",
+					agentId: "claude",
+					label: "Work",
+					isSystemDefault: false,
+					isDefault: true,
+					loggedIn: true,
+				},
+			],
+			quotas: [
+				{
+					accountKey: "claude:claude:work",
+					agentId: "claude",
+					accountId: "claude:work",
+					source: "statusline",
+					windows: [],
+					updatedAt: now,
+				},
+			],
+		};
+		expect(accountsForAgent(snapshot, "claude")).toHaveLength(2);
+		expect(defaultAccountForAgent(snapshot, "claude")?.id).toBe("claude:work");
+		expect(quotaForAccount(snapshot, "claude", "claude:work")?.accountKey).toBe(
+			"claude:claude:work",
+		);
 	});
 });
