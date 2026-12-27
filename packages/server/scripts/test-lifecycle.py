@@ -70,10 +70,12 @@ def hello(env):
         s.connect(env["ATEAM_RPC_SOCK"])
         pid, _, _ = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         s.sendall(b'{"t":"req","id":1,"method":"system:hello","args":[]}\n')
-        data = b""
-        while b"\n" not in data:
-            data += s.recv(65536)
-        result = json.loads(data.split(b"\n")[0])
+        # The reply by its id: an engine still starting can send an event first.
+        with s.makefile("r") as lines:
+            replies = (r for r in map(json.loads, lines) if r["t"] == "res" and r["id"] == 1)
+            result = next(replies, None)
+        if result is None:
+            raise OSError("closed before replying")
         assert result["ok"] and result["result"]["protocolVersion"]
         return pid
 

@@ -114,10 +114,12 @@ daemon_pid() { pgrep -f "$DAEMON_PAT" 2>/dev/null | head -1 || true; }
 
 # One `system:hello` through the same relay a real client uses, so what this
 # reports is what a client would see. `attach` is a persistent relay: it never
-# self-exits after replying, so cap it and keep the first line.
+# self-exits after replying, so cap it. Keep the reply by its id, not the first
+# line: an engine that is still starting can send an event before it (v51's
+# accountsUpdated, on a box with no agents yet).
 handshake() {
 	printf '{"t":"req","id":1,"method":"system:hello","args":[]}\n' |
-		timeout 25 bash -lc 'ateam attach --stdio' 2>/dev/null | head -1 || true
+		timeout 25 bash -lc 'ateam attach --stdio' 2>/dev/null | grep -m1 '^{"t":"res","id":1,' || true
 }
 
 if [ "$(id -u)" = 0 ]; then die "run this as the user that will own the agents, not as root"; fi
