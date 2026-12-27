@@ -6,6 +6,7 @@ import {
 } from "@ateam/agents";
 import { type AgentSession, type AteamDb, type Project, repo, type Task } from "@ateam/db";
 import { type ProjectDTO, runsAgent, type SessionDTO, type TaskDTO } from "@ateam/protocol";
+import type { AccountManager } from "./accounts";
 import { type BoardConnections, boardToolsSentence } from "./board-connections";
 import type { FollowUps } from "./follow-ups";
 import type { HookServer } from "./hooks/hook-server";
@@ -77,6 +78,8 @@ export interface Services {
 	/** Which launched agents reached the board tools (board-connections.ts).
 	 *  The engine always sets it; optional so a test's services can leave it out. */
 	boardConnections?: BoardConnections;
+	/** Machine-local coding-agent accounts and native quota snapshots (accounts.ts). */
+	accounts?: AccountManager;
 }
 
 export function toProjectDTO(p: Project): ProjectDTO {
@@ -180,6 +183,16 @@ export function toTaskDTO(
 	};
 }
 
+function browserRouteDTO(
+	route: AgentSession["browserRoute"],
+): Pick<SessionDTO, "browserRoute" | "browserFallback"> {
+	if (route === "fallback" || route === "fallback-new")
+		return { browserRoute: "own", browserFallback: true };
+	if (route === "own-new") return { browserRoute: "own" };
+	if (route === "preferred-new") return { browserRoute: "preferred" };
+	return { browserRoute: route ?? undefined };
+}
+
 export function toSessionDTO(s: AgentSession): SessionDTO {
 	return {
 		id: s.id,
@@ -187,8 +200,9 @@ export function toSessionDTO(s: AgentSession): SessionDTO {
 		agentId: s.agentId,
 		terminalId: s.terminalId,
 		...(s.label ? { label: s.label } : {}),
+		...(s.accountId ? { accountId: s.accountId } : {}),
 		agentSessionId: s.agentSessionId ?? null,
-		browserRoute: s.browserRoute === "own-new" ? "own" : s.browserRoute === "preferred-new" ? "preferred" : s.browserRoute ?? undefined,
+		...browserRouteDTO(s.browserRoute),
 		status: s.status,
 		cwd: s.cwd,
 		lastEventAt: s.lastEventAt ?? null,

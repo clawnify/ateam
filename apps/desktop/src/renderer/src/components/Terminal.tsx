@@ -2,7 +2,7 @@ import type { AttachDelivery } from "@ateam/protocol";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { FileUp, ImageUp, Plus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { checkGrammar } from "../grammar/check";
 import { DraftTracker, retype } from "../grammar/draft";
 import type { GrammarIssue } from "../grammar/filter";
@@ -63,6 +63,7 @@ export function TerminalView({
 	skills = false,
 	skillButtons,
 	onAddSkill,
+	quotaSlot,
 	showDone,
 	onDone,
 }: {
@@ -77,6 +78,8 @@ export function TerminalView({
 	skillButtons?: "pinned" | "sent";
 	/** Link a new skill from the Skills menu. Only where the picked path means something (this Mac). */
 	onAddSkill?: () => Promise<void>;
+	/** Optional compact quota display placed left of grammar fixes and Done. */
+	quotaSlot?: ReactNode;
 	/** Show a "Done" action in the toolbar (e.g. task is in Review). */
 	showDone?: boolean;
 	/** Called when Done is clicked — the parent owns the status change. */
@@ -561,6 +564,7 @@ export function TerminalView({
 					</button>
 				)}
 				<div className="term-toolbar-end">
+					{quotaSlot}
 					{grammar && <GrammarFixes issues={issues} onApply={(r) => applyFixRef.current(r)} />}
 					{showDone && (
 						<button type="button" className="term-done primary" onClick={onDone}>

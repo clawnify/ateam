@@ -175,9 +175,14 @@ export async function readCodexTurns(path: string): Promise<TurnEntry[]> {
 	return turns;
 }
 
-/** `root` exists so the tests can point at a fixture store: Bun's `os.homedir()`
- *  ignores `$HOME`, so there is no other seam to stand a fake rollout in. */
-export function codexSource(root = ROOT()): TranscriptSource {
+/**
+ * `roots` accepts one directory, an array of directories, or a thunk returning
+ * directories (used when managed CODEX_HOME profiles exist so every account's
+ * `sessions/` tree is indexed).
+ */
+export function codexSource(
+	roots: string | string[] | (() => string[]) = () => [ROOT()],
+): TranscriptSource {
 	// Two memos, because they answer different questions at different prices:
 	// which repo a rollout belongs to (one line), and what it said (the whole
 	// file, up to 7.6MB on this machine).
@@ -185,20 +190,33 @@ export function codexSource(root = ROOT()): TranscriptSource {
 	// across projects.
 	const headers = fileMemo<Header | null>();
 	const digests = fileMemo<SessionDigest | null>();
+	const resolveRoots = (override?: string[]) =>
+		override && override.length > 0
+			? override
+			: typeof roots === "function"
+				? roots()
+				: Array.isArray(roots)
+					? roots
+					: [roots];
 	return {
 		agentId: "codex",
-		async digestsFor(cwds) {
+		async digestsFor(cwds, overrideRoots) {
 			const wanted = new Set(cwds);
 			const out: SessionDigest[] = [];
-			for (const path of await rolloutFiles(root)) {
-				const mtimeMs = await mtimeOf(path);
-				if (mtimeMs === null) continue;
-				const header = await headers(path, mtimeMs, async () =>
-					parseHeader(path, await readFirstLine(path).catch(() => "")),
-				);
-				if (!header || !wanted.has(header.cwd)) continue;
-				const digest = await digests(path, mtimeMs, () => readCodexRollout(path, mtimeMs, header));
-				if (digest) out.push(digest);
+			const seenPaths = new Set<string>();
+			for (const root of resolveRoots(overrideRoots)) {
+				for (const path of await rolloutFiles(root)) {
+					if (seenPaths.has(path)) continue;
+					seenPaths.add(path);
+					const mtimeMs = await mtimeOf(path);
+					if (mtimeMs === null) continue;
+					const header = await headers(path, mtimeMs, async () =>
+						parseHeader(path, await readFirstLine(path).catch(() => "")),
+					);
+					if (!header || !wanted.has(header.cwd)) continue;
+					const digest = await digests(path, mtimeMs, () => readCodexRollout(path, mtimeMs, header));
+					if (digest) out.push(digest);
+				}
 			}
 			return out;
 		},

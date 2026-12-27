@@ -268,12 +268,19 @@ export function agentCommand(
 		sessionId?: string;
 		/** Resume THIS conversation — beats the cwd-scoped `resume`. */
 		resumeSessionId?: string;
+		/** Merged Claude `--settings` JSON replacing guardFlag's default JSON when set. */
+		claudeSettingsJson?: string;
 	} = {},
 ): string {
+	const sq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 	// Auto picks the agent's automatic mode; off, safeFlag keeps a CLI that defaults
 	// to auto in its safe mode, otherwise the agent's own config decides.
 	// The guard rides on every launch, so neither can mean every check is off.
-	const flags = [opts.yolo ? agent.yoloFlag : agent.safeFlag, agent.guardFlag].filter(Boolean);
+	const guard =
+		agent.id === "claude" && opts.claudeSettingsJson
+			? `--settings ${sq(opts.claudeSettingsJson)}`
+			: agent.guardFlag;
+	const flags = [opts.yolo ? agent.yoloFlag : agent.safeFlag, guard].filter(Boolean);
 	const withMode = (cmd: string) => [cmd, ...flags].join(" ");
 	// Agent mode launches the tool's own multi-agent board (interactive — it takes
 	// the task description itself), so it ignores the prompt/resume variants. The
@@ -283,7 +290,6 @@ export function agentCommand(
 		const cwd = opts.cwd ? ` --cwd '${opts.cwd.replace(/'/g, `'\\''`)}'` : "";
 		return withMode(`${agent.agentsCommand}${cwd}`);
 	}
-	const sq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 	const resumeOne =
 		opts.resumeSessionId && agent.resumeIdCommand
 			? `${agent.resumeIdCommand} ${sq(opts.resumeSessionId)}`

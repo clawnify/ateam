@@ -351,6 +351,9 @@ export class LoopRunner {
 				cadence: cadence?.mode ?? "self_paced",
 				prompt: typeof row.config?.prompt === "string" ? row.config.prompt : null,
 				agentId: typeof row.config?.agentId === "string" ? row.config.agentId : null,
+				...(typeof row.config?.accountId === "string" && row.config.accountId
+					? { accountId: row.config.accountId }
+					: {}),
 				model: isAgentModel(row.config?.model) ? row.config.model.trim() : null,
 				effort: isEffort(row.config?.effort) ? row.config.effort : null,
 				followUp: typeof row.config?.followUp === "string" ? row.config.followUp : null,

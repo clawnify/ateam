@@ -12,14 +12,23 @@ import {
 	HANDOFF_MARK,
 	isAgentModel,
 	isEffort,
+	isManagedAccountAgent,
 	resolveAgentModel,
 	resolveEffort,
 	runsAgent,
+	SYSTEM_DEFAULT_ACCOUNT_ID,
 } from "@ateam/protocol";
+import {
+	accountDirFor,
+	accountEnvFor,
+	prepareAccountHome,
+	resolveLaunchAccountId,
+} from "./accounts";
 import { readAgentEffort } from "./agent-effort";
 import {
 	BOARD_MCP_TOOLS,
 	buildAgentEnv,
+	claudeLaunchSettingsJson,
 	claudeModDir,
 	codexBoardMcpArgs,
 	codexHookArgs,
@@ -27,6 +36,7 @@ import {
 	ensureBoardMcpConfig,
 	ensureClaudeHooks,
 	peerToken,
+	readUserClaudeStatusLine,
 	removeAteamCodexHooks,
 	secretToken,
 } from "./agent-setup";
@@ -56,6 +66,8 @@ export { shell };
 export interface SpawnAgentInput {
 	taskId: string;
 	agentId: string;
+	/** Managed account profile id (or "default"/null for host default; omitted = active default). */
+	accountId?: string | null;
 	model?: string;
 	effort?: Effort;
 	yolo?: boolean;
@@ -560,12 +572,33 @@ async function launchAgent(
 	// imperfect resume beats silently starting a new conversation over one the
 	// user asked to come back to. A scan that ran and found nothing means this
 	// worktree has no conversation yet, so a fresh launch is the honest answer.
+	const taskSessions = repo.listSessionsByTask(services.db, task.id);
+	const priorSession = restoreRowId
+		? taskSessions.find((s) => s.id === restoreRowId)
+		: input.resumeSessionId
+			? taskSessions.find(
+					(s) => s.agentId === agent.id && s.agentSessionId === input.resumeSessionId,
+				)
+			: input.resume
+				? taskSessions.find((s) => s.agentId === agent.id)
+				: undefined;
+	const accountId = resolveLaunchAccountId(services.db, agent.id, {
+		requested: input.accountId,
+		prior: priorSession?.accountId ?? null,
+		isResume: Boolean(input.resume || input.resumeSessionId),
+	});
+	if (accountId && isManagedAccountAgent(agent.id)) {
+		const acctRow = repo.getAgentAccount(services.db, accountId);
+		if (acctRow) await prepareAccountHome(agent.id, acctRow.dir);
+	}
+	const accountEnv = accountEnvFor(services.db, agent.id, accountId);
+	const codexHome =
+		agent.id === "codex" ? accountDirFor(services.db, "codex", accountId) : null;
+
 	let resumeSessionId = input.resumeSessionId;
 	let resumeNewest = Boolean(input.resume);
 	if (agent.id === "antigravity" && resumeNewest && !resumeSessionId) {
-		const prior = repo
-			.listSessionsByTask(services.db, task.id)
-			.find((s) => s.agentId === agent.id && s.agentSessionId);
+		const prior = taskSessions.find((s) => s.agentId === agent.id && s.agentSessionId);
 		resumeSessionId = prior?.agentSessionId ?? undefined;
 		resumeNewest = false;
 	}
@@ -574,7 +607,7 @@ async function launchAgent(
 		const scan = services.latestSession
 			? await services.latestSession(agent, task.worktreePath)
 			: agent.id === "codex"
-				? latestCodexThreadInDir(task.worktreePath)
+				? latestCodexThreadInDir(task.worktreePath, { home: codexHome ?? undefined })
 				: await latestSessionInDir(agent, task.worktreePath, loginShell, {
 						loginShell: !hasResolvedLoginEnv(),
 						env: childShellEnv(),
@@ -620,7 +653,10 @@ async function launchAgent(
 	const requestedEffort = freshOverride && isEffort(input.effort) ? input.effort : undefined;
 	const capabilities =
 		requestedModel || requestedEffort
-			? await readAgentEffort(agent.id, task.worktreePath)
+			? await readAgentEffort(agent.id, task.worktreePath, {
+					accountKey: accountId ?? SYSTEM_DEFAULT_ACCOUNT_ID,
+					accountEnv,
+				})
 			: null;
 	// Validate any requested model against the CLI's live allowlist so retired loop
 	// models or cross-box mismatches degrade safely to the CLI's default instead
@@ -703,6 +739,13 @@ async function launchAgent(
 		notifyTaskUpdated(task.id);
 	}
 
+	const claudeDir =
+		agent.id === "claude" ? accountDirFor(services.db, "claude", accountId) : null;
+	const userStatusLine =
+		agent.id === "claude" && !input.agentMode && claudeDir
+			? await readUserClaudeStatusLine(claudeDir)
+			: null;
+
 	const env = buildAgentEnv({
 		desktop,
 		taskwindow,
@@ -711,6 +754,8 @@ async function launchAgent(
 		hookPort: services.hookPort,
 		hooksDir: services.hooksDir,
 		token,
+		accountEnv,
+		userStatusLine,
 	});
 	if (agent.id === "opencode" && process.env.OPENCODE_TUI_CONFIG && process.env.OPENCODE_CONFIG_DIR) {
 		try {
@@ -748,6 +793,9 @@ async function launchAgent(
 		effort,
 		sessionId: agentSessionId ?? undefined,
 		resumeSessionId,
+		...(agent.id === "claude" && !input.agentMode
+			? { claudeSettingsJson: claudeLaunchSettingsJson(services.hooksDir) }
+			: {}),
 	});
 	if (agent.id === "codex") {
 		// `notify` invokes a program with a JSON payload on turn completion; our
@@ -792,6 +840,7 @@ async function launchAgent(
 	repo.createSession(services.db, {
 		taskId: task.id,
 		agentId: agent.id,
+		accountId,
 		terminalId,
 		agentSessionId,
 		cwd: task.worktreePath,
@@ -800,6 +849,9 @@ async function launchAgent(
 		// nothing to do, sits idle at the prompt until someone types.
 		status: hasWork ? "running" : "idle",
 	});
+	if (accountId) {
+		repo.updateAgentAccount(services.db, accountId, { lastUsedAt: Date.now() });
+	}
 	// Watch for the board tools reaching it (board-connections.ts), from before
 	// the agent can possibly connect. Agent mode carries none by design.
 	if (!(agent.id === "claude" && input.agentMode)) {
@@ -850,7 +902,12 @@ async function launchAgent(
 		{
 			db: services.db,
 			notifyTaskUpdated,
-			ask: (prompt) => askConfiguredTextModel(prompt, { maxTokens: 120, timeoutMs: 30_000 }),
+			ask: (prompt) =>
+				askConfiguredTextModel(prompt, {
+					maxTokens: 120,
+					timeoutMs: 30_000,
+					env: accountEnvFor(services.db, "claude", resolveLaunchAccountId(services.db, "claude")),
+				}),
 		},
 		task.id,
 		{ files: input.files, resume: isResume },

@@ -20,31 +20,41 @@ export function useAgentCapabilities({
 	agentId,
 	loopId,
 	taskId,
+	accountId,
 	enabled = true,
 }: {
 	projectId?: string;
 	agentId: string;
 	loopId?: string;
 	taskId?: string;
+	accountId?: string | null;
 	enabled?: boolean;
 }): AgentEffort | null {
-	const key = JSON.stringify([projectId, agentId, loopId, taskId]);
+	const key = JSON.stringify([projectId, agentId, loopId, taskId, accountId ?? null]);
 	const [loaded, setLoaded] = useState<{ key: string; data: AgentEffort | null }>();
 	useEffect(() => {
 		if (!enabled || !projectId) return;
 		let current = true;
-		void window.ateam.agents.effort({ projectId, agentId, loopId, taskId }).then(
-			(data) => {
-				if (current) setLoaded({ key, data });
-			},
-			() => {
-				if (current) setLoaded({ key, data: null });
-			},
-		);
+		void window.ateam.agents
+			.effort({
+				projectId,
+				agentId,
+				loopId,
+				taskId,
+				...(accountId ? { accountId } : {}),
+			})
+			.then(
+				(data) => {
+					if (current) setLoaded({ key, data });
+				},
+				() => {
+					if (current) setLoaded({ key, data: null });
+				},
+			);
 		return () => {
 			current = false;
 		};
-	}, [enabled, key, projectId, agentId, loopId, taskId]);
+	}, [enabled, key, projectId, agentId, loopId, taskId, accountId]);
 
 	return enabled && loaded?.key === key ? loaded.data : null;
 }

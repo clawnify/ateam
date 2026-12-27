@@ -21,7 +21,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.11
-      - run: bun install --frozen-lockfile
+      # No install scripts: the tests need no native module, and compiling them made
+      # parallel scripts download node-gyp into one shared folder, where one could
+      # run a half-written copy ("Cannot find module") and fail the job at random.
+      - run: bun install --frozen-lockfile --ignore-scripts
       # git-core's initRepository tests make real commits, which need an identity;
       # a fresh runner has none (developer machines do, via global git config).
       - name: Configure git identity for tests

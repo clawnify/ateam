@@ -44,8 +44,10 @@ export interface TranscriptSource {
 	/** Digests for sessions whose cwd is one of `cwds`. Never throws: a missing
 	 *  or unreadable store is simply an agent with no history to search.
 	 *  Async because the engine shares a process with the window — a store this
-	 *  size read synchronously freezes the app for the length of the read. */
-	digestsFor(cwds: string[]): Promise<SessionDigest[]>;
+	 *  size read synchronously freezes the app for the length of the read.
+	 *  Optional `roots` overrides the configured transcript root directories for
+	 *  this call (used when managed account directories exist on the engine). */
+	digestsFor(cwds: string[], roots?: string[]): Promise<SessionDigest[]>;
 }
 
 /**

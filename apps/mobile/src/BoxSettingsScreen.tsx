@@ -14,6 +14,7 @@ export function BoxSettingsScreen({
 	security,
 	onClose,
 	onGithub,
+	onAccounts,
 	onAiKeys,
 	onDotfiles,
 	onLock,
@@ -24,6 +25,7 @@ export function BoxSettingsScreen({
 	security: PairingState["state"] | "unknown";
 	onClose: () => void;
 	onGithub: () => void;
+	onAccounts: () => void;
 	onAiKeys: () => void;
 	onDotfiles: () => void;
 	onLock: () => Promise<void>;
@@ -99,6 +101,12 @@ export function BoxSettingsScreen({
 									detail: "Repository access and sign-in",
 									icon: "github",
 									onPress: onGithub,
+								},
+								{
+									label: "Agents & quotas",
+									detail: "Coding agent accounts, sign-in and live quotas",
+									icon: "sliders",
+									onPress: onAccounts,
 								},
 								{
 									label: "AI keys",

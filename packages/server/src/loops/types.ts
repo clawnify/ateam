@@ -23,6 +23,7 @@ export interface LoopSessionOps {
 	spawnAgent: (input: {
 		taskId: string;
 		agentId: string;
+		accountId?: string | null;
 		model?: string;
 		effort?: Effort;
 		prompt: string;

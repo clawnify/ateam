@@ -138,6 +138,7 @@ const agentSession: LoopTemplate = {
 	params: [
 		{ key: "prompt", label: "Prompt", type: "string", default: "" },
 		{ key: "agentId", label: "Agent", type: "string", default: "claude" },
+		{ key: "accountId", label: "Account", type: "string", default: "" },
 		{ key: "model", label: "Model", type: "string", default: "" },
 		{ key: "effort", label: "Effort", type: "string", default: "" },
 		{
@@ -159,6 +160,7 @@ const agentSession: LoopTemplate = {
 		const prompt = str(config.prompt)?.trim();
 		const projectId = str(config.projectId);
 		const agentId = str(config.agentId) ?? "claude";
+		const accountId = str(config.accountId);
 		const model = isAgentModel(config.model) ? config.model.trim() : undefined;
 		const effort = isEffort(config.effort) ? config.effort : undefined;
 		// Optional: the agent takes one more turn on this the moment its first
@@ -276,6 +278,7 @@ const agentSession: LoopTemplate = {
 		const started = await ctx.spawnAgent({
 			taskId: task.id,
 			agentId,
+			...(accountId ? { accountId } : {}),
 			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
 			// The loop's own name, not the task's: a retry after a branch collision

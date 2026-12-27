@@ -17,24 +17,27 @@ export function useAgentCapabilities(
 	agentId: string,
 	loopId?: string,
 	enabled = true,
+	accountId?: string | null,
 ): AgentEffort | null {
-	const key = JSON.stringify([projectId, agentId, loopId]);
+	const key = JSON.stringify([projectId, agentId, loopId, accountId ?? null]);
 	const [loaded, setLoaded] = useState<{ key: string; data: AgentEffort | null }>();
 	useEffect(() => {
 		if (!enabled || !projectId) return;
 		let current = true;
-		void api.agents.effort({ projectId, agentId, loopId }).then(
-			(data) => {
-				if (current) setLoaded({ key, data });
-			},
-			() => {
-				if (current) setLoaded({ key, data: null });
-			},
-		);
+		void api.agents
+			.effort({ projectId, agentId, loopId, ...(accountId ? { accountId } : {}) })
+			.then(
+				(data) => {
+					if (current) setLoaded({ key, data });
+				},
+				() => {
+					if (current) setLoaded({ key, data: null });
+				},
+			);
 		return () => {
 			current = false;
 		};
-	}, [api, enabled, key, projectId, agentId, loopId]);
+	}, [api, enabled, key, projectId, agentId, loopId, accountId]);
 
 	return enabled && loaded?.key === key ? loaded.data : null;
 }

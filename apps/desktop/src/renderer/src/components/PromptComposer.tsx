@@ -1,4 +1,5 @@
 import {
+	type AccountsSnapshotDTO,
 	type AgentDTO,
 	boxSupports,
 	type BoxWake,
@@ -10,6 +11,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { HostStatus } from "../../../shared/host";
 import { defaultRunOn, RUN_ON_KEY, rememberRunOn } from "../run-on";
 import { titleFromPrompt } from "../titleFromPrompt";
+import { AccountPicker } from "./AccountPicker";
 import { AgentPicker } from "./AgentPicker";
 import { EffortPicker, useAgentCapabilities } from "./EffortPicker";
 import { EnvironmentPicker, type EnvOption } from "./EnvironmentPicker";
@@ -59,6 +61,7 @@ export function PromptComposer({
 	sessionTaskId,
 	sessionSkew,
 	defaultAgentId,
+	initialAccountId,
 	initialYolo,
 	initialModel,
 	initialEffort,
@@ -70,6 +73,7 @@ export function PromptComposer({
 	project,
 	environments = [],
 	envAgents,
+	accountsByMachine,
 	effortMembers,
 	onAdd,
 	onInstall,
@@ -90,6 +94,8 @@ export function PromptComposer({
 	sessionSkew?: number;
 	/** Preselect this agent (a task's existing agent) instead of the first available. */
 	defaultAgentId?: string;
+	/** Preselect this account id when reopening a composer seed. */
+	initialAccountId?: string | null;
 	/** Start Auto mode on or off instead of as last picked, e.g. off for an
 	 *  agent's proposal, which may only suggest it. */
 	initialYolo?: boolean;
@@ -115,6 +121,8 @@ export function PromptComposer({
 	/** Agent ids each connected engine actually has, keyed by alias ("local" for this
 	 *  Mac). Lets the agent picker offer only what the chosen environment can run. */
 	envAgents: Record<string, string[]>;
+	/** Per-machine accounts and quotas keyed by alias ("local" for this Mac). */
+	accountsByMachine?: Record<string, AccountsSnapshotDTO>;
 	/** Connect a Tailscale endpoint typed into the picker, with the provider that wakes it. */
 	onAdd?: (endpoint: string, wake: BoxWake | null, code?: string) => Promise<void>;
 	/** Set up a fresh box over SSH (install engine + connect) from the picker. */
@@ -131,6 +139,7 @@ export function PromptComposer({
 		nameAuto: boolean;
 		prompt: string;
 		agentId: string;
+		accountId?: string;
 		model?: string;
 		effort?: Effort;
 		yolo: boolean;
@@ -246,17 +255,29 @@ export function PromptComposer({
 			: pickedAgent;
 	const [model, setModel] = useState<string | null>(initialModel ?? null);
 	const [effort, setEffort] = useState<Effort | null>(initialEffort ?? null);
+	const [accountId, setAccountId] = useState<string | null>(initialAccountId ?? null);
 	const prevAgentRef = useRef(agentId);
+	const prevAliasRef = useRef(alias);
 	useEffect(() => {
-		if (prevAgentRef.current === agentId) return;
-		prevAgentRef.current = agentId;
-		setModel(null);
+		if (prevAgentRef.current !== agentId) {
+			prevAgentRef.current = agentId;
+			setModel(null);
+			setAccountId(null);
+		}
 	}, [agentId]);
+	useEffect(() => {
+		if (prevAliasRef.current !== alias) {
+			prevAliasRef.current = alias;
+			setAccountId(null);
+		}
+	}, [alias]);
 	const engineSkew = session
 		? sessionSkew
 		: environments.find((environment) => environment.alias === alias)?.skew;
 	const effortSupported = engineSkew === undefined || boxSupports("agentEffort", engineSkew);
 	const modelSupported = engineSkew === undefined || boxSupports("agentModel", engineSkew);
+	const accountsSupported = engineSkew === undefined || boxSupports("agentAccounts", engineSkew);
+	const accountsSnapshot = accountsSupported ? accountsByMachine?.[alias ?? "local"] : undefined;
 	const capProjectId = !effortSupported
 		? undefined
 		: session
@@ -266,6 +287,7 @@ export function PromptComposer({
 		projectId: isAvail(agentId) ? capProjectId : undefined,
 		agentId,
 		taskId: session ? sessionTaskId : undefined,
+		accountId: accountsSupported ? accountId : undefined,
 	});
 
 	// A session has no name to fall back on — it needs something to say.
@@ -354,6 +376,7 @@ export function PromptComposer({
 			nameAuto: !name.trim(),
 			prompt: prompt.trim(),
 			agentId,
+			...(accountsSupported && accountId ? { accountId } : {}),
 			...(modelSupported && model ? { model } : {}),
 			...(effortSupported && effort ? { effort } : {}),
 			yolo,
@@ -436,6 +459,12 @@ export function PromptComposer({
 						isAvailable={isAvail}
 						alias={alias}
 						onInstallAgent={onInstallAgent}
+					/>
+					<AccountPicker
+						snapshot={accountsSnapshot}
+						agentId={agentId}
+						value={accountId}
+						onChange={setAccountId}
 					/>
 					<ModelPicker
 						capabilities={capabilities}

@@ -6,6 +6,16 @@
 // (Electron ipcMain today, JSON-RPC over SSH next) forwards the engine's events
 // and adapts its own request channel to dispatcher.handle().
 
+export {
+	AccountManager,
+	accountDirFor,
+	accountEnvFor,
+	accountsRootDir,
+	allAccountDirs,
+	prepareAccountHome,
+	resolveLaunchAccountId,
+	slugifyAccountLabel,
+} from "./accounts";
 export type { SpeechKind, SpeechVerdict } from "./call-gate";
 export { judgeSpeech } from "./call-gate";
 export {

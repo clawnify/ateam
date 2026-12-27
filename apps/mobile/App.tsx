@@ -9,11 +9,13 @@
 // #0c0c0e canvas, ink/white for the primary action and every highlight (no accent
 // hue), amber/blue/green status. Transport and authentication live in src/connection.ts.
 import type {
+	AccountsSnapshotDTO,
 	AgentDTO,
 	AteamApi,
 	BoxSnapshot,
 	LeadClient,
 	LoopDTO,
+	ManagedAccountAgentId,
 	ProjectDTO,
 	ProviderDefinition,
 	SessionDTO,
@@ -72,6 +74,7 @@ import {
 } from "react-native";
 import { sshAvailable, sshNative } from "./modules/expo-ssh/src";
 import { guardTouches } from "./modules/expo-touch-guard/src";
+import { AgentAccountsScreen } from "./src/AgentAccountsScreen";
 import { AgentIcon } from "./src/AgentIcon";
 import { AiKeysScreen } from "./src/AiKeysScreen";
 import { AttachmentSheetHost, filesToBox } from "./src/attach";
@@ -98,6 +101,11 @@ import {
 } from "./src/boxes";
 import { Composer, ComposerSnack, type ComposerSubmit, type RunOn } from "./src/Composer";
 import { ConsentScreen } from "./src/ConsentScreen";
+import {
+	AgentQuotaSheet,
+	HeaderQuotaRings,
+	type MobileQuotaBoxOption,
+} from "./src/QuotaWidgets";
 import { CreateBoxScreen } from "./src/CreateBoxScreen";
 import { connLog } from "./src/conn-log";
 import {
@@ -1050,6 +1058,8 @@ function Shell({
 	onSelectAllProjects,
 	onTargetProject,
 	agents,
+	accountsSnapshot,
+	headerQuota,
 	taskPreferences,
 	tasks,
 	shown,
@@ -1123,6 +1133,10 @@ function Shell({
 	onTargetProject: (key: string) => void;
 	/** The agents on the box a new task would run on. */
 	agents: AgentDTO[];
+	/** Accounts and live quotas on the box a new task would run on. */
+	accountsSnapshot?: AccountsSnapshotDTO | null;
+	/** Compact quota rings shown in the board header's right slot. */
+	headerQuota?: ReactNode;
 	taskPreferences: TaskPreferences;
 	/** Every task on every box. */
 	tasks: TaskDTO[];
@@ -1527,6 +1541,8 @@ function Shell({
 									>
 										<Feather name="x" size={20} color={C.ink} />
 									</Pressable>
+								) : headerQuota ? (
+									<View style={styles.headerQuotaWrap}>{headerQuota}</View>
 								) : (
 									<View style={[styles.cornerHit, connLabel && styles.statusHitLabeled]} />
 								)}
@@ -1944,6 +1960,7 @@ function Shell({
 								<Composer
 									preferences={taskPreferences}
 									agents={agents}
+									accountsSnapshot={accountsSnapshot}
 									api={api}
 									effortProjectId={effortProjectId}
 									modelSupported={modelSupported}
@@ -2113,6 +2130,17 @@ export default function App() {
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
 	const [allProjects, setAllProjectsState] = useState(false);
 	const [agentsByBox, setAgentsByBox] = useState<Record<string, AgentDTO[]>>({});
+	const [accountsByBox, setAccountsByBox] = useState<Record<string, AccountsSnapshotDTO>>({});
+	const accountsUnsubs = useRef<Map<string, () => void>>(new Map());
+	const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
+	const [quotaRefreshing, setQuotaRefreshing] = useState(false);
+	useEffect(
+		() => () => {
+			for (const off of accountsUnsubs.current.values()) off();
+			accountsUnsubs.current.clear();
+		},
+		[],
+	);
 	const [loading, setLoading] = useState(false);
 	const [creating, setCreating] = useState(false);
 	const [openTask, setOpenTask] = useState<TaskDTO | null>(null);
@@ -2151,6 +2179,7 @@ export default function App() {
 	const [boxSettingsKey, setBoxSettingsKey] = useState<string | null>(null);
 	const [dotfilesKey, setDotfilesKey] = useState<string | null>(null);
 	const [githubKey, setGithubKey] = useState<string | null>(null);
+	const [accountsKey, setAccountsKey] = useState<string | null>(null);
 	// The box whose AI keys page is open (AiKeysScreen): from Box settings,
 	// Finish setting up, and a call with a Lead whose box has no OpenAI key.
 	const [aiKeysKey, setAiKeysKey] = useState<string | null>(null);
@@ -2406,6 +2435,22 @@ export default function App() {
 			void c.api.agents.list().then((a) => {
 				if (link.conn(key) === c) setAgentsByBox((cur) => ({ ...cur, [key]: a }));
 			});
+			accountsUnsubs.current.get(key)?.();
+			accountsUnsubs.current.delete(key);
+			if (boxSupports("agentAccounts", c.info.protocolVersion) && c.api.accounts) {
+				const off = c.api.accounts.onUpdated((snap) => {
+					if (link.conn(key) === c) setAccountsByBox((cur) => ({ ...cur, [key]: snap }));
+				});
+				accountsUnsubs.current.set(key, off);
+				void c.api.accounts
+					.list()
+					.then((snap) => {
+						if (link.conn(key) === c) setAccountsByBox((cur) => ({ ...cur, [key]: snap }));
+					})
+					.catch(() => {});
+			} else {
+				setAccountsByBox(({ [key]: _gone, ...rest }) => rest);
+			}
 			if (landOnBoard.current) {
 				landOnBoard.current = false;
 				setView("board");
@@ -2450,6 +2495,7 @@ export default function App() {
 			boxSettingsKey,
 			dotfilesKey,
 			githubKey,
+			accountsKey,
 			aiKeysKey,
 			browserKey,
 			updatingKey,
@@ -2650,6 +2696,10 @@ export default function App() {
 		demo.current = false;
 		link.forget(DEMO);
 		setAgentsByBox({});
+		for (const off of accountsUnsubs.current.values()) off();
+		accountsUnsubs.current.clear();
+		setAccountsByBox({});
+		setAccountsKey(null);
 		setOpenTask(null);
 		setLeadOpen(false);
 		for (const b of boxesRef.current) {
@@ -2819,10 +2869,14 @@ export default function App() {
 			kept.current.delete(key);
 			void removeBoard(key);
 			setAgentsByBox(({ [key]: _gone, ...rest }) => rest);
+			accountsUnsubs.current.get(key)?.();
+			accountsUnsubs.current.delete(key);
+			setAccountsByBox(({ [key]: _gone, ...rest }) => rest);
 			setBoxTerminalKey((k) => (k === key ? null : k));
 			setBoxSettingsKey((k) => (k === key ? null : k));
 			setDotfilesKey((k) => (k === key ? null : k));
 			setGithubKey((k) => (k === key ? null : k));
+			setAccountsKey((k) => (k === key ? null : k));
 			setAiKeysKey((k) => (k === key ? null : k));
 			setBrowserKey((k) => (k === key ? null : k));
 			setSSHPreview((v) => (v?.key === key ? null : v));
@@ -3009,6 +3063,7 @@ export default function App() {
 		setOpenTask(null);
 		setBoxTerminalKey(null);
 		setGithubKey(null);
+		setAccountsKey(null);
 		setAiKeysKey(null);
 		setBrowserKey(null);
 		setPreviewKey(null);
@@ -3020,6 +3075,14 @@ export default function App() {
 		void d.api.agents.list().then((a) => {
 			if (link.conn(DEMO) === d) setAgentsByBox({ [DEMO]: a });
 		});
+		if (d.api.accounts) {
+			void d.api.accounts
+				.list()
+				.then((snap) => {
+					if (link.conn(DEMO) === d) setAccountsByBox({ [DEMO]: snap });
+				})
+				.catch(() => {});
+		}
 		setError(null);
 		setView("board");
 		setTab("home");
@@ -3510,6 +3573,7 @@ export default function App() {
 				const started = await board.pty.spawnAgent({
 					taskId: task.id,
 					agentId,
+					...(input.accountId && agentId === input.agentId ? { accountId: input.accountId } : {}),
 					model: input.model,
 					effort: input.effort,
 					yolo: input.yolo,
@@ -3570,6 +3634,7 @@ export default function App() {
 		!boxSettingsKey &&
 		!dotfilesKey &&
 		!githubKey &&
+		!accountsKey &&
 		!aiKeysKey;
 	const leadOwnBadge = useLeadBadge(
 		leadClient,
@@ -3760,6 +3825,20 @@ export default function App() {
 			);
 		}
 
+		const accountsConn = accountsKey ? link.conn(accountsKey) : undefined;
+		if (accountsKey && accountsConn) {
+			return (
+				<AgentAccountsScreen
+					api={accountsConn.api}
+					boxLabel={labelOf(accountsKey)}
+					supported={boxSupports("agentAccounts", accountsConn.info.protocolVersion)}
+					onClose={() => setAccountsKey(null)}
+					onUpdateBox={() => void updateBox(accountsKey)}
+					updating={updatingKey === accountsKey}
+				/>
+			);
+		}
+
 		const githubConn = githubKey ? link.conn(githubKey) : undefined;
 		if (githubKey && githubConn) {
 			return (
@@ -3800,9 +3879,11 @@ export default function App() {
 						setBoxSettingsKey(null);
 						setDotfilesKey(null);
 						setGithubKey(null);
+						setAccountsKey(null);
 						setAiKeysKey(null);
 					}}
 					onGithub={() => setGithubKey(boxSettingsKey)}
+					onAccounts={() => setAccountsKey(boxSettingsKey)}
 					onAiKeys={() => openAiKeys(boxSettingsKey)}
 					onDotfiles={() => setDotfilesKey(boxSettingsKey)}
 					onLock={() => lockBox(settingsBox)}
@@ -4141,6 +4222,26 @@ export default function App() {
 					onSelectAllProjects={selectAllProjects}
 					onTargetProject={targetProject}
 					agents={(runOnKey ? agentsByBox[runOnKey] : undefined) ?? []}
+					accountsSnapshot={runOnKey ? (accountsByBox[runOnKey] ?? null) : null}
+					headerQuota={(() => {
+						const quotaKey =
+							[runOnKey, leadKey, ...link.liveKeys()].find((k): k is string => {
+								if (!k) return false;
+								const c = link.conn(k);
+								return Boolean(c && boxSupports("agentAccounts", c.info.protocolVersion));
+							}) ?? null;
+						if (!quotaKey) return null;
+						const avail = (agentsByBox[quotaKey] ?? [])
+							.filter((a) => a.available)
+							.map((a) => a.id);
+						return (
+							<HeaderQuotaRings
+								snapshot={accountsByBox[quotaKey] ?? null}
+								availableAgents={avail}
+								onPress={() => setQuotaSheetOpen(true)}
+							/>
+						);
+					})()}
 					effortProjectId={
 						runOnMember && boxSupports("agentEffort", linkOf(runOnKey).version ?? 0)
 							? runOnMember.projectId
@@ -4533,6 +4634,54 @@ export default function App() {
 					onOpen={openPreview}
 					onClose={() => setPreviewOpen(false)}
 				/>
+				<AgentQuotaSheet
+					visible={quotaSheetOpen}
+					boxes={link
+						.liveKeys()
+						.filter((k) => {
+							const c = link.conn(k);
+							return Boolean(c && boxSupports("agentAccounts", c.info.protocolVersion));
+						})
+						.map<MobileQuotaBoxOption>((k) => ({
+							key: k,
+							label: labelOf(k),
+							snapshot: accountsByBox[k],
+							availableAgents: (agentsByBox[k] ?? [])
+								.filter((a) => a.available)
+								.map((a) => a.id),
+						}))}
+					initialBoxKey={runOnKey ?? leadKey ?? link.liveKeys()[0] ?? null}
+					refreshing={quotaRefreshing}
+					onRefresh={async (boxKey) => {
+						const c = link.conn(boxKey);
+						if (!c?.api.accounts) return;
+						setQuotaRefreshing(true);
+						try {
+							const snap = await c.api.accounts.refreshQuota();
+							if (link.conn(boxKey) === c) {
+								setAccountsByBox((cur) => ({ ...cur, [boxKey]: snap }));
+							}
+						} catch {
+							// Keep existing cached snapshot on transient refresh failure.
+						} finally {
+							setQuotaRefreshing(false);
+						}
+					}}
+					onSetDefault={async (boxKey, agentId: ManagedAccountAgentId, accountId: string) => {
+						const c = link.conn(boxKey);
+						if (!c?.api.accounts) return;
+						try {
+							const snap = await c.api.accounts.setDefault({ agentId, accountId });
+							if (link.conn(boxKey) === c) {
+								setAccountsByBox((cur) => ({ ...cur, [boxKey]: snap }));
+							}
+						} catch {
+							// Error will be surfaced in AgentAccountsScreen if persistent.
+						}
+					}}
+					onManageAccounts={(boxKey) => setAccountsKey(boxKey)}
+					onClose={() => setQuotaSheetOpen(false)}
+				/>
 			</>
 		);
 	})();
@@ -4690,6 +4839,7 @@ const styles = StyleSheet.create({
 	statusPillText: { color: C.ink, fontSize: 12.5, fontWeight: "600" },
 	headerCenter: { flex: 1, alignItems: "center" },
 	cornerHit: { minWidth: 44, height: 44, alignItems: "flex-end", justifyContent: "center" },
+	headerQuotaWrap: { minWidth: 44, height: 44, alignItems: "flex-end", justifyContent: "center" },
 	// On the bubble's top-right shoulder, ringed in the header's colour so it
 	// reads apart from the outline.
 	leadDot: {

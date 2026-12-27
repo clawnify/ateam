@@ -1,3 +1,4 @@
+import { CLAUDE_NO_BYPASS_SETTINGS } from "@ateam/agents";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -10,6 +11,72 @@ import { CODEX_LIMIT_PATTERNS } from "../usage-limits";
 import { writeAntigravityHelpers } from "./antigravity";
 
 const CODEX_LIMIT_SHELL_GLOB = CODEX_LIMIT_PATTERNS.map((p) => `*'${p}'*`).join("|");
+
+/**
+ * Claude Code statusLine tee (v51): reads Claude's native status-line JSON on
+ * stdin once, asynchronously posts any `rate_limits` payload to Ateam's hook
+ * server, and forwards the original stdin unchanged into the user's own
+ * statusLine command (when configured) so nothing is clobbered.
+ */
+const STATUSLINE_SCRIPT = `#!/bin/sh
+PAYLOAD=""
+[ -t 0 ] || PAYLOAD=$(cat)
+PORT="\${ATEAM_HOOK_PORT:-}"
+TID="\${ATEAM_TERMINAL_ID:-}"
+TOK="\${ATEAM_TERMINAL_TOKEN:-}"
+if [ -n "$PORT" ] && [ -n "$TID" ] && [ -n "$TOK" ]; then
+	case "$PAYLOAD" in
+		*'"rate_limits"'*)
+			(printf '%s' "$PAYLOAD" | curl -s -m 2 -H "x-ateam-terminal-token: \${TOK}" --data-binary @- "http://127.0.0.1:\${PORT}/hook/quota?terminalId=\${TID}" || true) >/dev/null 2>&1 </dev/null &
+			;;
+	esac
+fi
+if [ -n "\${ATEAM_USER_STATUSLINE:-}" ]; then
+	printf '%s' "$PAYLOAD" | sh -c "$ATEAM_USER_STATUSLINE"
+	exit $?
+fi
+exit 0
+`;
+
+/** Path of Ateam's Claude statusLine tee script inside `hooksDir`. */
+export function statusLineScriptPath(hooksDir: string): string {
+	return join(hooksDir, "statusline.sh");
+}
+
+/**
+ * Read a user's configured Claude `statusLine.command` from `<configDir>/settings.json`,
+ * skipping our own `statusline.sh` to guard against recursion.
+ */
+export async function readUserClaudeStatusLine(claudeConfigDir: string): Promise<string | null> {
+	try {
+		const raw = JSON.parse(await readFile(join(claudeConfigDir, "settings.json"), "utf8")) as {
+			statusLine?: { type?: unknown; command?: unknown };
+		};
+		const sl = raw?.statusLine;
+		if (sl?.type === "command" && typeof sl.command === "string") {
+			const cmd = sl.command.trim();
+			if (cmd && !cmd.includes("statusline.sh")) return cmd;
+		}
+	} catch {
+		/* no settings.json or unreadable */
+	}
+	return null;
+}
+
+/**
+ * Combined Claude `--settings` JSON carrying both the no-bypass guard and
+ * Ateam's non-destructive statusLine quota tee.
+ */
+export function claudeLaunchSettingsJson(hooksDir: string): string {
+	const base = JSON.parse(CLAUDE_NO_BYPASS_SETTINGS) as Record<string, unknown>;
+	return JSON.stringify({
+		...base,
+		statusLine: {
+			type: "command",
+			command: `sh ${JSON.stringify(statusLineScriptPath(hooksDir))}`,
+		},
+	});
+}
 
 /**
  * Per-PTY status hooks. We keep this NON-INVASIVE: instead of editing the
@@ -484,6 +551,9 @@ export async function ensureNotifyScript(userDataDir: string): Promise<string> {
 	const scriptPath = join(hooksDir, "notify.sh");
 	await writeFile(scriptPath, NOTIFY_SCRIPT, "utf8");
 	await chmod(scriptPath, 0o755);
+	const slPath = statusLineScriptPath(hooksDir);
+	await writeFile(slPath, STATUSLINE_SCRIPT, "utf8");
+	await chmod(slPath, 0o755);
 	const codexPath = join(hooksDir, "codex-notify.sh");
 	await writeFile(codexPath, CODEX_NOTIFY_SCRIPT, "utf8");
 	await chmod(codexPath, 0o755);
@@ -1010,8 +1080,14 @@ export function buildAgentEnv(opts: {
 	hooksDir: string;
 	/** The terminal's peer token (see peerToken). */
 	token?: string;
+	/** Isolated account env override (e.g., CLAUDE_CONFIG_DIR or CODEX_HOME). */
+	accountEnv?: Record<string, string>;
+	/** User's existing Claude statusLine.command forwarded by statusline.sh. */
+	userStatusLine?: string | null;
 }): NodeJS.ProcessEnv {
 	return childShellEnv(process.env, {
+		...(opts.accountEnv ?? {}),
+		...(opts.userStatusLine ? { ATEAM_USER_STATUSLINE: opts.userStatusLine } : {}),
 		ATEAM_TERMINAL_ID: opts.terminalId,
 		...(opts.desktop ? { ATEAM_DESKTOP_AUTH: `Bearer ${opts.desktop.token}` } : {}),
 		...(opts.taskwindow ? { ATEAM_TASKWINDOW_AUTH: `Bearer ${opts.taskwindow.token}` } : {}),

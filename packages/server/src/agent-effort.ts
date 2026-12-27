@@ -85,12 +85,15 @@ export function parseCodexCapabilities(
 	return { model: defaultModel, levels: defaultLevels, models };
 }
 
-async function codexEffort(cwd: string): Promise<AgentEffort | null> {
+async function codexEffort(
+	cwd: string,
+	accountEnv?: Record<string, string>,
+): Promise<AgentEffort | null> {
 	const peer = new JsonProcess(
 		"codex",
 		["app-server"],
 		cwd,
-		{},
+		accountEnv ?? {},
 		() => {},
 		() => {},
 	);
@@ -198,7 +201,10 @@ type ClaudeControlResponse = {
 	};
 };
 
-async function claudeEffort(cwd: string): Promise<AgentEffort | null> {
+async function claudeEffort(
+	cwd: string,
+	accountEnv?: Record<string, string>,
+): Promise<AgentEffort | null> {
 	// Send only SDK control requests. Safe mode retains the configured model
 	// while skipping project hooks, plugins, skills, and MCP servers.
 	const child = spawn(
@@ -208,7 +214,7 @@ async function claudeEffort(cwd: string): Promise<AgentEffort | null> {
 			`test -n "$CLAUDE_CODE_EFFORT_LEVEL" && echo ${CLAUDE_EFFORT_ENV}; ` +
 				"exec claude -p --safe-mode --no-session-persistence --input-format stream-json --output-format stream-json --verbose",
 		],
-		{ cwd, env: childShellEnv(), stdio: ["pipe", "pipe", "ignore"] },
+		{ cwd, env: childShellEnv(process.env, accountEnv), stdio: ["pipe", "pipe", "ignore"] },
 	);
 	const lines = createInterface({ input: child.stdout });
 	const stop = () => {
@@ -513,12 +519,16 @@ export function clearAgentEffortCache(): void {
 }
 
 /** Null means the CLI could not tell us what this worktree supports. */
-export function readAgentEffort(agentId: string, cwd: string): Promise<AgentEffort | null> {
+export function readAgentEffort(
+	agentId: string,
+	cwd: string,
+	opts?: { accountKey?: string | null; accountEnv?: Record<string, string> },
+): Promise<AgentEffort | null> {
 	const probe =
 		agentId === "codex"
-			? codexEffort
+			? (dir: string) => codexEffort(dir, opts?.accountEnv)
 			: agentId === "claude"
-				? claudeEffort
+				? (dir: string) => claudeEffort(dir, opts?.accountEnv)
 				: agentId === "antigravity"
 					? antigravityEffort
 					: agentId === "opencode"
@@ -526,7 +536,7 @@ export function readAgentEffort(agentId: string, cwd: string): Promise<AgentEffo
 						: null;
 	if (!probe) return Promise.resolve(null);
 
-	const key = `${agentId}:${cwd}`;
+	const key = `${agentId}:${opts?.accountKey ?? "default"}:${cwd}`;
 	const cached = cachedProbes.get(key);
 	if (cached && cached.expiresAt > Date.now()) {
 		return Promise.resolve(cached.value);

@@ -32,6 +32,7 @@ const FORWARDED: Record<keyof EngineEventMap, true> = {
 	taskUpdated: true,
 	taskRemoved: true,
 	loopsUpdated: true,
+	accountsUpdated: true,
 	ptyData: true,
 	ptyExit: true,
 };

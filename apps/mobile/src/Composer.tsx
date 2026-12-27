@@ -15,8 +15,18 @@
 // board (`claude agents`) in that worktree. The paperclip attaches photos or
 // files, held here and uploaded on send to where the message goes (attach.tsx).
 
-import type { AgentDTO, AteamApi, Effort, LeadClient } from "@ateam/protocol";
-import { effortLabel, leadSubmission } from "@ateam/protocol";
+import type { AccountsSnapshotDTO, AgentDTO, AteamApi, Effort, LeadClient } from "@ateam/protocol";
+import {
+	accountsForAgent,
+	defaultAccountForAgent,
+	effortLabel,
+	formatQuotaPercent,
+	formatResetCountdown,
+	isManagedAccountAgent,
+	leadSubmission,
+	quotaForAccount,
+	tightestQuotaWindow,
+} from "@ateam/protocol";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
@@ -49,6 +59,7 @@ import { filterAgentModels, ModelPicker, useAgentModels } from "./ModelPicker";
 import { GLASS, GlassPill } from "./GlassPill";
 import type { ProjectRow } from "./HomeScreen";
 import { ProjectMark } from "./ProjectSwitcher";
+import { MobileQuotaRing } from "./QuotaWidgets";
 import { type ComposerTarget, loadComposerTarget, saveComposerTarget } from "./storage";
 import { type TaskPreferences, taskAgentOptions } from "./task-preferences";
 import { useKeyboardVisible } from "./useKeyboardVisible";
@@ -84,6 +95,7 @@ export interface ComposerSubmit {
 	/** Explicit task/worktree name — set in agent mode, where there's no prompt to derive one from. */
 	name?: string;
 	agentId: string;
+	accountId?: string;
 	model?: string;
 	effort?: Effort;
 	yolo: boolean;
@@ -144,6 +156,7 @@ export function ComposerSnack({
 
 export function Composer({
 	agents,
+	accountsSnapshot,
 	preferences,
 	api,
 	effortProjectId,
@@ -166,6 +179,8 @@ export function Composer({
 	onClose,
 }: {
 	agents: AgentDTO[];
+	/** Per-box accounts and live quotas for the Run on box (absent on older boxes). */
+	accountsSnapshot?: AccountsSnapshotDTO | null;
 	preferences: TaskPreferences;
 	api: AteamApi;
 	effortProjectId?: string;
@@ -209,20 +224,48 @@ export function Composer({
 	const [model, setModel] = useState<string | null>(null);
 	const [modelQuery, setModelQuery] = useState("");
 	const [effort, setEffort] = useState<Effort | null>(null);
+	const [accountId, setAccountId] = useState<string | null>(null);
+	const [accountModalOpen, setAccountModalOpen] = useState(false);
 	const prevAgentRef = useRef(agentId);
+	const prevRunOnRef = useRef(runOn?.value);
 	useEffect(() => {
 		if (prevAgentRef.current === agentId) return;
 		prevAgentRef.current = agentId;
 		setModel(null);
 		setModelQuery("");
+		setAccountId(null);
 	}, [agentId]);
+	useEffect(() => {
+		if (prevRunOnRef.current === runOn?.value) return;
+		prevRunOnRef.current = runOn?.value;
+		setAccountId(null);
+	}, [runOn?.value]);
+	const managedAccounts = isManagedAccountAgent(agentId)
+		? accountsForAgent(accountsSnapshot, agentId)
+		: [];
+	const hasMultiAccount = managedAccounts.length >= 2;
+	const selectedAccount = hasMultiAccount
+		? ((accountId ? managedAccounts.find((a) => a.id === accountId) : undefined) ??
+			defaultAccountForAgent(accountsSnapshot, agentId) ??
+			null)
+		: null;
+	const selectedAccountTightest = selectedAccount
+		? tightestQuotaWindow(quotaForAccount(accountsSnapshot, agentId, selectedAccount.id))
+		: null;
 	const [agentMode, setAgentMode] = useState(false);
 	const [pickerOpen, setPickerOpen] = useState(false);
-	const [sheetPage, setSheetPage] = useState<"main" | "model" | "effort" | "runOn" | "project">(
-		"main",
-	);
+	const [sheetPage, setSheetPage] = useState<
+		"main" | "account" | "model" | "effort" | "runOn" | "project"
+	>("main");
 	const directProjectRef = useRef(false);
-	const capabilities = useAgentCapabilities(api, effortProjectId, agentId);
+	const capabilities = useAgentCapabilities(
+		api,
+		effortProjectId,
+		agentId,
+		undefined,
+		true,
+		hasMultiAccount ? accountId : null,
+	);
 	const modelState = useAgentModels(capabilities, modelSupported, model);
 	const filteredModels = filterAgentModels(modelState.models, modelQuery);
 	const effortState = useAgentEffort(
@@ -378,10 +421,20 @@ export function Composer({
 		setFiles([]);
 		const failed = await onSubmit(
 			agentMode
-				? { prompt: "", name: value, agentId, yolo, agentMode: true, open, files: sent }
+				? {
+						prompt: "",
+						name: value,
+						agentId,
+						...(hasMultiAccount && accountId ? { accountId } : {}),
+						yolo,
+						agentMode: true,
+						open,
+						files: sent,
+					}
 				: {
 						prompt: value,
 						agentId,
+						...(hasMultiAccount && accountId ? { accountId } : {}),
 						model: modelSupported && model ? model : undefined,
 						effort: effort ?? undefined,
 						yolo,
@@ -625,6 +678,14 @@ export function Composer({
 									<Text style={styles.chipTextOn} numberOfLines={1}>
 										{current.label.replace(/ Code$/, "")}
 									</Text>
+									{selectedAccount ? (
+										<Text style={styles.pillSecondary} numberOfLines={1}>
+											{selectedAccount.label}
+											{selectedAccountTightest
+												? ` ${formatQuotaPercent(selectedAccountTightest.usedPercent)}`
+												: ""}
+										</Text>
+									) : null}
 									{agentMode ? (
 										<Text style={styles.pillSecondary} numberOfLines={1}>
 											Agents
@@ -702,11 +763,13 @@ export function Composer({
 														? "Select agent"
 														: sheetPage === "project"
 															? "Project"
-															: sheetPage === "model"
-																? "Model"
-																: sheetPage === "effort"
-																	? "Effort"
-																	: "Run on"}
+															: sheetPage === "account"
+																? "Account"
+																: sheetPage === "model"
+																	? "Model"
+																	: sheetPage === "effort"
+																		? "Effort"
+																		: "Run on"}
 												</Text>
 												<View style={styles.sheetHeaderSpacer} />
 											</View>
@@ -772,6 +835,30 @@ export function Composer({
 																</View>
 															))}
 														</View>
+														{selectedAccount ? (
+															<Pressable
+																style={[styles.sheetCard, styles.sheetNavRow]}
+																onPress={() => setSheetPage("account")}
+																accessibilityRole="button"
+																accessibilityLabel={`Account, ${selectedAccount.label}`}
+															>
+																<Text style={styles.sheetRowTitle}>Account</Text>
+																<View style={styles.sheetNavRight}>
+																	<MobileQuotaRing
+																		usedPercent={selectedAccountTightest?.usedPercent ?? null}
+																		size={15}
+																		strokeWidth={2}
+																	/>
+																	<Text style={styles.sheetNavValue} numberOfLines={1}>
+																		{selectedAccount.label}
+																		{selectedAccountTightest
+																			? ` · ${formatQuotaPercent(selectedAccountTightest.usedPercent)}`
+																			: ""}
+																	</Text>
+																	<Feather name="chevron-right" size={17} color={C.faint} />
+																</View>
+															</Pressable>
+														) : null}
 														{!agentMode && modelState.available ? (
 															<Pressable
 																style={[styles.sheetCard, styles.sheetNavRow]}
@@ -851,6 +938,67 @@ export function Composer({
 															</View>
 														</View>
 													</>
+												)}
+												{sheetPage === "account" && hasMultiAccount && (
+													<View style={styles.sheetCard}>
+														{managedAccounts.map((acct, idx) => {
+															const q = quotaForAccount(accountsSnapshot, agentId, acct.id);
+															const tightest = tightestQuotaWindow(q);
+															const reset = tightest ? formatResetCountdown(tightest.resetsAt) : null;
+															const needsAuth = acct.authChecked && !acct.loggedIn;
+															const sub = needsAuth
+																? "Not signed in"
+																: [
+																		tightest
+																			? `${tightest.label} ${formatQuotaPercent(tightest.usedPercent)}${reset ? ` (${reset})` : ""}`
+																			: null,
+																		acct.email || acct.plan,
+																	]
+																		.filter(Boolean)
+																		.join(" · ");
+															const isSelected = selectedAccount?.id === acct.id;
+															return (
+																<View key={acct.id}>
+																	{idx > 0 && <View style={styles.sheetDivider} />}
+																	<Pressable
+																		style={styles.sheetRow}
+																		onPress={() => {
+																			setAccountId(acct.id);
+																			setSheetPage("main");
+																		}}
+																		accessibilityRole="radio"
+																		accessibilityState={{ selected: isSelected }}
+																	>
+																		<MobileQuotaRing
+																			usedPercent={tightest?.usedPercent ?? null}
+																			size={18}
+																			strokeWidth={2.2}
+																		/>
+																		<View style={styles.sheetRowText}>
+																			<Text style={styles.sheetRowTitle}>
+																				{acct.label}
+																				{acct.isDefault ? " · Default" : ""}
+																			</Text>
+																			{sub ? (
+																				<Text
+																					style={[
+																						styles.sheetRowSub,
+																						needsAuth && { color: C.amber },
+																					]}
+																					numberOfLines={1}
+																				>
+																					{sub}
+																				</Text>
+																			) : null}
+																		</View>
+																		{isSelected ? (
+																			<Feather name="check" size={18} color={C.ink} />
+																		) : null}
+																	</Pressable>
+																</View>
+															);
+														})}
+													</View>
 												)}
 												{sheetPage === "model" && (
 													<>
@@ -1150,6 +1298,76 @@ export function Composer({
 										</View>
 									</Pressable>
 								</Modal>
+								{selectedAccount && (
+									<>
+										<Pressable
+											style={styles.chip}
+											onPress={() => setAccountModalOpen(true)}
+											hitSlop={4}
+											accessibilityRole="button"
+											accessibilityLabel={`Account, ${selectedAccount.label}`}
+										>
+											<MobileQuotaRing
+												usedPercent={selectedAccountTightest?.usedPercent ?? null}
+												size={13}
+												strokeWidth={2}
+											/>
+											<Text style={styles.chipTextOn} numberOfLines={1}>
+												{selectedAccount.label}
+												{selectedAccountTightest
+													? ` · ${formatQuotaPercent(selectedAccountTightest.usedPercent)}`
+													: ""}
+											</Text>
+										</Pressable>
+										<Modal
+											visible={accountModalOpen}
+											transparent
+											animationType="fade"
+											onRequestClose={() => setAccountModalOpen(false)}
+										>
+											<Pressable
+												style={styles.backdrop}
+												onPress={() => setAccountModalOpen(false)}
+											>
+												<View style={styles.popover}>
+													{managedAccounts.map((acct) => {
+														const q = quotaForAccount(accountsSnapshot, agentId, acct.id);
+														const tightest = tightestQuotaWindow(q);
+														const isSelected = selectedAccount.id === acct.id;
+														return (
+															<Pressable
+																key={acct.id}
+																style={styles.popRow}
+																onPress={() => {
+																	setAccountId(acct.id);
+																	setAccountModalOpen(false);
+																}}
+															>
+																<MobileQuotaRing
+																	usedPercent={tightest?.usedPercent ?? null}
+																	size={16}
+																	strokeWidth={2}
+																/>
+																<View style={styles.popTextWrap}>
+																	<Text style={styles.popText}>
+																		{acct.label}
+																		{acct.isDefault ? " · Default" : ""}
+																	</Text>
+																	{tightest ? (
+																		<Text style={styles.popSub}>
+																			{tightest.label} {formatQuotaPercent(tightest.usedPercent)}
+																		</Text>
+																	) : null}
+																</View>
+																{isSelected ? <Text style={styles.popCheck}>✓</Text> : null}
+															</Pressable>
+														);
+													})}
+												</View>
+											</Pressable>
+										</Modal>
+									</>
+								)}
 								{!agentMode && (
 									<>
 										<ModelPicker

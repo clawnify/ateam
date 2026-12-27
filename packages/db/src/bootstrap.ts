@@ -73,6 +73,7 @@ export function bootstrap(db: SqliteExecutor): void {
 			id TEXT PRIMARY KEY,
 			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 			agent_id TEXT NOT NULL,
+			account_id TEXT,
 			terminal_id TEXT NOT NULL UNIQUE,
 			label TEXT,
 			agent_session_id TEXT,
@@ -218,6 +219,33 @@ export function bootstrap(db: SqliteExecutor): void {
 				created_at INTEGER
 			);
 			CREATE INDEX IF NOT EXISTS hosts_last_seen_idx ON hosts (last_seen);
+
+		CREATE TABLE IF NOT EXISTS agent_accounts (
+			id TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			label TEXT NOT NULL,
+			dir TEXT NOT NULL,
+			email TEXT,
+			plan TEXT,
+			org_name TEXT,
+			logged_in INTEGER NOT NULL DEFAULT 0,
+			is_default INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER,
+			last_used_at INTEGER
+		);
+		CREATE INDEX IF NOT EXISTS agent_accounts_agent_idx ON agent_accounts (agent_id);
+
+		CREATE TABLE IF NOT EXISTS account_quotas (
+			account_key TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			account_id TEXT NOT NULL,
+			source TEXT NOT NULL,
+			windows_json TEXT NOT NULL,
+			credits_json TEXT,
+			updated_at INTEGER NOT NULL,
+			error TEXT
+		);
+		CREATE INDEX IF NOT EXISTS account_quotas_agent_idx ON account_quotas (agent_id);
 	`);
 
 	// Migrations for databases created before a column existed. SQLite has no
@@ -278,6 +306,7 @@ export function bootstrap(db: SqliteExecutor): void {
 		"ALTER TABLE agent_sessions ADD COLUMN exit_reason TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN browser_route TEXT",
 		"ALTER TABLE agent_sessions ADD COLUMN label TEXT",
+		"ALTER TABLE agent_sessions ADD COLUMN account_id TEXT",
 		// Null until the first login-shell probe succeeds on this machine.
 		"ALTER TABLE settings ADD COLUMN login_path TEXT",
 		"ALTER TABLE settings ADD COLUMN installation_id TEXT",

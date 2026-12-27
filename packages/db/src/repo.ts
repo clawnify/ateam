@@ -12,6 +12,10 @@ import {
 	sql,
 } from "drizzle-orm";
 import {
+	type AccountQuotaRow,
+	accountQuotas,
+	type AgentAccount,
+	agentAccounts,
 	agentEvents,
 	agentSessions,
 	type BoardChange,
@@ -21,6 +25,8 @@ import {
 	hosts,
 	type Loop,
 	loops,
+	type NewAccountQuotaRow,
+	type NewAgentAccount,
 	type NewBoardChange,
 	type NewLoop,
 	type NewPeerMessage,
@@ -465,6 +471,8 @@ export const repo = {
 		s: {
 			taskId: string;
 			agentId: string;
+			/** Managed account profile id (null = host system default). */
+			accountId?: string | null;
 			terminalId: string;
 			label?: string | null;
 			cwd: string;
@@ -820,5 +828,95 @@ export const repo = {
 	/** Forget a host — drops only our metadata; ~/.ssh/config is untouched. */
 	deleteHost(db: AteamDb, hostAlias: string): void {
 		db.delete(hosts).where(eq(hosts.hostAlias, hostAlias)).run();
+	},
+
+	// ---- agent accounts & quotas (machine-local, v51) ----
+	listAgentAccounts(db: AteamDb, agentId?: string): AgentAccount[] {
+		const q = db.select().from(agentAccounts);
+		return (agentId ? q.where(eq(agentAccounts.agentId, agentId)) : q)
+			.orderBy(asc(agentAccounts.createdAt), asc(agentAccounts.id))
+			.all();
+	},
+
+	getAgentAccount(db: AteamDb, id: string): AgentAccount | undefined {
+		return db.select().from(agentAccounts).where(eq(agentAccounts.id, id)).get();
+	},
+
+	getDefaultAgentAccount(db: AteamDb, agentId: string): AgentAccount | undefined {
+		return db
+			.select()
+			.from(agentAccounts)
+			.where(and(eq(agentAccounts.agentId, agentId), eq(agentAccounts.isDefault, true)))
+			.get();
+	},
+
+	createAgentAccount(db: AteamDb, row: NewAgentAccount): AgentAccount {
+		return db.insert(agentAccounts).values(row).returning().get();
+	},
+
+	updateAgentAccount(
+		db: AteamDb,
+		id: string,
+		patch: Partial<Omit<NewAgentAccount, "id" | "agentId">>,
+	): AgentAccount | undefined {
+		db.update(agentAccounts).set(patch).where(eq(agentAccounts.id, id)).run();
+		return repo.getAgentAccount(db, id);
+	},
+
+	/**
+	 * Set which account new launches for `agentId` default to on this machine.
+	 * Pass `null` or `"default"` to restore the host's native system default.
+	 */
+	setDefaultAgentAccount(db: AteamDb, agentId: string, accountId: string | null): void {
+		db.transaction((tx) => {
+			tx.update(agentAccounts)
+				.set({ isDefault: false })
+				.where(eq(agentAccounts.agentId, agentId))
+				.run();
+			if (accountId && accountId !== "default") {
+				tx.update(agentAccounts)
+					.set({ isDefault: true })
+					.where(and(eq(agentAccounts.id, accountId), eq(agentAccounts.agentId, agentId)))
+					.run();
+			}
+		});
+	},
+
+	deleteAgentAccount(db: AteamDb, id: string): void {
+		db.delete(agentAccounts).where(eq(agentAccounts.id, id)).run();
+	},
+
+	listAccountQuotas(db: AteamDb, agentId?: string): AccountQuotaRow[] {
+		const q = db.select().from(accountQuotas);
+		return (agentId ? q.where(eq(accountQuotas.agentId, agentId)) : q).all();
+	},
+
+	getAccountQuota(db: AteamDb, key: string): AccountQuotaRow | undefined {
+		return db.select().from(accountQuotas).where(eq(accountQuotas.accountKey, key)).get();
+	},
+
+	upsertAccountQuota(db: AteamDb, row: NewAccountQuotaRow): AccountQuotaRow {
+		db.insert(accountQuotas)
+			.values(row)
+			.onConflictDoUpdate({
+				target: accountQuotas.accountKey,
+				set: {
+					source: row.source,
+					windowsJson: row.windowsJson,
+					creditsJson: row.creditsJson ?? null,
+					updatedAt: row.updatedAt,
+					error: row.error ?? null,
+				},
+			})
+			.run();
+		return db
+			.select()
+			.from(accountQuotas)
+			.where(eq(accountQuotas.accountKey, row.accountKey))
+			.get() as AccountQuotaRow;
+	},
+
+	deleteAccountQuota(db: AteamDb, key: string): void {
+		db.delete(accountQuotas).where(eq(accountQuotas.accountKey, key)).run();
 	},
 };

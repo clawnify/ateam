@@ -17,7 +17,10 @@ import { randomUUID } from "node:crypto";
 import { getAgent } from "@ateam/agents";
 import type { AgentSession, AteamDb, TaskQuestion } from "@ateam/db";
 import { repo } from "@ateam/db";
-import { handoffPrompt } from "@ateam/protocol";
+import {
+	handoffPrompt,
+	SYSTEM_DEFAULT_ACCOUNT_ID,
+} from "@ateam/protocol";
 
 /** The Ateam hook event for "this agent hit its usage limit". */
 export const LIMIT_EVENT = "Limit";
@@ -74,13 +77,29 @@ export function parseLimitHook(body: string): { matched: boolean; message?: stri
 	return message ? { matched: true, message } : { matched: true };
 }
 
+/** One candidate account of an agent that could take over after a limit hit. */
+export interface LimitAccountOption {
+	id: string;
+	label: string;
+	loggedIn: boolean;
+	/** Tightest active window utilization (0..100), or null when unknown. */
+	usedPercent: number | null;
+}
+
 export interface LimitDeps {
 	db: AteamDb;
 	notify(taskId: string): void;
 	/** Agents installed where the task runs: id and label. */
 	agents(): Promise<{ id: string; label: string }[]>;
+	/** Logged-in accounts configured on this host for `agentId`, with cached usage. */
+	accounts?(agentId: string): Promise<LimitAccountOption[]>;
 	/** Open `agentId` in a new tab of the task with `prompt` as its first instruction. */
-	spawn(taskId: string, agentId: string, prompt: string): Promise<unknown>;
+	spawn(
+		taskId: string,
+		agentId: string,
+		prompt: string,
+		accountId?: string | null,
+	): Promise<unknown>;
 }
 
 const CONTINUE = "Continue with ";
@@ -122,38 +141,88 @@ export class UsageLimits {
 		}
 		this.asked.add(session.terminalId);
 		let installed: { id: string; label: string }[];
+		let sameVendorAll: LimitAccountOption[];
 		try {
-			installed = await this.deps.agents();
+			[installed, sameVendorAll] = await Promise.all([
+				this.deps.agents(),
+				this.deps.accounts ? this.deps.accounts(session.agentId) : Promise.resolve([]),
+			]);
 		} catch (err) {
 			this.asked.delete(session.terminalId);
 			throw err;
 		}
-		// The user may have typed in the tab (or closed it) while agents() ran.
+		// The user may have typed in the tab (or closed it) while probes ran.
 		if (!this.asked.has(session.terminalId) || pendingFor(db, session)) return;
 		const from = label(session.agentId);
-		const others = installed.filter((a) => a.id !== session.agentId).slice(0, 3);
+		const currentAccountId = session.accountId || SYSTEM_DEFAULT_ACCOUNT_ID;
+		const currentAcct = sameVendorAll.find((a) => a.id === currentAccountId);
+		const fromDisplay =
+			sameVendorAll.length > 1 && currentAcct ? `${from} (${currentAcct.label})` : from;
+
+		const sameVendorOthers = sameVendorAll
+			.filter((a) => a.id !== currentAccountId && a.loggedIn)
+			.sort((a, b) => (a.usedPercent ?? 50) - (b.usedPercent ?? 50))
+			.slice(0, 2);
+		const crossVendorSlots = Math.max(1, 3 - sameVendorOthers.length);
+		const others = installed.filter((a) => a.id !== session.agentId).slice(0, crossVendorSlots);
 		const said = message?.trim() || "It hit its usage limit.";
-		const options = [...others.map((a) => `${CONTINUE}${a.label}`), WAIT];
+
+		const targets: Record<string, { agentId: string; accountId?: string | null }> = {};
+		const choiceItems: { label: string; description: string }[] = [];
+
+		for (const acct of sameVendorOthers) {
+			const pct = acct.usedPercent != null ? ` · ${Math.round(acct.usedPercent)}% used` : "";
+			let optLabel = `${CONTINUE}${from} (${acct.label}${pct})`;
+			if (optLabel in targets) {
+				const slug = acct.id.includes(":") ? acct.id.slice(acct.id.indexOf(":") + 1) : acct.id;
+				optLabel = `${CONTINUE}${from} (${acct.label} [${slug}]${pct})`;
+			}
+			targets[optLabel] = {
+				agentId: session.agentId,
+				accountId: acct.id,
+			};
+			choiceItems.push({
+				label: optLabel,
+				description: `Opens a fresh ${from} tab on ${acct.label}, reads the branch, pull request, uncommitted files and earlier turns with get_handoff, and carries on.`,
+			});
+		}
+
+		for (const a of others) {
+			const optLabel = `${CONTINUE}${a.label}`;
+			targets[optLabel] = { agentId: a.id };
+			choiceItems.push({
+				label: optLabel,
+				description: `${a.label} reads the branch, the pull request, the uncommitted files and the latest messages with get_handoff, then carries on.`,
+			});
+		}
+
+		const options = [...choiceItems.map((c) => c.label), WAIT];
+		const hasAlternatives = choiceItems.length > 0;
 		repo.enqueueTaskQuestion(db, session.taskId, {
 			id: randomUUID(),
 			askedAt: now,
 			kind: "handoff",
-			handoff: { terminalId: session.terminalId, agentId: session.agentId, message: said },
-			text: `**${from} hit its usage limit** and stopped.\n\n> ${said}\n\n${
-				others.length
-					? "Continue with another agent? It opens in a new tab of this task, on the same branch and files, and starts by reading where the work stopped."
-					: "No other coding agent is installed where this task runs, so it waits for the limit to reset."
+			handoff: {
+				terminalId: session.terminalId,
+				agentId: session.agentId,
+				accountId: session.accountId ?? null,
+				message: said,
+				targets,
+			},
+			text: `**${fromDisplay} hit its usage limit** and stopped.\n\n> ${said}\n\n${
+				hasAlternatives
+					? sameVendorOthers.length > 0
+						? "Continue with another account or agent? It opens in a new tab of this task, on the same branch and files, and starts by reading where the work stopped."
+						: "Continue with another agent? It opens in a new tab of this task, on the same branch and files, and starts by reading where the work stopped."
+					: "No other coding agent or account is available where this task runs, so it waits for the limit to reset."
 			}`,
 			options,
 			allowText: false,
 			choices: [
-				...others.map((a) => ({
-					label: `${CONTINUE}${a.label}`,
-					description: `${a.label} reads the branch, the pull request, the uncommitted files and the latest messages with get_handoff, then carries on.`,
-				})),
+				...choiceItems,
 				{
 					label: WAIT,
-					description: `${from} stays as it is. Type in its tab once the limit resets.`,
+					description: `${fromDisplay} stays as it is. Type in its tab once the limit resets.`,
 				},
 			],
 		});
@@ -203,16 +272,21 @@ export class UsageLimits {
 		if (!q.options.includes(picked)) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
 		this.answering.add(q.id);
 		try {
-			const agents = await this.deps.agents();
-			const to = agents.find((a) => picked === `${CONTINUE}${a.label}`);
-			if (!to) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
+			let target = q.handoff?.targets?.[picked];
+			if (!target) {
+				const agents = await this.deps.agents();
+				const to = agents.find((a) => picked === `${CONTINUE}${a.label}`);
+				if (to) target = { agentId: to.id };
+			}
+			if (!target) throw new Error(`Pick one of: ${q.options.join(", ")}.`);
 			await this.deps.spawn(
 				req.taskId,
-				to.id,
+				target.agentId,
 				handoffPrompt({
 					from: q.handoff ? label(q.handoff.agentId) : null,
 					why: q.handoff?.message,
 				}),
+				target.accountId,
 			);
 			repo.removeTaskQuestion(db, req.taskId, q.id, { column: "running", isUnread: false });
 			this.deps.notify(req.taskId);

@@ -9,7 +9,7 @@ import { handoffPrompt } from "@ateam/protocol";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/src/schema";
 import * as effortDiscovery from "../src/agent-effort";
-import { peerToken } from "../src/agent-setup";
+import { claudeLaunchSettingsJson, peerToken } from "../src/agent-setup";
 import { FollowUps } from "../src/follow-ups";
 import { BOARD_INSTRUCTIONS } from "../src/hooks/board-mcp";
 import { ensureLoginEnv, resetLoginPathRefresh } from "../src/login-env";
@@ -33,8 +33,8 @@ function createTestDb(): AteamDb {
 	return drizzle(sqlite, { schema }) as unknown as AteamDb;
 }
 
-// The no-bypass guard every Claude launch carries (agents registry `guardFlag`).
-const G = `--settings '{"permissions":{"disableBypassPermissionsMode":"disable"}}'`;
+// The merged no-bypass + statusLine settings flag every Claude conversation carries.
+const guardSettings = () => `--settings '${claudeLaunchSettingsJson(services.hooksDir)}'`;
 
 let db: AteamDb;
 let services: Services;
@@ -142,7 +142,10 @@ describe("the launch line", () => {
 				agentId: "claude",
 				effort: "low",
 			});
-			expect(read).toHaveBeenCalledWith("codex", repo.getTask(db, taskId)?.worktreePath);
+			expect(read).toHaveBeenCalledWith("codex", repo.getTask(db, taskId)?.worktreePath, {
+				accountKey: "default",
+				accountEnv: {},
+			});
 			expect(codex.effort).toBe("high");
 			expect(launches[0]?.args.at(-1)).toContain(`-c model_reasoning_effort='"high"'`);
 			expect(claude.effort).toBe("max");
@@ -233,7 +236,7 @@ describe("the launch line", () => {
 describe("the no-bypass guard on the launch line", () => {
 	it("Auto off carries it and leaves the mode to the user's settings", async () => {
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude", prompt: "go" });
-		expect(spawned?.command).toStartWith(`claude ${G} --session-id `);
+		expect(spawned?.command).toStartWith(`claude ${guardSettings()} --session-id `);
 		expect(spawned?.command).not.toInclude("--permission-mode");
 	});
 
@@ -244,12 +247,12 @@ describe("the no-bypass guard on the launch line", () => {
 			prompt: "go",
 			yolo: true,
 		});
-		expect(spawned?.command).toStartWith(`claude --permission-mode auto ${G} `);
+		expect(spawned?.command).toStartWith(`claude --permission-mode auto ${guardSettings()} `);
 	});
 
 	it("a resume carries it too", async () => {
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude", resume: true });
-		expect(spawned?.command).toStartWith(`claude --continue ${G}`);
+		expect(spawned?.command).toStartWith(`claude --continue ${guardSettings()}`);
 	});
 });
 
@@ -300,7 +303,7 @@ describe("spawnAgentInTask on resume", () => {
 			prompt: "[Ateam] Message from the Lead",
 			standIn: true,
 		});
-		expect(spawned?.command).toStartWith(`claude ${G} --session-id `);
+		expect(spawned?.command).toStartWith(`claude ${guardSettings()} --session-id `);
 		const session = repo.listSessionsByTask(db, taskId)[0];
 		expect(session?.agentSessionId).toBe(session?.terminalId);
 		const task = repo.getTask(db, taskId);
@@ -492,7 +495,7 @@ describe("peer messaging on the launch line", () => {
 		});
 		expect(repo.getTask(db, taskId)).toMatchObject({ column: "running", agentStatus: "running" });
 		expect(launches[0]?.args.at(-1)).toContain(
-			`claude --resume 'conv-1' ${G} '[Ateam] Message from ...'`,
+			`claude --resume 'conv-1' ${guardSettings()} '[Ateam] Message from ...'`,
 		);
 		// The task's description stays what the user started it with.
 		expect(repo.getTask(db, taskId)?.description ?? null).toBeNull();

@@ -17,6 +17,8 @@ const macReadinessPing = JSON.stringify({
 	params: { _meta: { "ateam/browser-ready": true } },
 });
 const metadata = new Set(["initialize", "notifications/initialized", "tools/list", "ping"]);
+// Tools that name no tab, so they can run on a browser the session just moved to.
+const tabless = new Set(["tabs_list", "tabs_create"]);
 
 function toolError(id: unknown, text: string): BrowserReply {
 	return {
@@ -27,6 +29,13 @@ function toolError(id: unknown, text: string): BrowserReply {
 			result: { isError: true, content: [{ type: "text", text }] },
 		}),
 	};
+}
+
+/** A tool's result, with a line for the agent about the browser it came from. */
+function withNote(reply: BrowserReply, text: string): BrowserReply {
+	const msg = JSON.parse(reply.body);
+	msg.result.content = [...(msg.result.content ?? []), { type: "text", text }];
+	return { ...reply, body: JSON.stringify(msg) };
 }
 
 /** Settles with `work`, or rejects once the agent stops waiting. A host that never
@@ -41,8 +50,15 @@ function whileWaited<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 	});
 }
 
-function isOwn(session: AgentSession) {
+/** On the box's own browser because the preferred one was unavailable, not by choice. */
+function isFallback(session: AgentSession) {
+	return session.browserRoute === "fallback" || session.browserRoute === "fallback-new";
+}
+
+/** Whether this session drives the box's own browser. */
+export function isOwn(session: AgentSession) {
 	return (
+		isFallback(session) ||
 		session.browserRoute === "own" ||
 		session.browserRoute === "own-new" ||
 		session.browserRoute === "own-unavailable"
@@ -74,7 +90,9 @@ async function offlineDiscovery(msg: JsonRpcMessage, host: string): Promise<Brow
 		: { status: 200, body: JSON.stringify(discovery.body) };
 }
 
-/** The task keeps its preferred host. Only this live terminal can be switched.
+/** The task keeps its preferred host. Only this live terminal can be switched, by the
+ * user or by itself: to the box's own browser when the preferred one is unavailable, and
+ * back when the agent next opens a tab and the preferred one answers.
  * Changing profiles is exclusive with dispatch so an action the agent still waits on cannot
  * land across a switch. One it gave up on no longer counts: its result reaches nobody. */
 export class SessionBrowsers {
@@ -105,6 +123,75 @@ export class SessionBrowsers {
 		this.notify(session.taskId);
 	}
 
+	/** Rejects unless that browser answers now. Runs no browser action. */
+	private async probe(session: AgentSession, host: string, target: "own" | "preferred") {
+		const { taskId, terminalId } = session;
+		const request =
+			target === "own"
+				? this.local.call("taskwindow", ping, () => true)
+				: this.route.request(
+						host,
+						"taskwindow",
+						host.startsWith("mac:") ? macReadinessPing : ping,
+						{ taskId, terminalId },
+					);
+		const probe = await withTimeout(request, 8000, "browser readiness check");
+		if (probe.status === 401 || probe.status === 403)
+			throw new Error("Check TaskWindow pairing on the browser host.");
+		const response = probe.status === 200 && JSON.parse(probe.body);
+		if (!response || response.id !== 1 || !response.result || response.error)
+			throw new Error("The browser did not answer the readiness check.");
+		if (
+			target === "preferred" &&
+			host.startsWith("mac:") &&
+			response.result._meta?.["ateam/browser-ready"] !== true
+		)
+			throw new Error("Update Ateam on the Mac so it can confirm Chrome is connected.");
+	}
+
+	/** Whether that browser answers now. Rejects once the agent stops waiting, so a call
+	 *  it gave up on moves nothing. */
+	private async answers(
+		session: AgentSession,
+		host: string,
+		target: "own" | "preferred",
+		signal: AbortSignal,
+	) {
+		signal.throwIfAborted();
+		return whileWaited(this.probe(session, host, target), signal).then(
+			() => true,
+			() => {
+				signal.throwIfAborted();
+				return false;
+			},
+		);
+	}
+
+	private hold(terminalId: string) {
+		this.busy.set(terminalId, (this.busy.get(terminalId) ?? 0) + 1);
+	}
+
+	private release(terminalId: string) {
+		const count = (this.busy.get(terminalId) ?? 1) - 1;
+		if (count) this.busy.set(terminalId, count);
+		else this.busy.delete(terminalId);
+	}
+
+	/** Whether a session that fell back can return now: the preferred browser answers,
+	 *  and nothing else this session asked for is still running on the box's own. */
+	private async canReturn(session: AgentSession, host: string, signal: AbortSignal) {
+		const { terminalId } = session;
+		if (this.busy.has(terminalId)) return false;
+		this.hold(terminalId);
+		try {
+			return (
+				(await this.answers(session, host, "preferred", signal)) && this.busy.get(terminalId) === 1
+			);
+		} finally {
+			this.release(terminalId);
+		}
+	}
+
 	async select(taskId: string, terminalId: string, target: unknown) {
 		const { session, host } = this.current(terminalId);
 		if (session.taskId !== taskId || (target !== "own" && target !== "preferred"))
@@ -113,27 +200,7 @@ export class SessionBrowsers {
 			throw new Error("A browser request is still in progress. Wait and retry in a moment.");
 		this.switching.add(terminalId);
 		try {
-			const request =
-				target === "own"
-					? this.local.call("taskwindow", ping, () => true)
-					: this.route.request(
-							host,
-							"taskwindow",
-							host.startsWith("mac:") ? macReadinessPing : ping,
-							{ taskId, terminalId },
-						);
-			const probe = await withTimeout(request, 8000, "browser readiness check");
-			if (probe.status === 401 || probe.status === 403)
-				throw new Error("Check TaskWindow pairing on the browser host.");
-			const response = probe.status === 200 && JSON.parse(probe.body);
-			if (!response || response.id !== 1 || !response.result || response.error)
-				throw new Error("The browser did not answer the readiness check.");
-			if (
-				target === "preferred" &&
-				host.startsWith("mac:") &&
-				response.result._meta?.["ateam/browser-ready"] !== true
-			)
-				throw new Error("Update Ateam on the Mac so it can confirm Chrome is connected.");
+			await this.probe(session, host, target);
 			this.current(terminalId);
 			this.update(session, target === "own" ? "own-new" : "preferred-new");
 		} catch (error) {
@@ -145,7 +212,16 @@ export class SessionBrowsers {
 		}
 	}
 
-	async call(terminalId: string, service: BrowserService, body: string, signal: AbortSignal) {
+	/** `moved`: this call just changed browser. `note` tells the agent; `from` is the route
+	 *  a return to the preferred browser left, to put back if it fails. The call is not
+	 *  moved again, so a browser that answers but can't act ends in one try. */
+	async call(
+		terminalId: string,
+		service: BrowserService,
+		body: string,
+		signal: AbortSignal,
+		moved?: { note: string; from?: "fallback" | "fallback-new" },
+	): Promise<BrowserReply> {
 		const { session, host } = this.current(terminalId);
 		signal.throwIfAborted();
 		if (this.switching.has(terminalId))
@@ -155,25 +231,38 @@ export class SessionBrowsers {
 		const action = msg?.method === "tools/call";
 		if (own && service === "desktop")
 			throw new Error("Using the box browser. Desktop control is unavailable in this mode.");
-		const needsContext = session.browserRoute && session.browserRoute !== "own";
-		if (
-			service === "taskwindow" &&
-			action &&
-			needsContext &&
-			msg.params?.name !== "tabs_list" &&
-			msg.params?.name !== "tabs_create"
-		) {
+		const needsContext =
+			session.browserRoute && session.browserRoute !== "own" && session.browserRoute !== "fallback";
+		if (service === "taskwindow" && action && needsContext && !tabless.has(msg.params?.name)) {
 			const reason =
 				session.browserRoute === "setup"
 					? "Check browser sharing and TaskWindow pairing on the host."
 					: session.browserRoute === "unavailable" || session.browserRoute === "own-unavailable"
 						? "Browser unavailable. Wait and retry in a bit."
-						: `This session switched to the ${own ? "box" : "preferred"} browser.`;
+						: isFallback(session)
+							? "The preferred browser is unavailable, so this session switched to the box’s own browser."
+							: `This session switched to the ${own ? "box" : "preferred"} browser.`;
 			return toolError(
 				msg.id,
 				reason +
 					" List the browser’s tabs with tabs_list or open a fresh tab with tabs_create before continuing.",
 			);
+		}
+		// Back to the preferred browser where the agent starts afresh, never under a
+		// page it is working on.
+		if (
+			!moved &&
+			service === "taskwindow" &&
+			action &&
+			msg.params?.name === "tabs_create" &&
+			isFallback(session) &&
+			(await this.canReturn(session, host, signal))
+		) {
+			this.update(session, "preferred-new");
+			return this.call(terminalId, service, body, signal, {
+				note: "The preferred browser is available again, so this session is back on it. Tabs opened in the box’s own browser stay in that one and can’t be used from here.",
+				from: session.browserRoute === "fallback" ? "fallback" : "fallback-new",
+			});
 		}
 		const send = (payload: string, requestSignal?: AbortSignal) =>
 			own
@@ -220,7 +309,7 @@ export class SessionBrowsers {
 			// A metadata deadline says nothing about whether an action can reach Chrome.
 			return offlineDiscovery(msg, discoveryHost);
 		}
-		this.busy.set(terminalId, (this.busy.get(terminalId) ?? 0) + 1);
+		this.hold(terminalId);
 		try {
 			// Scoped Mac tool schemas omit TaskWindow's sessionToken. Give calls on
 			// the box a consistent local group even with those schemas cached in the CLI.
@@ -244,19 +333,62 @@ export class SessionBrowsers {
 					)
 				)
 					throw new Error("The TaskWindow extension disconnected.");
-				if (result && !result.isError) this.update(session, own ? "own" : null);
+				if (result && !result.isError)
+					this.update(session, isFallback(session) ? "fallback" : own ? "own" : null);
+				// On a tool's own error too (a bad argument): it is the only time the agent hears of it.
+				if (result && moved) return withNote(reply, moved.note);
 			}
 			return reply;
 		} catch (error) {
 			if (service !== "taskwindow" || signal.aborted) throw error;
 			const reason = error instanceof Error ? error.message : String(error);
-			if (/permission was declined|unknown mac browser operation|invalid .*request/i.test(reason))
-				throw error;
+			if (/unknown mac browser operation|invalid .*request/i.test(reason)) throw error;
+			const declined = /permission was declined/i.test(reason);
+			// One failed action is not a browser that is away: TaskWindow's extension
+			// reconnects on its own, and the agent's page is still there a moment later.
+			// A second one in a row, or a browser the session just tried to return to, is.
+			const again =
+				!!moved || session.browserRoute === "unavailable" || session.browserRoute === "setup";
+			if (
+				!own &&
+				action &&
+				(await this.answers(session, host, "own", signal)) &&
+				(declined || again || !(await this.answers(session, host, "preferred", signal)))
+			) {
+				// It was on the box's browser until this call: it stays as it was, tabs and all.
+				if (moved?.from) {
+					const picked = moved.from === "fallback" ? "own" : "own-new";
+					this.update(session, declined ? picked : moved.from);
+					return this.call(terminalId, service, body, signal, {
+						note: `The preferred browser is unavailable (${reason}), so this session stays on the box’s own browser.`,
+					});
+				}
+				// A no to the Mac's Chrome is an answer, so it holds like a pick of Own.
+				this.update(session, declined ? "own-new" : "fallback-new");
+				const now = `The preferred browser is unavailable (${reason}), so this session now uses the box’s own browser, which has its own sign-ins. Tabs from before are in the other browser.`;
+				if (tabless.has(msg.params?.name))
+					return this.call(terminalId, service, body, signal, { note: now });
+				return toolError(
+					msg.id,
+					`${now} This action was not repeated, and it may have happened there. List the tabs here with tabs_list or open a fresh one with tabs_create before continuing.`,
+				);
+			}
+			if (declined) throw error;
 			const setup =
 				/turned off|make this box private|pairing|install the browser|update TaskWindow/i.test(
 					reason,
 				);
-			this.update(session, own ? "own-unavailable" : setup ? "setup" : "unavailable");
+			this.update(
+				session,
+				// With neither browser, a session that fell back tries the preferred one first again.
+				isFallback(session)
+					? "unavailable"
+					: own
+						? "own-unavailable"
+						: setup
+							? "setup"
+							: "unavailable",
+			);
 			const text = setup
 				? reason
 				: `${own ? "Box" : "Preferred"} browser unavailable. Wait and retry in a bit. ${reason}`;
@@ -267,9 +399,7 @@ export class SessionBrowsers {
 				);
 			throw new Error(text);
 		} finally {
-			const count = (this.busy.get(terminalId) ?? 1) - 1;
-			if (count) this.busy.set(terminalId, count);
-			else this.busy.delete(terminalId);
+			this.release(terminalId);
 		}
 	}
 }
