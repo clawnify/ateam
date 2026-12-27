@@ -135,10 +135,13 @@ function dial() {
     socket.on('error', () => { socket.destroy(); setTimeout(dial, 100); });
     socket.on('data', chunk => {
         input += chunk;
-        const end = input.indexOf('\n');
-        if (end < 0) return;
+        // The reply by its id: an engine still starting can send an event first.
+        const lines = input.split('\n');
+        input = lines.pop();
+        const line = lines.find(l => l.startsWith('{"t":"res","id":1,'));
+        if (!line) return;
         try {
-            const reply = JSON.parse(input.slice(0, end));
+            const reply = JSON.parse(line);
             if (!reply.ok || !reply.result?.protocolVersion || reply.result.release !== expected) process.exit(1);
             console.log(JSON.stringify(reply));
             socket.destroy();
