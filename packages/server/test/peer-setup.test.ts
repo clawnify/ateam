@@ -84,6 +84,156 @@ describe("Ateam's Claude mod", () => {
 		expect(module).toContain("/inbox/user");
 	});
 
+	/** The shipped module, run against a stand-in `$`: `batches` waiting in the
+	 *  inbox (d1, d2, ...), whose submits settle when the test says so. */
+	async function runMod({
+		batches = 1,
+		abort,
+	}: {
+		batches?: number;
+		abort?: (args: { turnId: string }) => Promise<void>;
+	} = {}) {
+		const file = join(dir, "hooks", "claude-mod", "hooks", "register.js");
+		// A copy per run: the module keeps its state for as long as it is loaded.
+		const copy = join(dir, `mod-${crypto.randomUUID()}.mjs`);
+		await writeFile(copy, await readFile(file, "utf8"));
+		// biome-ignore lint/suspicious/noExplicitAny: Claude Code's hook signatures.
+		const hooks: Record<string, (...args: any[]) => any> = {};
+		// biome-ignore lint/suspicious/noExplicitAny: as above.
+		(await import(copy)).register((name: string, hook: any) => {
+			hooks[name] = hook;
+		});
+		const aborted: string[] = [];
+		const acks: string[] = [];
+		const submits: { resolve: (r: { drop?: string }) => void; reject: (e: Error) => void }[] = [];
+		let handed = 0;
+		const $ = {
+			env: { get: async () => "1" },
+			clock: { after: (_ms: number, next: () => void) => void setTimeout(next, 0) },
+			http: {
+				fetch: async (url: string) => {
+					if (url.includes("/ack?")) {
+						acks.push(url);
+						return { status: 204 };
+					}
+					if (handed === batches) return new Promise(() => {});
+					handed++;
+					return { status: 200, text: JSON.stringify({ deliveryId: `d${handed}`, text: "yes" }) };
+				},
+			},
+			prompt: {
+				submit: () =>
+					new Promise((resolve, reject) => {
+						submits.push({ resolve, reject });
+					}),
+			},
+			turn: {
+				abort:
+					abort ??
+					(async ({ turnId }: { turnId: string }) => {
+						aborted.push(turnId);
+					}),
+			},
+		};
+		/** One request to the model, returning what reached Claude Code. */
+		const step = async (e: { turnId: string; index: number; agentId?: string }) => {
+			const hook = hooks["turn.step"];
+			if (!hook) throw new Error("no turn.step hook");
+			const chunks: string[] = [];
+			const next = async function* () {
+				yield "reply";
+			};
+			for await (const c of hook($, e, next)) chunks.push(c);
+			return chunks;
+		};
+		const tick = () => new Promise((r) => setTimeout(r, 5));
+		const start = async () => {
+			await hooks["session.start"]?.($, {}, async () => {});
+			await tick();
+		};
+		return {
+			step,
+			start,
+			aborted,
+			acks,
+			settle: async (n: number, r: { drop?: string } | Error) => {
+				if (r instanceof Error) submits[n]?.reject(r);
+				else submits[n]?.resolve(r);
+				await tick();
+			},
+		};
+	}
+
+	test("ends the running turn at its next step for a waiting prompt", async () => {
+		const mod = await runMod();
+		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
+		expect(mod.aborted).toEqual([]);
+
+		await mod.start();
+		// A subagent's step is not the main turn's.
+		await mod.step({ turnId: "sub", index: 3, agentId: "a1" });
+		// A first step may be the prompt's own turn, not acked yet: ending it
+		// would leave the user's words unanswered.
+		await mod.step({ turnId: "t2", index: 0 });
+		expect(mod.aborted).toEqual([]);
+		await mod.step({ turnId: "t1", index: 2 });
+		expect(mod.aborted).toEqual(["t1"]);
+
+		await mod.settle(0, {});
+		expect(mod.acks.at(-1)).toContain("entered=1");
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(mod.aborted).toEqual(["t1"]);
+	});
+
+	test("a prompt Claude dropped or refused ends no later turn", async () => {
+		for (const outcome of [{ drop: "the session was stopped" }, new Error("refused")]) {
+			const mod = await runMod();
+			await mod.start();
+			await mod.settle(0, outcome);
+			expect(mod.acks.at(-1)).toContain("entered=0");
+			await mod.step({ turnId: "t1", index: 1 });
+			expect(mod.aborted).toEqual([]);
+		}
+	});
+
+	test("a prompt that never settles ends one turn, not every turn after it", async () => {
+		const mod = await runMod();
+		await mod.start();
+		await mod.step({ turnId: "t1", index: 1 });
+		await mod.step({ turnId: "t2", index: 1 });
+		await mod.step({ turnId: "t2", index: 2 });
+		expect(mod.aborted).toEqual(["t1"]);
+	});
+
+	test("two waiting prompts end the turn once, and both are acked", async () => {
+		const mod = await runMod({ batches: 2 });
+		await mod.start();
+		await mod.step({ turnId: "t1", index: 1 });
+		await mod.settle(0, {});
+		await mod.settle(1, {});
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(mod.aborted).toEqual(["t1"]);
+		expect(mod.acks.map((u) => /deliveryId=(\w+)&entered=(\d)/.exec(u)?.slice(1))).toEqual([
+			["d1", "1"],
+			["d2", "1"],
+		]);
+	});
+
+	test("the turn goes on when Claude refuses to end it, and the next step tries again", async () => {
+		const tried: string[] = [];
+		const mod = await runMod({
+			abort: async ({ turnId }) => {
+				tried.push(turnId);
+				if (tried.length === 1) throw new Error("not the running turn");
+			},
+		});
+		await mod.start();
+		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
+		await mod.step({ turnId: "t1", index: 2 });
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(tried).toEqual(["t1", "t1"]);
+	});
+
 	// Every running Claude task watches this folder and reloads the mod on a change.
 	test("an unchanged rewrite leaves the files alone", async () => {
 		const file = join(dir, "hooks", "claude-mod", "hooks", "register.js");

@@ -428,6 +428,12 @@ const OPENCODE_TUI_PLUGIN = `export default { id: "ateam.inbox", tui: async (api
  * "NOT USER INPUT", so an agent rightly refuses an approval that came that way.
  * Messages from agents and the Lead keep the hook (see peer-messages.ts).
  *
+ * That submit waits for the running turn to end, which can take many minutes,
+ * so the mod ends the turn itself at its next step (`$.turn.abort`): no running
+ * tool is cut off, no Stop fires, and Claude goes on in the prompt's turn. Not
+ * `wait: false`, which enters the running turn but speaks for no person: auto
+ * mode then blocks what the user just approved (measured on 2.1.358).
+ *
  * It long-polls `/inbox/user/wait` (a 20 s window: Claude Code ends one
  * `$.http.fetch` call at 30 s) and acks each batch once Claude says the prompt
  * entered, or not (dropped after an Esc). Every hop is its own `$.clock.after`,
@@ -474,11 +480,26 @@ function ack($, cfg, deliveryId, entered, drop) {
   return $.http.fetch(url, { method: 'POST', headers: cfg.headers }).catch(() => {})
 }
 
+// The prompts handed to Claude that have not started. Each ends a running turn
+// once at most: one that never settles must not end every turn after it.
+const waiting = new Set()
+
 function submit($, cfg, batch) {
-  // Resolves when the turn starts (after any running one), or with a drop.
-  $.prompt.submit({ text: batch.text, asUser: true })
-    .then((r) => ack($, cfg, batch.deliveryId, !(r && r.drop), r && r.drop))
-    .catch(() => ack($, cfg, batch.deliveryId, false))
+  // Resolves when the turn starts, or with a drop. Claude starts it once the
+  // session is idle; the turn.step hook below makes that the next step.
+  const sent = $.prompt.submit({ text: batch.text, asUser: true })
+  const prompt = { endedTurn: false }
+  waiting.add(prompt)
+  sent.then(
+    (r) => {
+      waiting.delete(prompt)
+      return ack($, cfg, batch.deliveryId, !(r && r.drop), r && r.drop)
+    },
+    () => {
+      waiting.delete(prompt)
+      return ack($, cfg, batch.deliveryId, false)
+    },
+  )
 }
 
 function poll($, cfg, misses) {
@@ -502,6 +523,26 @@ function poll($, cfg, misses) {
 }
 
 export function register(on) {
+  // Claude is about to ask the model for its next step: the tools of the last
+  // one are done, so ending the turn here stops no work, and a waiting prompt
+  // starts at once with everything so far above it. Never on a turn's first
+  // step: that may be the prompt's own turn, whose submit has not resolved yet.
+  on('turn.step', async function* ($, e, next) {
+    if (e.index > 0 && !e.agentId) {
+      // Claude starts all of them together once the turn is over.
+      const due = [...waiting].filter((p) => !p.endedTurn)
+      if (due.length > 0) {
+        due.forEach((p) => { p.endedTurn = true })
+        try {
+          await $.turn.abort({ turnId: e.turnId })
+        } catch {
+          // Refused, or no such call: try at the next step, else at the turn's end.
+          due.forEach((p) => { p.endedTurn = false })
+        }
+      }
+    }
+    return yield* next(e)
+  })
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const port = await $.env.get('ATEAM_HOOK_PORT')
