@@ -480,20 +480,22 @@ function ack($, cfg, deliveryId, entered, drop) {
   return $.http.fetch(url, { method: 'POST', headers: cfg.headers }).catch(() => {})
 }
 
-// Prompts handed to Claude whose turn has not started yet.
-let queued = 0
+// The batches handed to Claude that are still to end a running turn. Each does
+// so once at most: a prompt that never settles must not end every turn after it.
+const waiting = new Set()
 
 function submit($, cfg, batch) {
   // Resolves when the turn starts, or with a drop. Claude starts it once the
   // session is idle; the turn.step hook below makes that the next step.
-  queued++
-  $.prompt.submit({ text: batch.text, asUser: true }).then(
+  const sent = $.prompt.submit({ text: batch.text, asUser: true })
+  waiting.add(batch.deliveryId)
+  sent.then(
     (r) => {
-      queued--
+      waiting.delete(batch.deliveryId)
       return ack($, cfg, batch.deliveryId, !(r && r.drop), r && r.drop)
     },
     () => {
-      queued--
+      waiting.delete(batch.deliveryId)
       return ack($, cfg, batch.deliveryId, false)
     },
   )
@@ -525,7 +527,9 @@ export function register(on) {
   // starts at once with everything so far above it. Never on a turn's first
   // step: that may be the prompt's own turn, whose submit has not resolved yet.
   on('turn.step', async function* ($, e, next) {
-    if (queued > 0 && e.index > 0 && e.agentId === undefined) {
+    if (waiting.size > 0 && e.index > 0 && !e.agentId) {
+      // Every prompt waiting now starts together once the turn is over.
+      waiting.clear()
       try {
         await $.turn.abort({ turnId: e.turnId })
       } catch {

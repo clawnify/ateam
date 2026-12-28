@@ -84,9 +84,15 @@ describe("Ateam's Claude mod", () => {
 		expect(module).toContain("/inbox/user");
 	});
 
-	/** The shipped module, run against a stand-in `$`: one batch waiting in the
-	 *  inbox, whose submit settles when the test says so. */
-	async function runMod(abort?: (args: { turnId: string }) => Promise<void>) {
+	/** The shipped module, run against a stand-in `$`: `batches` waiting in the
+	 *  inbox (d1, d2, ...), whose submits settle when the test says so. */
+	async function runMod({
+		batches = 1,
+		abort,
+	}: {
+		batches?: number;
+		abort?: (args: { turnId: string }) => Promise<void>;
+	} = {}) {
 		const file = join(dir, "hooks", "claude-mod", "hooks", "register.js");
 		// A copy per run: the module keeps its state for as long as it is loaded.
 		const copy = join(dir, `mod-${crypto.randomUUID()}.mjs`);
@@ -99,8 +105,8 @@ describe("Ateam's Claude mod", () => {
 		});
 		const aborted: string[] = [];
 		const acks: string[] = [];
-		let settle: (r: { drop?: string }) => void = () => {};
-		let handed = false;
+		const submits: { resolve: (r: { drop?: string }) => void; reject: (e: Error) => void }[] = [];
+		let handed = 0;
 		const $ = {
 			env: { get: async () => "1" },
 			clock: { after: (_ms: number, next: () => void) => void setTimeout(next, 0) },
@@ -110,12 +116,17 @@ describe("Ateam's Claude mod", () => {
 						acks.push(url);
 						return { status: 204 };
 					}
-					if (handed) return new Promise(() => {});
-					handed = true;
-					return { status: 200, text: JSON.stringify({ deliveryId: "d1", text: "yes" }) };
+					if (handed === batches) return new Promise(() => {});
+					handed++;
+					return { status: 200, text: JSON.stringify({ deliveryId: `d${handed}`, text: "yes" }) };
 				},
 			},
-			prompt: { submit: () => new Promise((resolve) => (settle = resolve)) },
+			prompt: {
+				submit: () =>
+					new Promise((resolve, reject) => {
+						submits.push({ resolve, reject });
+					}),
+			},
 			turn: {
 				abort:
 					abort ??
@@ -145,8 +156,9 @@ describe("Ateam's Claude mod", () => {
 			start,
 			aborted,
 			acks,
-			settle: async (r: { drop?: string }) => {
-				settle(r);
+			settle: async (n: number, r: { drop?: string } | Error) => {
+				if (r instanceof Error) submits[n]?.reject(r);
+				else submits[n]?.resolve(r);
 				await tick();
 			},
 		};
@@ -167,24 +179,51 @@ describe("Ateam's Claude mod", () => {
 		await mod.step({ turnId: "t1", index: 2 });
 		expect(mod.aborted).toEqual(["t1"]);
 
-		await mod.settle({});
+		await mod.settle(0, {});
 		expect(mod.acks.at(-1)).toContain("entered=1");
 		await mod.step({ turnId: "t2", index: 1 });
 		expect(mod.aborted).toEqual(["t1"]);
 	});
 
-	test("a dropped prompt ends no later turn", async () => {
+	test("a prompt Claude dropped or refused ends no later turn", async () => {
+		for (const outcome of [{ drop: "the session was stopped" }, new Error("refused")]) {
+			const mod = await runMod();
+			await mod.start();
+			await mod.settle(0, outcome);
+			expect(mod.acks.at(-1)).toContain("entered=0");
+			await mod.step({ turnId: "t1", index: 1 });
+			expect(mod.aborted).toEqual([]);
+		}
+	});
+
+	test("a prompt that never settles ends one turn, not every turn after it", async () => {
 		const mod = await runMod();
 		await mod.start();
-		await mod.settle({ drop: "the session was stopped" });
-		expect(mod.acks.at(-1)).toContain("entered=0");
 		await mod.step({ turnId: "t1", index: 1 });
-		expect(mod.aborted).toEqual([]);
+		await mod.step({ turnId: "t2", index: 1 });
+		await mod.step({ turnId: "t2", index: 2 });
+		expect(mod.aborted).toEqual(["t1"]);
+	});
+
+	test("two waiting prompts end the turn once, and both are acked", async () => {
+		const mod = await runMod({ batches: 2 });
+		await mod.start();
+		await mod.step({ turnId: "t1", index: 1 });
+		await mod.settle(0, {});
+		await mod.settle(1, {});
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(mod.aborted).toEqual(["t1"]);
+		expect(mod.acks.map((u) => /deliveryId=(\w+)&entered=(\d)/.exec(u)?.slice(1))).toEqual([
+			["d1", "1"],
+			["d2", "1"],
+		]);
 	});
 
 	test("the turn goes on when Claude refuses to end it", async () => {
-		const mod = await runMod(async () => {
-			throw new Error("not the running turn");
+		const mod = await runMod({
+			abort: async () => {
+				throw new Error("not the running turn");
+			},
 		});
 		await mod.start();
 		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
