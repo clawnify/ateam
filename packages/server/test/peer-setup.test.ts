@@ -219,14 +219,19 @@ describe("Ateam's Claude mod", () => {
 		]);
 	});
 
-	test("the turn goes on when Claude refuses to end it", async () => {
+	test("the turn goes on when Claude refuses to end it, and the next step tries again", async () => {
+		const tried: string[] = [];
 		const mod = await runMod({
-			abort: async () => {
-				throw new Error("not the running turn");
+			abort: async ({ turnId }) => {
+				tried.push(turnId);
+				if (tried.length === 1) throw new Error("not the running turn");
 			},
 		});
 		await mod.start();
 		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
+		await mod.step({ turnId: "t1", index: 2 });
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(tried).toEqual(["t1", "t1"]);
 	});
 
 	// Every running Claude task watches this folder and reloads the mod on a change.

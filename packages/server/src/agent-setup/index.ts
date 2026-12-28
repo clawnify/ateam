@@ -480,22 +480,23 @@ function ack($, cfg, deliveryId, entered, drop) {
   return $.http.fetch(url, { method: 'POST', headers: cfg.headers }).catch(() => {})
 }
 
-// The batches handed to Claude that are still to end a running turn. Each does
-// so once at most: a prompt that never settles must not end every turn after it.
+// The prompts handed to Claude that have not started. Each ends a running turn
+// once at most: one that never settles must not end every turn after it.
 const waiting = new Set()
 
 function submit($, cfg, batch) {
   // Resolves when the turn starts, or with a drop. Claude starts it once the
   // session is idle; the turn.step hook below makes that the next step.
   const sent = $.prompt.submit({ text: batch.text, asUser: true })
-  waiting.add(batch.deliveryId)
+  const prompt = { endedTurn: false }
+  waiting.add(prompt)
   sent.then(
     (r) => {
-      waiting.delete(batch.deliveryId)
+      waiting.delete(prompt)
       return ack($, cfg, batch.deliveryId, !(r && r.drop), r && r.drop)
     },
     () => {
-      waiting.delete(batch.deliveryId)
+      waiting.delete(prompt)
       return ack($, cfg, batch.deliveryId, false)
     },
   )
@@ -527,13 +528,17 @@ export function register(on) {
   // starts at once with everything so far above it. Never on a turn's first
   // step: that may be the prompt's own turn, whose submit has not resolved yet.
   on('turn.step', async function* ($, e, next) {
-    if (waiting.size > 0 && e.index > 0 && !e.agentId) {
-      // Every prompt waiting now starts together once the turn is over.
-      waiting.clear()
-      try {
-        await $.turn.abort({ turnId: e.turnId })
-      } catch {
-        // Not the running turn, or no such call: it waits for the turn to end.
+    if (e.index > 0 && !e.agentId) {
+      // Claude starts all of them together once the turn is over.
+      const due = [...waiting].filter((p) => !p.endedTurn)
+      if (due.length > 0) {
+        due.forEach((p) => { p.endedTurn = true })
+        try {
+          await $.turn.abort({ turnId: e.turnId })
+        } catch {
+          // Refused, or no such call: try at the next step, else at the turn's end.
+          due.forEach((p) => { p.endedTurn = false })
+        }
       }
     }
     return yield* next(e)
