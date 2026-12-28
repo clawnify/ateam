@@ -84,6 +84,112 @@ describe("Ateam's Claude mod", () => {
 		expect(module).toContain("/inbox/user");
 	});
 
+	/** The shipped module, run against a stand-in `$`: one batch waiting in the
+	 *  inbox, whose submit settles when the test says so. */
+	async function runMod(abort?: (args: { turnId: string }) => Promise<void>) {
+		const file = join(dir, "hooks", "claude-mod", "hooks", "register.js");
+		// A copy per run: the module keeps its state for as long as it is loaded.
+		const copy = join(dir, `mod-${crypto.randomUUID()}.mjs`);
+		await writeFile(copy, await readFile(file, "utf8"));
+		// biome-ignore lint/suspicious/noExplicitAny: Claude Code's hook signatures.
+		const hooks: Record<string, (...args: any[]) => any> = {};
+		// biome-ignore lint/suspicious/noExplicitAny: as above.
+		(await import(copy)).register((name: string, hook: any) => {
+			hooks[name] = hook;
+		});
+		const aborted: string[] = [];
+		const acks: string[] = [];
+		let settle: (r: { drop?: string }) => void = () => {};
+		let handed = false;
+		const $ = {
+			env: { get: async () => "1" },
+			clock: { after: (_ms: number, next: () => void) => void setTimeout(next, 0) },
+			http: {
+				fetch: async (url: string) => {
+					if (url.includes("/ack?")) {
+						acks.push(url);
+						return { status: 204 };
+					}
+					if (handed) return new Promise(() => {});
+					handed = true;
+					return { status: 200, text: JSON.stringify({ deliveryId: "d1", text: "yes" }) };
+				},
+			},
+			prompt: { submit: () => new Promise((resolve) => (settle = resolve)) },
+			turn: {
+				abort:
+					abort ??
+					(async ({ turnId }: { turnId: string }) => {
+						aborted.push(turnId);
+					}),
+			},
+		};
+		/** One request to the model, returning what reached Claude Code. */
+		const step = async (e: { turnId: string; index: number; agentId?: string }) => {
+			const hook = hooks["turn.step"];
+			if (!hook) throw new Error("no turn.step hook");
+			const chunks: string[] = [];
+			const next = async function* () {
+				yield "reply";
+			};
+			for await (const c of hook($, e, next)) chunks.push(c);
+			return chunks;
+		};
+		const tick = () => new Promise((r) => setTimeout(r, 5));
+		const start = async () => {
+			await hooks["session.start"]?.($, {}, async () => {});
+			await tick();
+		};
+		return {
+			step,
+			start,
+			aborted,
+			acks,
+			settle: async (r: { drop?: string }) => {
+				settle(r);
+				await tick();
+			},
+		};
+	}
+
+	test("ends the running turn at its next step for a waiting prompt", async () => {
+		const mod = await runMod();
+		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
+		expect(mod.aborted).toEqual([]);
+
+		await mod.start();
+		// A subagent's step is not the main turn's.
+		await mod.step({ turnId: "sub", index: 3, agentId: "a1" });
+		// A first step may be the prompt's own turn, not acked yet: ending it
+		// would leave the user's words unanswered.
+		await mod.step({ turnId: "t2", index: 0 });
+		expect(mod.aborted).toEqual([]);
+		await mod.step({ turnId: "t1", index: 2 });
+		expect(mod.aborted).toEqual(["t1"]);
+
+		await mod.settle({});
+		expect(mod.acks.at(-1)).toContain("entered=1");
+		await mod.step({ turnId: "t2", index: 1 });
+		expect(mod.aborted).toEqual(["t1"]);
+	});
+
+	test("a dropped prompt ends no later turn", async () => {
+		const mod = await runMod();
+		await mod.start();
+		await mod.settle({ drop: "the session was stopped" });
+		expect(mod.acks.at(-1)).toContain("entered=0");
+		await mod.step({ turnId: "t1", index: 1 });
+		expect(mod.aborted).toEqual([]);
+	});
+
+	test("the turn goes on when Claude refuses to end it", async () => {
+		const mod = await runMod(async () => {
+			throw new Error("not the running turn");
+		});
+		await mod.start();
+		expect(await mod.step({ turnId: "t1", index: 1 })).toEqual(["reply"]);
+	});
+
 	// Every running Claude task watches this folder and reloads the mod on a change.
 	test("an unchanged rewrite leaves the files alone", async () => {
 		const file = join(dir, "hooks", "claude-mod", "hooks", "register.js");

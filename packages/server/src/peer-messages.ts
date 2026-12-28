@@ -81,7 +81,9 @@
  * 2.1.316). They go in through Ateam's Claude mod instead, loaded with
  * `--plugin-dir` (agent-setup), which long-polls `/inbox/user/wait` and submits
  * each batch with `$.prompt.submit({ asUser: true })`: Claude reads it exactly
- * as typed input, and its own provenance counts it as a person. A batch is
+ * as typed input, and its own provenance counts it as a person. Claude holds
+ * such a prompt until its turn ends, so the mod ends a running turn at its next
+ * step, and the agent goes on with the user's words in hand. A batch is
  * leased to the mod until it acks that the prompt entered the session. After
  * an Esc, Claude refuses mod prompts until someone types: words refused that
  * way go in by restarting the session with them as its prompt (unless someone
