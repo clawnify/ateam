@@ -65,6 +65,12 @@ export function isOwn(session: AgentSession) {
 	);
 }
 
+/** Where a resumed conversation starts: on the box's own browser if it was picked there,
+ *  with its tabs to list again (they are grouped by session). Else on the preferred one. */
+export function resumedRoute(prior: AgentSession | undefined): AgentSession["browserRoute"] {
+	return prior && isOwn(prior) && !isFallback(prior) ? "own-new" : null;
+}
+
 async function offlineDiscovery(msg: JsonRpcMessage, host: string): Promise<BrowserReply> {
 	const tools = host.startsWith("mac:")
 		? catalog.tools

@@ -479,6 +479,8 @@ export const repo = {
 			pid?: number;
 			/** The harness's own conversation id, when we know it. */
 			agentSessionId?: string | null;
+			/** The browser it starts on; null is the task's preferred one. */
+			browserRoute?: (typeof agentSessions.$inferInsert)["browserRoute"];
 			/** "running" for a launch that starts work; omitted, the row starts idle. */
 			status?: (typeof agentSessions.$inferInsert)["status"];
 		},

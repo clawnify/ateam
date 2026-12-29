@@ -396,13 +396,15 @@ This can incur provider charges around the clock. If you stop the host manually,
 start it before using the shared browser again. The other boxes need no provider
 credentials.
 
-New tasks use the selected host. An existing task keeps its original browser when
-you move the Lead chat. Each agent gets its own tabs under TaskWindow’s default
-tab policy. Site sign-ins and sign-outs affect the shared profile. A URL using
-`localhost` opens on the browser host. For example, to test a dev server on
-the box running the task, open a URL reachable from the host. Screenshots saved to disk also
-land on the host. Open the task’s Browser panel from a desktop or phone connected
-to that host to watch or take over.
+New tasks use the selected host. An existing task keeps its original browser when you
+move the Lead chat. A task that started before its box had a shared browser gets the two
+tabs the next time it is opened with none of its agents running. A conversation that
+already used the box's Chrome stays on **Own** until you choose the other tab. Each
+agent gets its own tabs under TaskWindow’s default tab policy. Site sign-ins and
+sign-outs affect the shared profile. A URL using `localhost` opens on the browser host.
+For example, to test a dev server on the box running the task, open a URL reachable from
+the host. Screenshots saved to disk also land on the host. Open the task’s Browser panel
+from a desktop or phone connected to that host to watch or take over.
 
 A session uses the preferred browser while it is available, and the box's own Chrome
 while it is not: when the Mac is asleep, locked or offline, its Chrome is closed, or
@@ -425,12 +427,12 @@ tab asks you to try again while the agent is still waiting on a browser action,
 but not after it gave up on one. If a click or submission lost its reply,
 inspect the page before repeating it.
 
-Choose **Own** to keep this session on the task box's installed Chrome. It has
-its own tabs and signed-in accounts, and its screen shows as a miniature under
-the tabs. A box without Chrome greys **Own** out once you try it. Choosing
-**Mac** switches this session back only after the preferred browser answers.
-Other sessions keep their browser. The next Mac browser action requires
-approval if the previous grant has ended.
+Choose **Own** to keep this session on the task box's installed Chrome, including after
+Ateam closes it for being idle and you reopen it. It has its own tabs and signed-in
+accounts, and its screen shows as a miniature under the tabs. A box without Chrome greys
+**Own** out once you try it. Choosing **Mac** switches this session back only after the
+preferred browser answers. Other sessions keep their browser. The next Mac browser
+action requires approval if the previous grant has ended.
 
 To stop sharing, drag that box's wire off, or choose **Use its own Chrome** in its
 **···** menu. If the box is offline,
