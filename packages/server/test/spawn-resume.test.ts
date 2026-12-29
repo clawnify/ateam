@@ -177,6 +177,10 @@ describe("the launch line", () => {
 				levels: ["low", "high"],
 				models: [{ id: "sonnet", label: "Sonnet", levels: ["low", "high"] }],
 			});
+		// An Antigravity launch writes its plugin into the home it is given: never the
+		// developer's own, whose running Ateam uses that plugin.
+		const realHome = process.env.HOME;
+		process.env.HOME = services.hooksDir;
 		try {
 			const matched = await spawnAgentInTask(services, () => {}, {
 				taskId,
@@ -198,6 +202,7 @@ describe("the launch line", () => {
 			expect(launches[1]?.args.at(-1)).not.toContain("--model");
 			expect(launches[1]?.args.at(-1)).toContain("--effort 'high'");
 		} finally {
+			process.env.HOME = realHome;
 			read.mockRestore();
 		}
 	});

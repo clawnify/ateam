@@ -273,9 +273,9 @@ export class PtyClient extends EventEmitter {
 	}
 
 	write(terminalId: string, data: string): void {
-		// Every write is a viewer's keystrokes (the engine never types into a
-		// pane). Escape-only writes are the terminal reporting focus or arrow
-		// keys, not someone composing a prompt.
+		// Every write is a viewer's keystrokes, or their answer from a card typed
+		// into the agent's dialog (antigravity-questions.ts). Escape-only writes are
+		// the terminal reporting focus or arrow keys, not someone composing a prompt.
 		if (!data.startsWith("\x1b")) this.inputAt.set(terminalId, Date.now());
 		this.send({ t: "write", terminalId, data: b64(data) });
 	}

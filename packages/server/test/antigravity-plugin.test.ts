@@ -26,11 +26,17 @@ describe("ensureAntigravityPlugin", () => {
 		const servers = JSON.parse(read("mcp_config.json")).mcpServers;
 		expect(Object.keys(servers)).toEqual(["ateam_board", "desktop", "taskwindow"]);
 		expect(servers.ateam_board.tools).toEqual({ ask_user: { eager: true } });
-		expect(Object.keys(JSON.parse(read("hooks.json")).ateam)).toEqual([
+		const hooks = JSON.parse(read("hooks.json")).ateam;
+		expect(Object.keys(hooks)).toEqual([
 			"SessionStart",
 			"PreInvocation",
 			"Stop",
+			"PreToolUse",
+			"PostToolUse",
 		]);
+		// Every other tool runs without a hook process of ours in front of it.
+		expect(hooks.PreToolUse[0].matcher).toBe("ask_question");
+		expect(hooks.PostToolUse[0].matcher).toBe("ask_question");
 		expect(JSON.parse(read("plugin.json")).name).toBe("ateam-board");
 	});
 
@@ -72,12 +78,15 @@ describe("outside an Ateam terminal", () => {
 			expect(run(server.args[1]!, {})).toBe("");
 	});
 
-	test("each hook answers an empty object", async () => {
+	test("each hook answers an empty object, and lets a question through", async () => {
 		await ensureAntigravityPlugin(home);
-		for (const [handler] of Object.values(JSON.parse(read("hooks.json")).ateam) as {
+		const { PreToolUse, PostToolUse, ...flat } = JSON.parse(read("hooks.json")).ateam;
+		for (const [handler] of [...Object.values(flat), PostToolUse[0].hooks] as {
 			command: string;
 		}[][])
 			expect(run(handler!.command, {})).toBe("{}\n");
+		// agy before 1.5.30 takes an answer without a decision as a refusal.
+		expect(run(PreToolUse[0].hooks[0].command, {})).toBe('{"decision":"allow"}\n');
 	});
 
 	test("the bridge exits for a server this terminal was not given", async () => {

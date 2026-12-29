@@ -21,6 +21,9 @@
  * question, and answered with `updatedInput.answers` keyed by question text.
  * Verified on Claude Code 2.1.316: that closes the terminal's dialog and the
  * agent gets the answers; a plain allow leaves the dialog up, unanswered.
+ *
+ * Antigravity's ask_question gets the same cards, but no hook is held for it:
+ * its answers go to `submit` (antigravity-questions.ts).
  */
 import { randomUUID } from "node:crypto";
 import { type AteamDb, repo, type TaskQuestion } from "@ateam/db";
@@ -33,6 +36,10 @@ export interface PermissionAsk {
 	toolInput: Record<string, unknown>;
 	/** Claude's own "don't ask again" rules for this call, when it has them. */
 	suggestions: unknown[];
+	/** No hook waits on this question: once every card is answered, `submit` puts
+	 *  the answers (one per question, as the cards gave them) into the agent's own
+	 *  dialog. When it rejects, the last card stays up. */
+	submit?: (questions: AskedQuestion[], answers: (string | string[])[]) => Promise<void>;
 }
 
 /** The hook's stdout: Claude's PermissionRequest decision, or null for none. */
@@ -52,7 +59,7 @@ export type PermissionDecision = {
 export const ASK_TOOL = "AskUserQuestion";
 
 /** One question of an AskUserQuestion call, as Claude hands it over. */
-interface AskedQuestion {
+export interface AskedQuestion {
 	question: string;
 	header: string;
 	options: { label: string; description?: string; preview?: string }[];
@@ -81,23 +88,24 @@ export function parseQuestions(input: Record<string, unknown>): AskedQuestion[] 
 	return out;
 }
 
-const RECOMMENDED = /\s*\(recommended\)\s*$/i;
+/** Claude ends the option it recommends with this; Antigravity starts it so. */
+const RECOMMENDED = /^\s*\(recommended\)\s*|\s*\(recommended\)\s*$/i;
 
-/** Question `i` of the call as a card: Claude's "(Recommended)" label suffix
- *  becomes the badge, and option previews are drawn under the question. */
+/** An option's label as its card shows it, the recommendation left to the badge. */
+export const cardLabel = (label: string) => label.replace(RECOMMENDED, "") || label;
+
+/** Question `i` of the call as a card: a "(Recommended)" in a label becomes the
+ *  badge, and option previews are drawn under the question. */
 function askCard(qs: AskedQuestion[], i: number): Omit<TaskQuestion, "id" | "askedAt"> {
 	const q = qs[i] as AskedQuestion;
 	const choices = q.options.map((o) => ({
-		label: o.label.replace(RECOMMENDED, "") || o.label,
+		label: cardLabel(o.label),
 		...(o.description ? { description: o.description } : {}),
 		...(RECOMMENDED.test(o.label) ? { recommended: true } : {}),
 	}));
 	const previews = q.options
 		.filter((o) => typeof o.preview === "string" && o.preview.trim())
-		.map(
-			(o) =>
-				`**${o.label.replace(RECOMMENDED, "")}**\n\n\`\`\`\n${fence(o.preview as string)}\n\`\`\``,
-		);
+		.map((o) => `**${cardLabel(o.label)}**\n\n\`\`\`\n${fence(o.preview as string)}\n\`\`\``);
 	const step = qs.length > 1 ? `*${q.header || "Question"} · ${i + 1} of ${qs.length}*\n\n` : "";
 	return {
 		text: [step + q.question, ...previews].join("\n\n").slice(0, MAX_QUESTION),
@@ -125,13 +133,17 @@ interface Pending {
 	suggestions: unknown[];
 	askedAt: number;
 	resolve: (d: PermissionDecision) => void;
-	timer: ReturnType<typeof setTimeout>;
+	/** Set while a hook is held; a `submit` question waits as long as its dialog. */
+	timer?: ReturnType<typeof setTimeout>;
+	submit?: PermissionAsk["submit"];
 	/** An AskUserQuestion call: its input, its questions, the answers so far
 	 *  and which question's card is up. `questionId` follows that card. */
 	asked?: {
 		input: Record<string, unknown>;
 		questions: AskedQuestion[];
 		answers: Record<string, string>;
+		/** The same answers as the cards gave them, in order. */
+		given: (string | string[])[];
 		index: number;
 	};
 }
@@ -234,8 +246,12 @@ export class PermissionBridge {
 			suggestions: a.suggestions,
 			askedAt: question.askedAt,
 			resolve,
-			timer: setTimeout(() => this.release(p), this.deps.holdMs ?? HOLD_MS),
-			...(questions ? { asked: { input: a.toolInput, questions, answers: {}, index: 0 } } : {}),
+			...(a.submit
+				? { submit: a.submit }
+				: { timer: setTimeout(() => this.release(p), this.deps.holdMs ?? HOLD_MS) }),
+			...(questions
+				? { asked: { input: a.toolInput, questions, answers: {}, given: [], index: 0 } }
+				: {}),
 		};
 		this.pending.set(question.id, p);
 		// The hook's connection dropped (Claude cancelled it): nothing to answer any more.
@@ -250,19 +266,17 @@ export class PermissionBridge {
 	/**
 	 * The user decided in an Ateam client. Throws when the prompt is no longer
 	 * waiting (answered in the terminal, timed out, or the app restarted), so the
-	 * client says so instead of looking like it worked.
+	 * client says so instead of looking like it worked. Returns a promise only for
+	 * the last answer of a `submit` question, settled once the dialog took it.
 	 */
-	answer(questionId: string, value: string | string[] | null): void {
+	answer(questionId: string, value: string | string[] | null): void | Promise<void> {
 		const p = this.pending.get(questionId);
 		if (!p) throw new Error("That prompt is no longer waiting. Answer it in the task's terminal.");
 		if (value === null) {
 			this.release(p);
 			return;
 		}
-		if (p.asked) {
-			this.answerAsked(p, p.asked, value);
-			return;
-		}
+		if (p.asked) return this.answerAsked(p, p.asked, value);
 		const answer = Array.isArray(value) ? value[0] : value;
 		let decision: PermissionDecision;
 		if (answer === ALLOW || answer === ALLOW_ALWAYS) {
@@ -288,12 +302,20 @@ export class PermissionBridge {
 
 	/** One question of an AskUserQuestion call answered: the next one gets its
 	 *  card, and the last one hands Claude every answer at once. */
-	private answerAsked(p: Pending, asked: NonNullable<Pending["asked"]>, value: string | string[]) {
+	private answerAsked(
+		p: Pending,
+		asked: NonNullable<Pending["asked"]>,
+		value: string | string[],
+	): void | Promise<void> {
 		const { db, notify } = this.deps;
 		const q = asked.questions[asked.index] as AskedQuestion;
 		// Claude's own form: a multi-select answer is its labels joined with ", ".
 		const text = Array.isArray(value) ? value.join(", ") || "None" : value.trim();
 		if (!text) throw new Error("Pick an option or type an answer.");
+		const given = [...asked.given, Array.isArray(value) ? value : text.slice(0, MAX_ANSWER)];
+		if (p.submit && given.length === asked.questions.length)
+			return p.submit(asked.questions, given).then(() => this.finish(p, null, "running"));
+		asked.given = given;
 		asked.answers[q.question] = text.slice(0, MAX_ANSWER);
 		asked.index++;
 		if (asked.index < asked.questions.length) {
