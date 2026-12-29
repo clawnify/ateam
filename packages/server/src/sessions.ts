@@ -55,6 +55,7 @@ import {
 } from "./login-env";
 import { liveAgent } from "./pty/agent-quit";
 import type { Services } from "./services";
+import { resumedRoute } from "./session-browsers";
 import { labelTask } from "./task-labels";
 import { askConfiguredTextModel } from "./text-model";
 import { clearWaiting, isFiredWait } from "./waits";
@@ -437,6 +438,29 @@ export function adoptReportedConversation(
 }
 
 /**
+ * The browser this task prefers, set at a launch and then kept. Null while its box
+ * has none to share, and its agents then drive the box's own Chrome directly.
+ *
+ * A task that started that way gets one at the first launch after its box does, so its
+ * sessions can switch. Not while such an agent still runs: nothing can move it, and the
+ * browser tabs would say it had. Conversations that used the box's Chrome stay there
+ * until the user picks the other browser.
+ */
+function pinBrowserHost(services: Services, taskId: string): string | null {
+	const { db, browserRoute, pty } = services;
+	const task = repo.getTask(db, taskId);
+	if (task?.browserHost) return task.browserHost;
+	const host = browserRoute?.defaultHost();
+	if (!host) return null;
+	const earlier = repo.listSessionsByTask(db, taskId).filter((s) => s.agentId !== "shell");
+	if (earlier.some((s) => liveAgent(s, (id) => pty.has(id)))) return null;
+	repo.updateTask(db, taskId, { browserHost: host });
+	if (task?.browserUsedAt != null)
+		for (const s of earlier) repo.updateSession(db, s.id, { browserRoute: "own" });
+	return host;
+}
+
+/**
  * Launch a coding agent in a task's worktree and record the session.
  *
  * A resume never puts a second agent on a conversation that already has one.
@@ -678,14 +702,11 @@ async function launchAgent(
 	services.worktreeGuard.assertWritable(task.id);
 
 	const terminalId = randomUUID();
-	// Pin a new task before its first launch. An older task with existing tabs
-	// keeps its local profile across upgrades and resumes.
-	const browserHost =
-		repo.getTask(services.db, task.id)?.browserHost ??
-		(services.browserRoute &&
-		!repo.listSessionsByTask(services.db, task.id).some((s) => s.agentId !== "shell")
-			? services.browserRoute.defaultHost()
-			: null);
+	const browserHost = pinBrowserHost(services, task.id);
+	// Read after the pin, which may have just put this conversation on the box's browser.
+	const browserRoute = resumedRoute(
+		priorSession && repo.getSessionByTerminal(services.db, priorSession.terminalId),
+	);
 	const token = peerToken(services.peerSecret, terminalId);
 	const relay = (service: "desktop" | "taskwindow") => ({
 		url: `http://127.0.0.1:${services.hookPort}/shared-browser/${terminalId}/${service}`,
@@ -697,7 +718,6 @@ async function launchAgent(
 			: undefined
 		: desktopMcpConfig(services.userDataDir);
 	const taskwindow = browserHost ? relay("taskwindow") : taskwindowMcpConfig(services.userDataDir);
-	if (browserHost && !task.browserHost) repo.updateTask(services.db, task.id, { browserHost });
 	// The conversation this tab holds. On a fresh launch we mint it — the
 	// terminal id doubles as the agent's session id, so the tab can be resumed
 	// by name later. A restore carries the id it was handed: the PTY is new, the
@@ -843,6 +863,7 @@ async function launchAgent(
 		accountId,
 		terminalId,
 		agentSessionId,
+		browserRoute,
 		cwd: task.worktreePath,
 		// A launch with something to do is work from the moment it spawns, which is
 		// what lets its box stay awake for it (isWorking). A resume, or a pane with
