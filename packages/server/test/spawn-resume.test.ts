@@ -208,6 +208,24 @@ describe("the launch line", () => {
 			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBeUndefined();
 		});
 
+		// The dispatcher restores a tab whose conversation id was never recorded this way.
+		it("a restored tab with no known conversation keeps its browser only if one is found", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			const restore = async (found: string | null) => {
+				repo.updateSession(db, older.id, { agentSessionId: null });
+				exit(older.id);
+				services.latestSession = async () => ({ ok: true, id: found });
+				const input = { taskId, agentId: "codex", resume: true };
+				const { terminalId } = await spawnAgentInTask(services, () => {}, input, older.id);
+				const row = repo.getSessionByTerminal(db, terminalId);
+				if (!row) throw new Error("no session");
+				exit(row.id);
+				return toSessionDTO(row).browserRoute;
+			};
+			expect(await restore(null)).toBeUndefined();
+			expect(await restore("22222222-2222-4222-8222-222222222222")).toBe("own");
+		});
+
 		it("waits while an agent wired to the box's browser still runs: tabs could not move it", async () => {
 			services.pty.has = (terminalId) => terminalId === older.terminalId;
 			await launch({ prompt: "second tab" });
