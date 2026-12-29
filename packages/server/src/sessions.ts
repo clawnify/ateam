@@ -703,9 +703,17 @@ async function launchAgent(
 
 	const terminalId = randomUUID();
 	const browserHost = pinBrowserHost(services, task.id);
-	// Read after the pin, which may have just put this conversation on the box's browser.
+	// The conversation is settled by now (priorSession was only asked for), and the pin may
+	// have just put it on the box's browser. None when this turned out to be a new one.
 	const browserRoute = resumedRoute(
-		priorSession && repo.getSessionByTerminal(services.db, priorSession.terminalId),
+		repo
+			.listSessionsByTask(services.db, task.id)
+			.find((s) =>
+				restoreRowId
+					? s.id === restoreRowId
+					: s.agentId === agent.id &&
+						(resumeSessionId ? s.agentSessionId === resumeSessionId : resumeNewest),
+			),
 	);
 	const token = peerToken(services.peerSecret, terminalId);
 	const relay = (service: "desktop" | "taskwindow") => ({

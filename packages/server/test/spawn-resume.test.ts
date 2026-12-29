@@ -125,7 +125,11 @@ describe("the launch line", () => {
 	describe("a task older than its box's shared browser", () => {
 		const MAC = "mac:lead";
 		const CONVERSATION = "11111111-1111-4111-8111-111111111111";
-		const launch = async (input: { prompt?: string; resumeSessionId?: string }) => {
+		const launch = async (input: {
+			prompt?: string;
+			resume?: boolean;
+			resumeSessionId?: string;
+		}) => {
 			const { terminalId } = await spawnAgentInTask(services, () => {}, {
 				taskId,
 				agentId: "codex",
@@ -186,6 +190,22 @@ describe("the launch line", () => {
 			const fresh = await launch({ prompt: "something else" });
 			expect(spawned?.command).toContain("/shared-browser/");
 			expect(toSessionDTO(fresh).browserRoute).toBeUndefined();
+		});
+
+		it("follows the conversation a resume finds, not the task's newest tab", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			const newer = await launch({ prompt: "something else" });
+			exit(newer.id);
+			services.latestSession = async () => ({ ok: true, id: CONVERSATION });
+			const found = await launch({ resume: true });
+			expect(found.agentSessionId).toBe(CONVERSATION);
+			expect(toSessionDTO(found).browserRoute).toBe("own");
+
+			// Nothing to resume: a new conversation, whatever the last one was on.
+			exit(found.id);
+			services.latestSession = async () => ({ ok: true, id: null });
+			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBeUndefined();
 		});
 
 		it("waits while an agent wired to the box's browser still runs: tabs could not move it", async () => {
