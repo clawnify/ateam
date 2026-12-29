@@ -704,13 +704,15 @@ async function launchAgent(
 	const terminalId = randomUUID();
 	const browserHost = pinBrowserHost(services, task.id);
 	// The conversation is settled by now (priorSession was only asked for), and the pin may
-	// have just put it on the box's browser. Its row by its id, or else the tab it was asked
-	// for, as not every id is recorded. None when this turned out to be a new conversation.
+	// have just put it on the box's browser. Its row by its id, or else, as not every id is
+	// recorded, the tab it was asked for or one that may hold it. None for a new conversation.
 	const rows = repo.listSessionsByTask(services.db, task.id).filter((s) => s.agentId === agent.id);
 	const resumed =
 		resumeSessionId || resumeNewest
 			? (rows.find((s) => resumeSessionId && s.agentSessionId === resumeSessionId) ??
-				rows.find((s) => !restoreRowId || s.id === restoreRowId))
+				rows.find((s) =>
+					restoreRowId ? s.id === restoreRowId : !resumeSessionId || !s.agentSessionId,
+				))
 			: undefined;
 	const browserRoute = resumedRoute(resumed);
 	const token = peerToken(services.peerSecret, terminalId);

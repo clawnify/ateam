@@ -208,6 +208,21 @@ describe("the launch line", () => {
 			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBeUndefined();
 		});
 
+		it("a conversation with no recorded tab takes the browser of one that may be it, never another's", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			services.latestSession = async () => ({
+				ok: true,
+				id: "22222222-2222-4222-8222-222222222222",
+			});
+			const other = await launch({ resume: true });
+			expect(toSessionDTO(other).browserRoute).toBeUndefined();
+
+			repo.updateSession(db, other.id, { agentSessionId: null, browserRoute: "own" });
+			exit(other.id);
+			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBe("own");
+		});
+
 		// The dispatcher restores a tab whose conversation id was never recorded this way.
 		it("a restored tab with no known conversation keeps its browser only if one is found", async () => {
 			repo.updateTask(db, taskId, { browserUsedAt: T0 });
