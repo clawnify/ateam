@@ -112,6 +112,9 @@ export function askAgent(
 				finish(stdout);
 			}
 		});
+		// The CLI can be gone before it reads the prompt (not installed, say). The
+		// broken pipe is then an error here, and unheard it ends the engine.
+		child.stdin.on("error", () => {});
 		if (transport === "stdin") {
 			child.stdin.end(prompt);
 		} else {

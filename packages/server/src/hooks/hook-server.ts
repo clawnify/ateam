@@ -154,6 +154,13 @@ export type PermissionHandler = (req: {
 	suggestions: unknown[];
 }) => { result: Promise<unknown | null>; cancel: () => void };
 
+/** Antigravity's ask_question dialog opening, and closing (antigravity-questions.ts). */
+export interface QuestionHandlers {
+	opened(req: { terminalId: string; sessionId?: string; toolInput: Record<string, unknown> }): void;
+	/** The result the model should read instead of the dialog's own, when there is one. */
+	closed(req: { terminalId: string; sessionId?: string }): string | null;
+}
+
 /** Only localhost origins may reach the MCP endpoint (DNS-rebinding guard). */
 const LOCAL_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
 
@@ -207,6 +214,7 @@ export class HookServer extends EventEmitter {
 	private merge?: MergeHandler;
 	private inbox?: PeerInboxHandlers;
 	private permission?: PermissionHandler;
+	private questions?: QuestionHandlers;
 	private browserRelay?: BrowserRelay;
 	setBrowserRelay(handler: BrowserRelay): void {
 		this.browserRelay = handler;
@@ -221,6 +229,11 @@ export class HookServer extends EventEmitter {
 	/** Wire Claude's permission prompts to the clients (`/hook/permission`). */
 	setPermissionHandler(handler: PermissionHandler): void {
 		this.permission = handler;
+	}
+
+	/** Wire Antigravity's question dialog to the clients (`/hook/question`). */
+	setQuestionHandlers(handlers: QuestionHandlers): void {
+		this.questions = handlers;
 	}
 
 	/** Wire the peer inbox (token checks + `/inbox/wait`). */
@@ -467,6 +480,45 @@ export class HookServer extends EventEmitter {
 								res.end();
 							}
 						});
+					});
+					return;
+				}
+
+				// Antigravity's hooks around ask_question (antigravity-hook.cjs), which
+				// hold nothing: ?event=opened files the cards, 204. ?event=closed gets
+				// 200 { result } when Ateam gave the answer, 204 when the terminal did.
+				// Token-gated for the same reason as /hook/permission.
+				if (req.method === "POST" && url.pathname === "/hook/question") {
+					const terminalId = url.searchParams.get("terminalId") ?? "";
+					const token = (req.headers["x-ateam-terminal-token"] as string | undefined) ?? "";
+					if (!terminalId || !token || !this.inbox?.verify(terminalId, token)) {
+						res.writeHead(401);
+						res.end();
+						return;
+					}
+					const event = url.searchParams.get("event");
+					let body = "";
+					req.on("data", (c) => {
+						body += c;
+						if (body.length > 1_000_000) req.destroy();
+					});
+					req.on("end", () => {
+						const sessionId = hookSessionId(body);
+						let result: string | null = null;
+						if (event === "closed")
+							result = this.questions?.closed({ terminalId, sessionId }) ?? null;
+						else if (event === "opened") {
+							let toolInput: Record<string, unknown> = {};
+							try {
+								toolInput = JSON.parse(body).tool_input ?? {};
+							} catch {
+								/* no usable question: the task still needs the user */
+							}
+							this.questions?.opened({ terminalId, sessionId, toolInput });
+						}
+						if (result !== null) return json(200, { result });
+						res.writeHead(204);
+						res.end();
 					});
 					return;
 				}

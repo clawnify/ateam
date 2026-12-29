@@ -38,6 +38,7 @@ import {
 	verifyPeerToken,
 	verifySecretToken,
 } from "./agent-setup";
+import { AntigravityQuestions, claudeShape } from "./antigravity-questions";
 import { ARCHIVE_SWEEP_MS, archiveIdleTasks } from "./archive";
 import { BoardConnections } from "./board-connections";
 import { stampBrowserUse } from "./browser";
@@ -94,7 +95,7 @@ import {
 	spawnShellInTask,
 	writeWhenShellReady,
 } from "./sessions";
-import { PermissionBridge } from "./permissions";
+import { ASK_TOOL, parseQuestions, PermissionBridge } from "./permissions";
 import { PageFiles } from "./page-files";
 import { applyShowPage, sweepPageFiles, trimPageFiles } from "./pages";
 import {
@@ -709,6 +710,41 @@ export async function createEngine(opts: EngineOptions): Promise<Engine> {
 	// Claude's permission prompts, answerable from any client (permissions.ts).
 	const permissions = new PermissionBridge({ db, notify: (id) => sendTaskUpdated(id) });
 	hooks.setPermissionHandler((req) => permissions.ask(req));
+	// Antigravity's question dialog, answered from the same cards (antigravity-questions.ts).
+	const agyQuestions = new AntigravityQuestions({
+		snapshot: (id) => pty.snapshot(id),
+		write: (id, data) => pty.write(id, data),
+	});
+	/** A question of the tab's own conversation: a subagent's never takes its cards. */
+	const ownQuestion = (terminalId: string, sessionId?: string) => {
+		const s = repo.getSessionByTerminal(db, terminalId);
+		return !!s && (!s.agentSessionId || !sessionId || s.agentSessionId === sessionId);
+	};
+	hooks.setQuestionHandlers({
+		opened: ({ terminalId, sessionId, toolInput }) => {
+			if (!ownQuestion(terminalId, sessionId)) return;
+			const shaped = claudeShape(toolInput);
+			// The card before the status: a task seen waiting without a card reads as
+			// a prompt only its terminal can answer (lead/follow.ts says so).
+			if (parseQuestions(shaped))
+				permissions.ask({
+					terminalId,
+					toolName: ASK_TOOL,
+					toolInput: shaped,
+					suggestions: [],
+					submit: (questions, answers) => agyQuestions.submit(terminalId, questions, answers),
+				});
+			// What Claude's own prompt reports: the task needs the user, card or not.
+			hooks.emit("hook", { terminalId, eventType: "PermissionRequest", sessionId });
+		},
+		closed: ({ terminalId, sessionId }) => {
+			if (!ownQuestion(terminalId, sessionId)) return null;
+			const result = agyQuestions.closed(terminalId);
+			// Answered or skipped in the terminal: the user replied there.
+			if (result === null) hooks.emit("hook", { terminalId, eventType: "UserReply", sessionId });
+			return result;
+		},
+	});
 
 	const peers = new PeerMessenger({
 		db,

@@ -328,8 +328,9 @@ export interface TaskQuestionDTO {
 	 *  options; it can also be answered in the task's terminal, which wins if
 	 *  that comes first.
 	 *  "askUserQuestion": Claude Code's own question tool, held the same way and
-	 *  shown as the question it is, one card per question of the call; a
-	 *  client with no special handling draws it like an ask_user question.
+	 *  shown as the question it is, one card per question of the call.
+	 *  Antigravity's ask_question is filed the same way (antigravity-questions.ts);
+	 *  a client with no special handling draws it like an ask_user question.
 	 *  "handoff": filed by Ateam when a task's agent hits its usage limit
 	 *  (usage-limits.ts in the server); answering with a "Continue with" option
 	 *  opens that agent in a new tab of the task, told to call get_handoff.
