@@ -365,6 +365,13 @@ async function ensureWorktree(services: Services, task: Task, rebuild: boolean):
 	const run = (async () => {
 		const project = repo.getProject(services.db, task.projectId);
 		if (!project) throw new Error(`Project not found: ${task.projectId}`);
+		// A seed still copying for the worktree that went missing would share its
+		// staging folder and its entry in pendingSeeds with the one started below.
+		services.worktreeGuard.stopSeed(task.id);
+		await services.pendingSeeds.get(task.id);
+		// The launch's probes took a while: a delete may have begun, and it would
+		// only have to remove what is put back here.
+		services.worktreeGuard.assertWritable(task.id);
 		const restored = await restoreWorktree({
 			repoPath: project.repoPath,
 			worktreePath: task.worktreePath,

@@ -139,6 +139,40 @@ describe("launching in a task whose worktree was removed", () => {
 		expect(launches).toEqual([{ cwd: task.worktreePath, worktree: true }]);
 	});
 
+	it("puts nothing back in a task whose delete began while the launch was starting", async () => {
+		await removeWorktree();
+		const launch = spawnAgentInTask(services, () => {}, { taskId: task.id, agentId: "claude" });
+		const removal = services.worktreeGuard.remove(task.id, undefined, async () => {
+			return existsSync(task.worktreePath);
+		});
+		await expect(launch).rejects.toThrow();
+		expect(await removal).toBe(false);
+		expect(launches).toEqual([]);
+	});
+
+	it("ends a seed still copying for the worktree that went missing before its own", async () => {
+		await writeFile(join(git.work, ".env"), "KEY=1\n");
+		const signal = services.worktreeGuard.seedSignal(task.id);
+		let ended = false;
+		const earlier = new Promise<void>((done) => {
+			signal.addEventListener("abort", () =>
+				setTimeout(() => {
+					ended = !existsSync(task.worktreePath);
+					done();
+				}, 20),
+			);
+		});
+		services.pendingSeeds.set(task.id, earlier);
+		await removeWorktree();
+		await spawnAgentInTask(services, () => {}, { taskId: task.id, agentId: "claude" });
+		// Over before the worktree was put back, and no longer the task's seed.
+		expect(ended).toBe(true);
+		const own = services.pendingSeeds.get(task.id);
+		expect(own).not.toBe(earlier);
+		await own;
+		expect(existsSync(join(task.worktreePath, ".env"))).toBe(true);
+	});
+
 	it("fails out loud when it can't, with no session left behind", async () => {
 		await rm(task.worktreePath, { recursive: true });
 		await git.git.raw(["worktree", "prune"]);

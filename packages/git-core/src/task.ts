@@ -405,13 +405,18 @@ export async function restoreWorktree(input: RestoreWorktreeInput): Promise<bool
 			});
 		}
 	} catch (err) {
+		let kept = "";
 		if (stub) {
-			await git.raw(["worktree", "remove", "--force", worktreePath]).catch(() => {});
-			await rename(aside, worktreePath).catch(() => {});
+			// Only what was made above is at the path now: the stub is aside.
+			await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+			await git.raw(["worktree", "prune"]).catch(() => {});
+			await rename(aside, worktreePath).catch(() => {
+				kept = ` What it still held is in ${aside}.`;
+			});
 		}
 		throw new GitCoreError(
 			"GENERIC",
-			`This task's folder is gone and couldn't be restored from its branch "${branch}": ${errorMessage(err).trim()}`,
+			`This task's folder is gone and couldn't be restored from its branch "${branch}": ${errorMessage(err).trim()}${kept}`,
 			err,
 		);
 	}

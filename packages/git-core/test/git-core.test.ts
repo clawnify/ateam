@@ -702,17 +702,21 @@ describe("restoreWorktree", () => {
 		await repo.git.raw(["worktree", "remove", task.worktreePath]);
 		await mkdir(task.worktreePath, { recursive: true });
 		await writeFile(join(task.worktreePath, "notes.md"), "notes\n");
+		// A loop may keep a clone of its own in there.
+		await mkdir(join(task.worktreePath, "clone", ".git"), { recursive: true });
+		await writeFile(join(task.worktreePath, "clone", ".git", "HEAD"), "ref: refs/heads/x\n");
 		// Nothing copies a socket or a pipe: stands in for a disk that fills up.
 		const pipe = join(task.worktreePath, "pipe");
 		execFileSync("mkfifo", [pipe]);
 
 		await expect(task.restore()).rejects.toThrow(/folder is gone/);
-		expect((await readdir(task.worktreePath)).sort()).toEqual(["notes.md", "pipe"]);
+		expect((await readdir(task.worktreePath)).sort()).toEqual(["clone", "notes.md", "pipe"]);
 		const beside = await readdir(join(task.worktreePath, ".."));
 		expect(beside.filter((f) => f.startsWith(".restoring-"))).toEqual([]);
 
 		await rm(pipe);
 		expect(await task.restore()).toBe(true);
+		expect(existsSync(join(task.worktreePath, "clone", ".git", "HEAD"))).toBe(true);
 		expect(await readFile(join(task.worktreePath, "notes.md"), "utf8")).toBe("notes\n");
 	});
 
