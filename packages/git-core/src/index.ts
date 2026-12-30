@@ -52,7 +52,7 @@ export type {
 	SeedWorktreeInput,
 	TaskInfo,
 } from "./task";
-export { createTask, fetchBase, removeTask, seedWorktree } from "./task";
+export { createTask, fetchBase, removeTask, restoreWorktree, seedWorktree } from "./task";
 export type { GitClient } from "./types";
 export { isBranchForName, slugify } from "./util";
 export type { WorktreeRecord } from "./worktree-list";

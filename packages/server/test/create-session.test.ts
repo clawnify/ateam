@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repo } from "@ateam/db";
@@ -27,6 +27,8 @@ const create = (agent = "shell", prompt?: string) =>
 beforeEach(() => {
 	const db = createTestDb();
 	scratch = mkdtempSync(join(tmpdir(), "ateam-create-session-"));
+	// A `.git` at its top is what makes the folder a worktree to a launch.
+	mkdirSync(join(scratch, ".git"));
 	// Antigravity's plugin goes in the launch env's home: never the real one.
 	process.env.HOME = join(scratch, "home");
 	spawned = [];
