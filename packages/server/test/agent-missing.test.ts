@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BinaryPresence } from "@ateam/agents";
@@ -73,6 +73,8 @@ beforeEach(() => {
 	spawned = 0;
 	refreshes = 0;
 	scratch = mkdtempSync(join(tmpdir(), "ateam-missing-"));
+	// A `.git` at its top is what makes the folder a worktree to a launch.
+	mkdirSync(join(scratch, ".git"));
 	const project = repo.upsertProject(db, {
 		repoPath: "/tmp/repo",
 		name: "Repo",

@@ -47,6 +47,8 @@ beforeEach(() => {
 	db = createTestDb();
 	spawned = null;
 	const scratch = mkdtempSync(join(tmpdir(), "ateam-spawn-"));
+	// A `.git` at its top is what makes the folder a worktree to a launch.
+	mkdirSync(join(scratch, ".git"));
 	launches = [];
 	services = {
 		db,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BinaryPresence } from "@ateam/agents";
@@ -585,6 +585,8 @@ describe("createDispatcher", () => {
 	// `claude --continue` can reach, and all the app could do before.
 	it("restores a stranded tab into a new terminal on the same conversation", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "ateam-restore-"));
+		// A `.git` at its top is what makes the folder a worktree to a launch.
+		await mkdir(join(dir, ".git"));
 		try {
 			const db = createTestDb();
 			const { engine, spawned } = makeEngine(db);
@@ -633,6 +635,8 @@ describe("createDispatcher", () => {
 	// the same strip, the same conversation, resumed by id.
 	it("restores a reaped tab into a new terminal on the same conversation", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "ateam-reaped-"));
+		// A `.git` at its top is what makes the folder a worktree to a launch.
+		await mkdir(join(dir, ".git"));
 		try {
 			const db = createTestDb();
 			const { engine, spawned } = makeEngine(db);
@@ -741,6 +745,8 @@ describe("createDispatcher", () => {
 		// Every launch is held in its first probe until `release`.
 		async function racing() {
 			const dir = await mkdtemp(join(tmpdir(), "ateam-race-"));
+			// A `.git` at its top is what makes the folder a worktree to a launch.
+			await mkdir(join(dir, ".git"));
 			const db = createTestDb();
 			const { engine, spawned } = makeEngine(db);
 			let release!: () => void;
@@ -859,6 +865,8 @@ describe("createDispatcher", () => {
 	describe("one Codex conversation comes back once, named or not", () => {
 		async function racingCodex() {
 			const dir = await mkdtemp(join(tmpdir(), "ateam-race-codex-"));
+			// A `.git` at its top is what makes the folder a worktree to a launch.
+			await mkdir(join(dir, ".git"));
 			const db = createTestDb();
 			const { engine, spawned } = makeEngine(db);
 			let release!: () => void;

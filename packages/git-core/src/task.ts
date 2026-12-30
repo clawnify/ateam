@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, rename, rm, stat } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { SimpleGit } from "simple-git";
-import { GitCoreError } from "./errors";
+import { errorMessage, GitCoreError } from "./errors";
 import { baseRef, gitFor, refExists, safeRaw, worktreeGit } from "./git-client";
 import { detectDefaultBranch, ensureWorktreesIgnored } from "./project";
 import { slugify } from "./util";
@@ -348,6 +348,80 @@ export async function createTask(input: CreateTaskInput): Promise<TaskInfo> {
 	await worktreeGit(worktreePath).raw(["config", `branch.${branch}.base`, baseBranch]);
 
 	return { slug, branch, baseBranch, worktreePath };
+}
+
+export interface RestoreWorktreeInput {
+	repoPath: string;
+	worktreePath: string;
+	branch: string;
+}
+
+/**
+ * Put back a task's worktree that something other than Ateam removed (a disk
+ * cleanup, `git worktree remove` in a shell), checked out on the task's branch.
+ * Returns whether it had to.
+ *
+ * What says a worktree is there is the `.git` at its top, not the folder:
+ * anything that writes to a removed worktree's path (Claude's hooks do) brings
+ * the folder back as a stub. That stub sits inside the project's main checkout,
+ * so an agent started in it works on whatever branch that checkout has out.
+ * What a stub holds can be the only copy (a loop's notes), so it moves aside
+ * for `worktree add`, which refuses a folder with files in it, and then goes
+ * back in wherever the branch has no file of its own. A file that differs from
+ * the branch's stays in the folder moved aside: nothing is ever thrown away.
+ * If any of it fails, the stub is put back as it was, so the next try starts
+ * over instead of finding a worktree that is missing what the stub held.
+ */
+export async function restoreWorktree(input: RestoreWorktreeInput): Promise<boolean> {
+	const { repoPath, worktreePath, branch } = input;
+	if (existsSync(join(worktreePath, ".git"))) return false;
+
+	const git = gitFor(repoPath);
+	const aside = join(dirname(worktreePath), `.restoring-${basename(worktreePath)}-${Date.now()}`);
+	const stub = existsSync(worktreePath);
+	if (stub) await rename(worktreePath, aside);
+	let differs = false;
+	try {
+		// A folder deleted by hand leaves git's record of the worktree behind, and
+		// `worktree add` refuses a path or a branch that record still claims.
+		// Pruned rather than forced: `--force` would also let this branch be
+		// checked out twice when another worktree really has it.
+		await git.raw(["worktree", "prune"]);
+		await git.raw(["worktree", "add", worktreePath, branch]);
+		if (stub) {
+			await cp(aside, worktreePath, {
+				recursive: true,
+				force: false,
+				verbatimSymlinks: true,
+				// lstat: a link is compared as a link, whatever it points to.
+				filter: async (from, to) => {
+					const [a, b] = await Promise.all([lstat(from), lstat(to).catch(() => null)]);
+					if (!b || (a.isDirectory() && b.isDirectory())) return true;
+					const same =
+						a.isFile() && b.isFile() && (await readFile(from)).equals(await readFile(to));
+					if (!same) differs = true;
+					return false;
+				},
+			});
+		}
+	} catch (err) {
+		let kept = "";
+		if (stub) {
+			// Only what was made above is at the path now: the stub is aside.
+			await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+			await git.raw(["worktree", "prune"]).catch(() => {});
+			await rename(aside, worktreePath).catch(() => {
+				kept = ` What it still held is in ${aside}.`;
+			});
+		}
+		throw new GitCoreError(
+			"GENERIC",
+			`This task's folder is gone and couldn't be restored from its branch "${branch}": ${errorMessage(err).trim()}${kept}`,
+			err,
+		);
+	}
+	if (stub && !differs) await rm(aside, { recursive: true, force: true }).catch(() => {});
+	return true;
 }
 
 export interface SeedWorktreeInput {

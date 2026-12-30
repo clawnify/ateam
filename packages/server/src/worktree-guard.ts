@@ -57,6 +57,11 @@ export class WorktreeGuard {
 		this.seeds.delete(taskId);
 	}
 
+	/** Kill the copy a task's seed is on; its promise then settles in a moment. */
+	stopSeed(taskId: string): void {
+		this.seeds.get(taskId)?.abort();
+	}
+
 	/**
 	 * Delete a task's worktree with nothing else writing into it. `seed` is the
 	 * task's in-flight seed, if any (`services.pendingSeeds`): aborted first, so
@@ -69,7 +74,7 @@ export class WorktreeGuard {
 	): Promise<T> {
 		this.removing.set(taskId, (this.removing.get(taskId) ?? 0) + 1);
 		try {
-			this.seeds.get(taskId)?.abort();
+			this.stopSeed(taskId);
 			await Promise.allSettled([...(this.launches.get(taskId) ?? []), seed]);
 			return await run();
 		} finally {

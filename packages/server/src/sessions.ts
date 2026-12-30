@@ -1,11 +1,12 @@
 // Task creation and terminal launch, shared by RPC, the board MCP and Loops.
 // Every agent session uses the same launch path as the composer.
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { agentCommand, getAgent, latestSessionInDir, probeAgentBinary } from "@ateam/agents";
 import { repo, type Task } from "@ateam/db";
-import { createTask as gitCreateTask, seedWorktree } from "@ateam/git-core";
+import { createTask as gitCreateTask, restoreWorktree, seedWorktree } from "@ateam/git-core";
 import {
 	type AgentStatus,
 	type Effort,
@@ -310,21 +311,80 @@ export async function createTaskInProject(
 	// of making a task (~52s against ~2s for the worktree itself on a large
 	// monorepo), and nothing above needs it, so blocking the row on it bought
 	// nothing and cost the user every signal that their click had registered.
-	// The promise is parked for `spawnAgentInTask` to await; failures are
-	// already swallowed inside seedWorktree, and the catch here only keeps a
-	// rejection from escaping as unhandled.
+	seedInBackground(services, row, project.repoPath);
+	return row;
+}
+
+/**
+ * Seed a task's worktree without holding anything up. The promise is parked in
+ * `pendingSeeds` for whoever needs to know; failures are already swallowed
+ * inside seedWorktree, and the catch here only keeps a rejection from escaping
+ * as unhandled.
+ */
+function seedInBackground(
+	services: Services,
+	task: Pick<Task, "id" | "worktreePath">,
+	repoPath: string,
+): void {
 	const seeding = seedWorktree({
-		repoPath: project.repoPath,
-		worktreePath: created.worktreePath,
-		signal: services.worktreeGuard.seedSignal(row.id),
+		repoPath,
+		worktreePath: task.worktreePath,
+		signal: services.worktreeGuard.seedSignal(task.id),
 	})
 		.catch(() => {})
 		.finally(() => {
-			services.pendingSeeds.delete(row.id);
-			services.worktreeGuard.seedDone(row.id);
+			services.pendingSeeds.delete(task.id);
+			services.worktreeGuard.seedDone(task.id);
 		});
-	services.pendingSeeds.set(row.id, seeding);
-	return row;
+	services.pendingSeeds.set(task.id, seeding);
+}
+
+/** Worktrees being put back, by path: launches that meet there share one. */
+const restoring = new Map<string, Promise<void>>();
+
+/**
+ * Make sure a task's worktree is on disk before an agent starts in it, putting
+ * it back when something removed it (restoreWorktree). A terminal in a folder
+ * that doesn't exist dies the moment it opens, with nothing to say so: a loop's
+ * Run now read "run N started" and no agent ever ran. The clean, merged
+ * worktree of a loop between two runs is just what a disk cleanup deletes.
+ *
+ * Only for a launch that means it (`rebuild`). Opening a task resumes its agent
+ * by itself, on the phone whatever its column, and reading an old card must not
+ * bring back the checkout and dependencies someone removed to free the space.
+ */
+async function ensureWorktree(services: Services, task: Task, rebuild: boolean): Promise<void> {
+	const underway = restoring.get(task.worktreePath);
+	if (underway) return underway;
+	if (existsSync(join(task.worktreePath, ".git"))) return;
+	if (!rebuild) {
+		throw new Error(
+			"This task's worktree was removed. Start a new agent session in the task to bring it back.",
+		);
+	}
+	const run = (async () => {
+		const project = repo.getProject(services.db, task.projectId);
+		if (!project) throw new Error(`Project not found: ${task.projectId}`);
+		// A seed still copying for the worktree that went missing would share its
+		// staging folder and its entry in pendingSeeds with the one started below.
+		services.worktreeGuard.stopSeed(task.id);
+		await services.pendingSeeds.get(task.id);
+		// The launch's probes took a while: a delete may have begun, and it would
+		// only have to remove what is put back here.
+		services.worktreeGuard.assertWritable(task.id);
+		const restored = await restoreWorktree({
+			repoPath: project.repoPath,
+			worktreePath: task.worktreePath,
+			branch: task.branch,
+		});
+		if (!restored) return;
+		// A delete that began meanwhile waits for this launch, not for a seed
+		// started after it looked for one.
+		services.worktreeGuard.assertWritable(task.id);
+		seedInBackground(services, task, project.repoPath);
+	})().finally(() => restoring.delete(task.worktreePath));
+	restoring.set(task.worktreePath, run);
+	return run;
 }
 
 /**
@@ -573,6 +633,13 @@ async function launchAgent(
 		);
 	}
 
+	// Before anything below reads or writes the worktree: the conversation scan
+	// runs in it, and Claude's hooks would recreate a missing one as a stub.
+	// A resume normally carries no prompt; one woken by a peer message does
+	// (peer-messages.ts), and that is work starting like any fresh launch.
+	const hasWork = Boolean(input.prompt?.trim() || input.files?.length);
+	await ensureWorktree(services, task, hasWork || !(input.resume || input.resumeSessionId));
+
 	// Deliberately NOT awaiting services.pendingSeeds here. Dependencies land
 	// under the agent while it works: seedNodeModules stages each tree outside
 	// the worktree and renames it in, so the worktree only ever shows an absent
@@ -641,10 +708,6 @@ async function launchAgent(
 			resumeNewest = false;
 		}
 	}
-
-	// A resume normally carries no prompt; one woken by a peer message does
-	// (peer-messages.ts), and that is work starting like any fresh launch.
-	const hasWork = Boolean(input.prompt?.trim() || input.files?.length);
 
 	// The conversation is known now, however it was asked for, and every resume
 	// of this agent ahead of this one has finished (spawnAgentInTask): one of

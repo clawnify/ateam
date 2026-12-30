@@ -34,6 +34,8 @@ let seen: { terminalId: string | null; token: string | null }[] = [];
 
 beforeAll(async () => {
 	dir = await mkdtemp(join(tmpdir(), "ateam-peer-"));
+	// A `.git` at its top is what makes the folder a worktree to a launch.
+	await mkdir(join(dir, ".git"));
 	notifyPath = await ensureNotifyScript(dir);
 	server = Bun.serve({
 		port: 0,

@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	readlink,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import simpleGit from "simple-git";
 import { GitCoreError } from "../src/errors";
@@ -22,6 +33,7 @@ import {
 	push,
 	registerProject,
 	removeTask,
+	restoreWorktree,
 	safeResolveWorktreePath,
 	seedWorktree,
 	slugify,
@@ -608,6 +620,130 @@ describe("detectMerged — external merge detection (no GitHub needed)", () => {
 			baseBranch: "main",
 		});
 		expect(res2.merged).toBe(false);
+	});
+});
+
+describe("restoreWorktree", () => {
+	/** A task with a commit of its own, so "on its branch" is distinguishable from main. */
+	async function taskWithWork(name = "nightly-deps") {
+		const task = await createTask({ repoPath: repo.work, name });
+		await commitFile(task.worktreePath, "work.txt", "done\n", "task work");
+		const restore = () =>
+			restoreWorktree({
+				repoPath: repo.work,
+				worktreePath: task.worktreePath,
+				branch: task.branch,
+			});
+		return { ...task, sha: await headSha(task.worktreePath), restore };
+	}
+
+	it("leaves a worktree that is there alone, uncommitted work included", async () => {
+		const task = await taskWithWork();
+		await writeFile(join(task.worktreePath, "work.txt"), "in progress\n");
+		expect(await task.restore()).toBe(false);
+		expect(await readFile(join(task.worktreePath, "work.txt"), "utf8")).toBe("in progress\n");
+	});
+
+	it("puts back a worktree removed with git, on the task's branch and commit", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		expect(existsSync(task.worktreePath)).toBe(false);
+
+		expect(await task.restore()).toBe(true);
+		expect(await headSha(task.worktreePath)).toBe(task.sha);
+		expect((await simpleGit(task.worktreePath).branch()).current).toBe(task.branch);
+		expect(await porcelainStatus(task.worktreePath)).toBe("");
+	});
+
+	it("puts back a folder deleted by hand, which git still has on record", async () => {
+		const task = await taskWithWork();
+		await rm(task.worktreePath, { recursive: true });
+		expect(await task.restore()).toBe(true);
+		expect(await headSha(task.worktreePath)).toBe(task.sha);
+	});
+
+	it("rebuilds around a stub, keeping what it held under the branch's own files", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(join(task.worktreePath, ".ateam"), { recursive: true });
+		await writeFile(join(task.worktreePath, ".ateam", "loop-state.md"), "run 25 stopped here\n");
+		await writeFile(join(task.worktreePath, "work.txt"), "stale\n");
+
+		expect(await task.restore()).toBe(true);
+		expect(await headSha(task.worktreePath)).toBe(task.sha);
+		expect(await readFile(join(task.worktreePath, ".ateam", "loop-state.md"), "utf8")).toBe(
+			"run 25 stopped here\n",
+		);
+		expect(await readFile(join(task.worktreePath, "work.txt"), "utf8")).toBe("done\n");
+		// The stub's own work.txt may be someone's only copy: kept beside, not lost.
+		const root = join(task.worktreePath, "..");
+		const [kept, ...more] = (await readdir(root)).filter((f) => f.startsWith(".restoring-"));
+		expect(more).toEqual([]);
+		expect(await readFile(join(root, kept as string, "work.txt"), "utf8")).toBe("stale\n");
+	});
+
+	it("keeps a stub's link where the branch has a file, and still brings the rest back", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(task.worktreePath, { recursive: true });
+		await writeFile(join(task.worktreePath, "notes.md"), "notes\n");
+		await symlink("/nowhere/at-all", join(task.worktreePath, "work.txt"));
+
+		expect(await task.restore()).toBe(true);
+		expect(await readFile(join(task.worktreePath, "notes.md"), "utf8")).toBe("notes\n");
+		expect(await readFile(join(task.worktreePath, "work.txt"), "utf8")).toBe("done\n");
+		const root = join(task.worktreePath, "..");
+		const kept = (await readdir(root)).find((f) => f.startsWith(".restoring-"));
+		expect(await readlink(join(root, kept as string, "work.txt"))).toBe("/nowhere/at-all");
+	});
+
+	it("puts the stub back as it was when its files can't be copied, so a retry has them", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(task.worktreePath, { recursive: true });
+		await writeFile(join(task.worktreePath, "notes.md"), "notes\n");
+		// A loop may keep a clone of its own in there.
+		await mkdir(join(task.worktreePath, "clone", ".git"), { recursive: true });
+		await writeFile(join(task.worktreePath, "clone", ".git", "HEAD"), "ref: refs/heads/x\n");
+		// Nothing copies a socket or a pipe: stands in for a disk that fills up.
+		const pipe = join(task.worktreePath, "pipe");
+		execFileSync("mkfifo", [pipe]);
+
+		await expect(task.restore()).rejects.toThrow(/folder is gone/);
+		expect((await readdir(task.worktreePath)).sort()).toEqual(["clone", "notes.md", "pipe"]);
+		const beside = await readdir(join(task.worktreePath, ".."));
+		expect(beside.filter((f) => f.startsWith(".restoring-"))).toEqual([]);
+
+		await rm(pipe);
+		expect(await task.restore()).toBe(true);
+		expect(existsSync(join(task.worktreePath, "clone", ".git", "HEAD"))).toBe(true);
+		expect(await readFile(join(task.worktreePath, "notes.md"), "utf8")).toBe("notes\n");
+	});
+
+	it("leaves nothing beside the worktree when the stub held nothing different", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(join(task.worktreePath, ".claude"), { recursive: true });
+		await writeFile(join(task.worktreePath, ".claude", "settings.local.json"), "{}\n");
+		await writeFile(join(task.worktreePath, "work.txt"), "done\n");
+
+		expect(await task.restore()).toBe(true);
+		expect(existsSync(join(task.worktreePath, ".claude", "settings.local.json"))).toBe(true);
+		const beside = await readdir(join(task.worktreePath, ".."));
+		expect(beside.filter((f) => f.startsWith(".restoring-"))).toEqual([]);
+	});
+
+	it("says why it can't, and leaves a stub as it was", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(task.worktreePath);
+		await writeFile(join(task.worktreePath, "notes.md"), "keep me\n");
+		// The branch is out somewhere else: a second checkout of it must be refused.
+		await repo.git.raw(["worktree", "add", join(repo.dir, "elsewhere"), task.branch]);
+
+		await expect(task.restore()).rejects.toThrow(/folder is gone.*"nightly-deps"/s);
+		expect(await readdir(task.worktreePath)).toEqual(["notes.md"]);
+		expect(await headSha(join(repo.dir, "elsewhere"))).toBe(task.sha);
 	});
 });
 
