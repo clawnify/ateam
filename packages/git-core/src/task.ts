@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { SimpleGit } from "simple-git";
@@ -369,6 +369,8 @@ export interface RestoreWorktreeInput {
  * for `worktree add`, which refuses a folder with files in it, and then goes
  * back in wherever the branch has no file of its own. A file that differs from
  * the branch's stays in the folder moved aside: nothing is ever thrown away.
+ * If any of it fails, the stub is put back as it was, so the next try starts
+ * over instead of finding a worktree that is missing what the stub held.
  */
 export async function restoreWorktree(input: RestoreWorktreeInput): Promise<boolean> {
 	const { repoPath, worktreePath, branch } = input;
@@ -378,6 +380,7 @@ export async function restoreWorktree(input: RestoreWorktreeInput): Promise<bool
 	const aside = join(dirname(worktreePath), `.restoring-${basename(worktreePath)}-${Date.now()}`);
 	const stub = existsSync(worktreePath);
 	if (stub) await rename(worktreePath, aside);
+	let differs = false;
 	try {
 		// A folder deleted by hand leaves git's record of the worktree behind, and
 		// `worktree add` refuses a path or a branch that record still claims.
@@ -385,33 +388,34 @@ export async function restoreWorktree(input: RestoreWorktreeInput): Promise<bool
 		// checked out twice when another worktree really has it.
 		await git.raw(["worktree", "prune"]);
 		await git.raw(["worktree", "add", worktreePath, branch]);
+		if (stub) {
+			await cp(aside, worktreePath, {
+				recursive: true,
+				force: false,
+				verbatimSymlinks: true,
+				// lstat: a link is compared as a link, whatever it points to.
+				filter: async (from, to) => {
+					const [a, b] = await Promise.all([lstat(from), lstat(to).catch(() => null)]);
+					if (!b || (a.isDirectory() && b.isDirectory())) return true;
+					const same =
+						a.isFile() && b.isFile() && (await readFile(from)).equals(await readFile(to));
+					if (!same) differs = true;
+					return false;
+				},
+			});
+		}
 	} catch (err) {
-		if (stub) await rename(aside, worktreePath).catch(() => {});
+		if (stub) {
+			await git.raw(["worktree", "remove", "--force", worktreePath]).catch(() => {});
+			await rename(aside, worktreePath).catch(() => {});
+		}
 		throw new GitCoreError(
 			"GENERIC",
 			`This task's folder is gone and couldn't be restored from its branch "${branch}": ${errorMessage(err).trim()}`,
 			err,
 		);
 	}
-	if (stub) {
-		let differs = false;
-		await cp(aside, worktreePath, {
-			recursive: true,
-			force: false,
-			verbatimSymlinks: true,
-			filter: async (from, to) => {
-				if (!existsSync(to)) return true;
-				if ((await stat(from)).isDirectory() && (await stat(to)).isDirectory()) return true;
-				const same = await Promise.all([readFile(from), readFile(to)]).then(
-					([a, b]) => a.equals(b),
-					() => false,
-				);
-				if (!same) differs = true;
-				return false;
-			},
-		});
-		if (!differs) await rm(aside, { recursive: true, force: true });
-	}
+	if (stub && !differs) await rm(aside, { recursive: true, force: true }).catch(() => {});
 	return true;
 }
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
 	chmod,
@@ -679,6 +680,40 @@ describe("restoreWorktree", () => {
 		const [kept, ...more] = (await readdir(root)).filter((f) => f.startsWith(".restoring-"));
 		expect(more).toEqual([]);
 		expect(await readFile(join(root, kept as string, "work.txt"), "utf8")).toBe("stale\n");
+	});
+
+	it("keeps a stub's link where the branch has a file, and still brings the rest back", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(task.worktreePath, { recursive: true });
+		await writeFile(join(task.worktreePath, "notes.md"), "notes\n");
+		await symlink("/nowhere/at-all", join(task.worktreePath, "work.txt"));
+
+		expect(await task.restore()).toBe(true);
+		expect(await readFile(join(task.worktreePath, "notes.md"), "utf8")).toBe("notes\n");
+		expect(await readFile(join(task.worktreePath, "work.txt"), "utf8")).toBe("done\n");
+		const root = join(task.worktreePath, "..");
+		const kept = (await readdir(root)).find((f) => f.startsWith(".restoring-"));
+		expect(await readlink(join(root, kept as string, "work.txt"))).toBe("/nowhere/at-all");
+	});
+
+	it("puts the stub back as it was when its files can't be copied, so a retry has them", async () => {
+		const task = await taskWithWork();
+		await repo.git.raw(["worktree", "remove", task.worktreePath]);
+		await mkdir(task.worktreePath, { recursive: true });
+		await writeFile(join(task.worktreePath, "notes.md"), "notes\n");
+		// Nothing copies a socket or a pipe: stands in for a disk that fills up.
+		const pipe = join(task.worktreePath, "pipe");
+		execFileSync("mkfifo", [pipe]);
+
+		await expect(task.restore()).rejects.toThrow(/folder is gone/);
+		expect((await readdir(task.worktreePath)).sort()).toEqual(["notes.md", "pipe"]);
+		const beside = await readdir(join(task.worktreePath, ".."));
+		expect(beside.filter((f) => f.startsWith(".restoring-"))).toEqual([]);
+
+		await rm(pipe);
+		expect(await task.restore()).toBe(true);
+		expect(await readFile(join(task.worktreePath, "notes.md"), "utf8")).toBe("notes\n");
 	});
 
 	it("leaves nothing beside the worktree when the stub held nothing different", async () => {
