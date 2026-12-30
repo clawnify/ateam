@@ -13,7 +13,7 @@ import { claudeLaunchSettingsJson, peerToken } from "../src/agent-setup";
 import { FollowUps } from "../src/follow-ups";
 import { BOARD_INSTRUCTIONS } from "../src/hooks/board-mcp";
 import { ensureLoginEnv, resetLoginPathRefresh } from "../src/login-env";
-import type { Services } from "../src/services";
+import { type Services, toSessionDTO } from "../src/services";
 import {
 	adoptReportedConversation,
 	isCodexSideThreadEvent,
@@ -120,6 +120,159 @@ describe("the launch line", () => {
 		owner = "ws://new-lead.test:8787";
 		await spawnAgentInTask(services, () => {}, { taskId, agentId: "codex", resume: true });
 		expect(repo.getTask(db, taskId)?.browserHost).toBe("ws://lead.test:8787");
+	});
+
+	// A task whose agents started before its box was pointed at a shared browser had no
+	// Own | Mac tabs, and every resume kept it that way.
+	describe("a task older than its box's shared browser", () => {
+		const MAC = "mac:lead";
+		const CONVERSATION = "11111111-1111-4111-8111-111111111111";
+		const launch = async (input: {
+			prompt?: string;
+			resume?: boolean;
+			resumeSessionId?: string;
+		}) => {
+			const { terminalId } = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "codex",
+				...input,
+			});
+			const row = repo.getSessionByTerminal(db, terminalId);
+			if (!row) throw new Error("no session");
+			return row;
+		};
+		const exit = (id: string) =>
+			repo.updateSession(db, id, { status: "stopped", exitedAt: T0, exitReason: "reaped" });
+		let older: Awaited<ReturnType<typeof launch>>;
+
+		beforeEach(async () => {
+			let host: string | null = null;
+			services.browserRoute = {
+				defaultHost: () => host,
+				access: () => undefined,
+				request: async () => {
+					throw new Error("Launching must not dispatch a tool");
+				},
+			};
+			older = await launch({ prompt: "start" });
+			repo.updateSession(db, older.id, { agentSessionId: CONVERSATION });
+			expect(spawned?.command).not.toContain("/shared-browser/");
+			host = MAC;
+		});
+
+		it("can switch from its next resume, and stays on the box's browser until it does", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			const resumed = await launch({ resumeSessionId: CONVERSATION });
+			expect(repo.getTask(db, taskId)?.browserHost).toBe(MAC);
+			expect(spawned?.command).toContain("/shared-browser/");
+			expect(toSessionDTO(resumed).browserRoute).toBe("own");
+
+			exit(resumed.id);
+			const again = await launch({ resumeSessionId: CONVERSATION });
+			expect(toSessionDTO(again).browserRoute).toBe("own");
+
+			// Picked Mac, and used it (session-browsers.ts clears the route then).
+			repo.updateSession(db, again.id, { browserRoute: null });
+			exit(again.id);
+			const onMac = await launch({ resumeSessionId: CONVERSATION });
+			expect(toSessionDTO(onMac).browserRoute).toBeUndefined();
+		});
+
+		it("starts on the shared browser when there is no page to stay on", async () => {
+			exit(older.id);
+			const resumed = await launch({ resumeSessionId: CONVERSATION });
+			expect(repo.getTask(db, taskId)?.browserHost).toBe(MAC);
+			expect(toSessionDTO(resumed).browserRoute).toBeUndefined();
+		});
+
+		it("gives a new conversation the shared browser, as in any other task", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			const fresh = await launch({ prompt: "something else" });
+			expect(spawned?.command).toContain("/shared-browser/");
+			expect(toSessionDTO(fresh).browserRoute).toBeUndefined();
+		});
+
+		it("follows the conversation a resume finds, not the task's newest tab", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			const newer = await launch({ prompt: "something else" });
+			exit(newer.id);
+			services.latestSession = async () => ({ ok: true, id: CONVERSATION });
+			const found = await launch({ resume: true });
+			expect(found.agentSessionId).toBe(CONVERSATION);
+			expect(toSessionDTO(found).browserRoute).toBe("own");
+
+			// Nothing to resume: a new conversation, whatever the last one was on.
+			exit(found.id);
+			services.latestSession = async () => ({ ok: true, id: null });
+			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBeUndefined();
+		});
+
+		it("a conversation with no recorded tab takes the browser of one that may be it, never another's", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			exit(older.id);
+			services.latestSession = async () => ({
+				ok: true,
+				id: "22222222-2222-4222-8222-222222222222",
+			});
+			const other = await launch({ resume: true });
+			expect(toSessionDTO(other).browserRoute).toBeUndefined();
+
+			repo.updateSession(db, other.id, { agentSessionId: null, browserRoute: "own" });
+			exit(other.id);
+			expect(toSessionDTO(await launch({ resume: true })).browserRoute).toBe("own");
+		});
+
+		// The dispatcher restores a tab whose conversation id was never recorded this way.
+		it("a restored tab with no known conversation keeps its browser only if one is found", async () => {
+			repo.updateTask(db, taskId, { browserUsedAt: T0 });
+			const restore = async (found: string | null) => {
+				repo.updateSession(db, older.id, { agentSessionId: null });
+				exit(older.id);
+				services.latestSession = async () => ({ ok: true, id: found });
+				const input = { taskId, agentId: "codex", resume: true };
+				const { terminalId } = await spawnAgentInTask(services, () => {}, input, older.id);
+				const row = repo.getSessionByTerminal(db, terminalId);
+				if (!row) throw new Error("no session");
+				exit(row.id);
+				return toSessionDTO(row).browserRoute;
+			};
+			expect(await restore(null)).toBeUndefined();
+			expect(await restore("22222222-2222-4222-8222-222222222222")).toBe("own");
+		});
+
+		it("waits while an agent wired to the box's browser still runs: tabs could not move it", async () => {
+			services.pty.has = (terminalId) => terminalId === older.terminalId;
+			await launch({ prompt: "second tab" });
+			expect(repo.getTask(db, taskId)?.browserHost).toBeNull();
+			expect(spawned?.command).not.toContain("/shared-browser/");
+		});
+	});
+
+	it("a resume tries the shared browser again after a fallback nobody picked", async () => {
+		services.browserRoute = {
+			defaultHost: () => "mac:lead",
+			access: () => undefined,
+			request: async () => {
+				throw new Error("Launching must not dispatch a tool");
+			},
+		};
+		const route = async (browserRoute: "fallback" | "own-unavailable") => {
+			const first = await spawnAgentInTask(services, () => {}, { taskId, agentId: "claude" });
+			const row = repo.getSessionByTerminal(db, first.terminalId);
+			if (!row) throw new Error("no session");
+			repo.updateSession(db, row.id, { browserRoute, exitedAt: T0, status: "stopped" });
+			const next = await spawnAgentInTask(services, () => {}, {
+				taskId,
+				agentId: "claude",
+				resumeSessionId: row.agentSessionId ?? undefined,
+			});
+			return repo.getSessionByTerminal(db, next.terminalId)?.browserRoute;
+		};
+		expect(await route("fallback")).toBeNull();
+		expect(await route("own-unavailable")).toBe("own-new");
 	});
 
 	it("resolves effort in the task worktree and applies only a supported override", async () => {
